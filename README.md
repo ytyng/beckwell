@@ -85,11 +85,22 @@ cli-agent-chat/
 
 ## 設定
 
-将来的に、以下の場所に設定ファイルを配置できるようになる予定です:
+以下の場所に設定ファイルを配置できます:
 
 ```
-${HOME}/.config/cli-agent-app/config.yaml
+${HOME}/.config/cli-agent-chat/config.yaml
 ```
+
+### 設定例
+
+```yaml
+# アプリ起動時に自動実行するコマンド
+startupCommand: echo "Hello, CLI Agent Chat!"
+```
+
+### 利用可能な設定項目
+
+- `startupCommand`: アプリ起動時に自動的にシェルで実行されるコマンド (オプション)
 
 ## ライセンス
 

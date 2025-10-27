@@ -1,4 +1,5 @@
 use portable_pty::{CommandBuilder, MasterPty, PtySize};
+use serde::{Deserialize, Serialize};
 use std::io::{Read, Write};
 use std::sync::{Arc, Mutex};
 use tauri::{AppHandle, Emitter, Manager};
@@ -15,10 +16,20 @@ struct AppState {
     pty: Arc<Mutex<Option<PtyState>>>,
 }
 
+// 設定ファイルの構造体
+#[derive(Debug, Serialize, Deserialize, Default)]
+struct Config {
+    #[serde(rename = "startupCommand")]
+    startup_command: Option<String>,
+}
+
 // シェルを起動するコマンド
 #[tauri::command]
 async fn start_shell(app_handle: AppHandle) -> Result<(), String> {
     let state = app_handle.state::<AppState>();
+
+    // 設定ファイルを読み込み
+    let config = load_config();
 
     // PTY システムを初期化
     let pty_system = portable_pty::native_pty_system();
@@ -67,6 +78,14 @@ async fn start_shell(app_handle: AppHandle) -> Result<(), String> {
     };
 
     *state.pty.lock().unwrap() = Some(pty_state);
+
+    // startupCommand があれば実行
+    if let Some(startup_command) = config.startup_command {
+        let mut writer_for_startup = writer.lock().unwrap();
+        let command_with_newline = format!("{}\n", startup_command);
+        let _ = writer_for_startup.write_all(command_with_newline.as_bytes());
+        let _ = writer_for_startup.flush();
+    }
 
     // 出力を読み取るスレッドを起動
     let app_handle_clone = app_handle.clone();
@@ -135,6 +154,24 @@ async fn terminal_resize(cols: u16, rows: u16, app_handle: AppHandle) -> Result<
     }
 
     Ok(())
+}
+
+// 設定ファイルを読み込む
+fn load_config() -> Config {
+    let config_path = dirs::home_dir()
+        .map(|home| home.join(".config").join("cli-agent-chat").join("config.yaml"));
+
+    if let Some(path) = config_path {
+        if path.exists() {
+            if let Ok(config_content) = std::fs::read_to_string(&path) {
+                if let Ok(config) = serde_yaml::from_str::<Config>(&config_content) {
+                    return config;
+                }
+            }
+        }
+    }
+
+    Config::default()
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
