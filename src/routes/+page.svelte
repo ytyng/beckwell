@@ -6,6 +6,7 @@
   let editorElement: HTMLDivElement;
   let terminal: any;
   let editor: any;
+  let resizeObserver: ResizeObserver;
 
   onMount(async () => {
     // xterm.js の動的インポート
@@ -17,7 +18,8 @@
     terminal = new Terminal({
       cursorBlink: true,
       fontSize: 14,
-      fontFamily: 'Menlo, Monaco, "Courier New", monospace',
+      lineHeight: 1.4,
+      fontFamily: 'RobotoMono Nerd Font Mono, RobotoMono Nerd Font, Roboto Mono, Consolas, Courier New, monospace',
       theme: {
         background: '#1e1e1e',
         foreground: '#d4d4d4',
@@ -70,18 +72,42 @@
       enableLiveAutocompletion: false,
     });
 
-    // Command + Enter で送信
+    // Command + Enter で送信 (ACE コマンド)
     editor.commands.addCommand({
       name: 'sendInput',
       bindKey: { win: 'Ctrl-Enter', mac: 'Command-Enter' },
       exec: () => {
         const text = editor.getValue();
         if (text.trim()) {
-          invoke('terminal_input', { data: text + '\n' });
-          editor.setValue('');
+          const trimmedContent = text.trimEnd();
+          invoke('terminal_input', { data: trimmedContent });
+          setTimeout(() => {
+            invoke('terminal_input', { data: '\r' });
+            editor.setValue('', -1);
+          }, 200);
         }
       },
     });
+
+    // DOM イベントリスナーを追加 (Command+Enter の確実な検知のため)
+    editorElement.addEventListener('keydown', function(event) {
+      if (event.key === 'Enter' && (event.metaKey || event.ctrlKey) && !event.shiftKey && !event.altKey) {
+        event.preventDefault();
+        event.stopPropagation();
+
+        const content = editor.getValue();
+        if (content.trim()) {
+          const trimmedContent = content.trimEnd();
+          invoke('terminal_input', { data: trimmedContent });
+
+          setTimeout(() => {
+            invoke('terminal_input', { data: '\r' });
+            editor.setValue('', -1);
+          }, 200);
+        }
+        return false;
+      }
+    }, true);
 
     // Rust から出力を受け取る
     const { listen } = await import('@tauri-apps/api/event');
@@ -92,16 +118,63 @@
     // シェルを起動
     await invoke('start_shell');
 
-    // ウィンドウリサイズ時にターミナルをフィット
-    const fitAddon = terminal._addonManager?._addons?.find(
-      (a: any) => a.instance?.fit
-    )?.instance;
-    if (fitAddon) {
-      const resizeObserver = new ResizeObserver(() => {
-        fitAddon.fit();
-      });
-      resizeObserver.observe(terminalElement);
-    }
+    // ターミナルのリサイズ処理を設定
+    let lastResizeTime = 0;
+
+    const setTerminalSize = () => {
+      if (!terminal || !terminalElement) return;
+
+      const terminalRect = terminalElement.getBoundingClientRect();
+      const availableWidth = terminalRect.width - 20;
+      const availableHeight = terminalRect.height - 5;
+
+      // 文字幅を正確に測定
+      const measurer = document.createElement('div');
+      measurer.style.position = 'absolute';
+      measurer.style.visibility = 'hidden';
+      measurer.style.fontFamily = 'RobotoMono Nerd Font Mono, RobotoMono Nerd Font, Roboto Mono, Consolas, Courier New, monospace';
+      measurer.style.fontSize = '14px';
+      measurer.style.lineHeight = '1.4';
+      measurer.style.whiteSpace = 'pre';
+      measurer.textContent = 'M'.repeat(10);
+
+      document.body.appendChild(measurer);
+      const rawCharWidth = measurer.getBoundingClientRect().width / 10;
+      const rawLineHeight = measurer.getBoundingClientRect().height;
+      document.body.removeChild(measurer);
+
+      // 調整係数を適用
+      const widthAdjustment = 0.88;
+      const heightAdjustment = 1.34;
+
+      const adjustedCharWidth = rawCharWidth * widthAdjustment;
+      const adjustedLineHeight = rawLineHeight * heightAdjustment;
+
+      const cols = Math.floor(availableWidth / adjustedCharWidth);
+      const rows = Math.floor(availableHeight / adjustedLineHeight);
+
+      const finalCols = Math.max(cols, 20);
+      const finalRows = Math.max(rows, 5);
+
+      if (terminal.cols !== finalCols || terminal.rows !== finalRows) {
+        terminal.resize(finalCols, finalRows);
+      }
+    };
+
+    // ResizeObserver を設定
+    resizeObserver = new ResizeObserver(() => {
+      const now = Date.now();
+      if (now - lastResizeTime < 100) {
+        return;
+      }
+      lastResizeTime = now;
+      setTimeout(setTerminalSize, 30);
+    });
+
+    resizeObserver.observe(terminalElement);
+
+    // 初回のリサイズ
+    setTimeout(setTerminalSize, 100);
   });
 </script>
 
@@ -112,9 +185,9 @@
   />
 </svelte:head>
 
-<div class="app-container">
-  <div class="terminal-container" bind:this={terminalElement}></div>
-  <div class="editor-container" bind:this={editorElement}></div>
+<div class="flex flex-col h-screen w-screen">
+  <div class="flex-1 overflow-hidden bg-[#1e1e1e]" bind:this={terminalElement}></div>
+  <div class="h-[60px] border-t border-[#444]" bind:this={editorElement}></div>
 </div>
 
 <style>
@@ -122,23 +195,5 @@
     margin: 0;
     padding: 0;
     overflow: hidden;
-  }
-
-  .app-container {
-    display: flex;
-    flex-direction: column;
-    height: 100vh;
-    width: 100vw;
-  }
-
-  .terminal-container {
-    flex: 1;
-    overflow: hidden;
-    background-color: #1e1e1e;
-  }
-
-  .editor-container {
-    height: 60px;
-    border-top: 1px solid #444;
   }
 </style>

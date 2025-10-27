@@ -1,0 +1,15 @@
+@import "tailwindcss";
+
+/* xterm.js のフォント設定 */
+.xterm {
+  font-family: RobotoMono Nerd Font Mono, RobotoMono Nerd Font, Roboto Mono, Consolas, Courier New, monospace !important;
+  font-size: 14px !important;
+}
+
+.xterm-viewport {
+  font-family: RobotoMono Nerd Font Mono, RobotoMono Nerd Font, Roboto Mono, Consolas, Courier New, monospace !important;
+}
+
+.xterm-screen {
+  font-family: RobotoMono Nerd Font Mono, RobotoMono Nerd Font, Roboto Mono, Consolas, Courier New, monospace !important;
+}
