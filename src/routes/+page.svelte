@@ -11,7 +11,7 @@
   onMount(async () => {
     // xterm.js の動的インポート
     const { Terminal } = await import('@xterm/xterm');
-    const { CanvasAddon } = await import('@xterm/addon-canvas');
+    const { WebglAddon } = await import('@xterm/addon-webgl');
     const { Unicode11Addon } = await import('@xterm/addon-unicode11');
 
     // フォントを明示的にロード
@@ -51,13 +51,13 @@
     terminal.loadAddon(unicode11Addon);
     terminal.unicode.activeVersion = '11';
 
-    // Canvas アドオンを読み込み (NerdFont 対応のため)
+    // WebGL アドオンを読み込み (高速レンダリング)
     try {
-      const canvasAddon = new CanvasAddon();
-      terminal.loadAddon(canvasAddon);
-      console.log('Canvas addon loaded successfully');
+      const webglAddon = new WebglAddon();
+      terminal.loadAddon(webglAddon);
+      console.log('WebGL addon loaded successfully');
     } catch (e) {
-      console.warn('Canvas addon could not be loaded:', e);
+      console.warn('WebGL addon could not be loaded:', e);
     }
 
     terminal.open(terminalElement);
