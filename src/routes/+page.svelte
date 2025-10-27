@@ -47,6 +47,33 @@
 
     terminal.open(terminalElement);
 
+    // Shift + Enter を Alt + Enter に変換するキーハンドラー
+    terminal.attachCustomKeyEventHandler((event: KeyboardEvent) => {
+      // Shift + Enter の場合
+      if (
+        event.type === 'keydown' &&
+        event.key === 'Enter' &&
+        event.shiftKey &&
+        !event.ctrlKey &&
+        !event.altKey &&
+        !event.metaKey
+      ) {
+        // ブラウザのデフォルト動作を停止
+        event.preventDefault();
+        event.stopPropagation();
+
+        // Alt+Enter のシーケンス (ESC + CR) を送信
+        const altEnterSequence = '\x1b\r';
+        invoke('terminal_input', { data: altEnterSequence });
+
+        // false を返してデフォルト処理を停止
+        return false;
+      }
+
+      // その他のキーはデフォルト処理を継続
+      return true;
+    });
+
     // ターミナルの入力を Rust に送信
     terminal.onData((data: string) => {
       invoke('terminal_input', { data });
