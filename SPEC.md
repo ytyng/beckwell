@@ -15,7 +15,7 @@ Claude Desktop は、トークン上限が厳しいため、Claude Code を使�
 アプリUIの上部に表示されます。
 xterm.js (WebGL モード)を使ってターミナルを実装してください。
 
-シェルバックエンドは TypeScript で実装してください。
+シェルバックエンドは Rust で実装してください。
 
 ## ユーザー入力エリア
 アプリUIの下部に表示されます。
@@ -34,6 +34,10 @@ ${HOME}/.config/cli-agent-app/config.yaml
 /Users/ytyng/workspace/secondary-terminal
 
 VSCode の機能拡張です。基本的な構成はこのアプリと同じです。
+
+なお、secondary-terminal では、シェルバックエンドは Python を使っていますが、
+このアプリでは、シェルバックエンドは Rust で実装してください。
+
 
 ## textpad
 /Users/ytyng/workspace/textpad

@@ -1,14 +1,183 @@
-// Learn more about Tauri commands at https://tauri.app/develop/calling-rust/
+use anyhow::{Context, Result};
+use portable_pty::{CommandBuilder, MasterPty, PtySize};
+use serde::{Deserialize, Serialize};
+use std::io::{Read, Write};
+use std::sync::{Arc, Mutex};
+use tauri::{AppHandle, Emitter, Manager};
+
+// PTY の状態を保持する構造体
+struct PtyState {
+    master: Arc<Mutex<Box<dyn MasterPty + Send>>>,
+    writer: Arc<Mutex<Box<dyn Write + Send>>>,
+    _child: Box<dyn portable_pty::Child + Send>,
+}
+
+// グローバルステートの管理
+struct AppState {
+    pty: Arc<Mutex<Option<PtyState>>>,
+}
+
+// 設定ファイルの構造体
+#[derive(Debug, Serialize, Deserialize)]
+struct Config {
+    // 将来的に設定を追加
+}
+
+// シェルを起動するコマンド
 #[tauri::command]
-fn greet(name: &str) -> String {
-    format!("Hello, {}! You've been greeted from Rust!", name)
+async fn start_shell(app_handle: AppHandle) -> Result<(), String> {
+    let state = app_handle.state::<AppState>();
+
+    // PTY システムを初期化
+    let pty_system = portable_pty::native_pty_system();
+
+    // PTY のサイズを設定 (80x24 がデフォルト)
+    let pty_size = PtySize {
+        rows: 24,
+        cols: 80,
+        pixel_width: 0,
+        pixel_height: 0,
+    };
+
+    // PTY ペアを作成
+    let pty_pair = pty_system
+        .openpty(pty_size)
+        .map_err(|e| format!("Failed to open PTY: {}", e))?;
+
+    // シェルコマンドを構築
+    let mut cmd = CommandBuilder::new(std::env::var("SHELL").unwrap_or_else(|_| "/bin/zsh".to_string()));
+    cmd.arg("-l");
+    cmd.arg("-i");
+
+    // 環境変数を設定
+    cmd.env("TERM", "xterm-256color");
+    cmd.env("FORCE_COLOR", "1");
+    cmd.env("COLORTERM", "truecolor");
+
+    // 子プロセスを起動
+    let child = pty_pair
+        .slave
+        .spawn_command(cmd)
+        .map_err(|e| format!("Failed to spawn shell: {}", e))?;
+
+    // ライターとリーダーを分離
+    let writer = pty_pair.master.take_writer().map_err(|e| format!("Failed to get writer: {}", e))?;
+    let reader = pty_pair.master.try_clone_reader().map_err(|e| format!("Failed to get reader: {}", e))?;
+
+    let master = Arc::new(Mutex::new(pty_pair.master));
+    let writer = Arc::new(Mutex::new(writer));
+
+    // PTY の状態を保存
+    let pty_state = PtyState {
+        master: Arc::clone(&master),
+        writer: Arc::clone(&writer),
+        _child: child,
+    };
+
+    *state.pty.lock().unwrap() = Some(pty_state);
+
+    // 出力を読み取るスレッドを起動
+    let app_handle_clone = app_handle.clone();
+    tokio::spawn(async move {
+        let mut reader = reader;
+        loop {
+            let mut buf = [0u8; 8192];
+            let n = match reader.read(&mut buf) {
+                Ok(n) => n,
+                Err(e) => {
+                    eprintln!("Failed to read from PTY: {}", e);
+                    break;
+                }
+            };
+
+            if n == 0 {
+                break;
+            }
+
+            let output = String::from_utf8_lossy(&buf[..n]).to_string();
+            let _ = app_handle_clone.emit("terminal_output", output);
+
+            tokio::time::sleep(tokio::time::Duration::from_millis(10)).await;
+        }
+    });
+
+    Ok(())
+}
+
+// ターミナルの入力を PTY に送信
+#[tauri::command]
+async fn terminal_input(data: String, app_handle: AppHandle) -> Result<(), String> {
+    let state = app_handle.state::<AppState>();
+    let pty = state.pty.lock().unwrap();
+
+    if let Some(pty_state) = &*pty {
+        let mut writer = pty_state.writer.lock().unwrap();
+        writer
+            .write_all(data.as_bytes())
+            .map_err(|e| format!("Failed to write to PTY: {}", e))?;
+        writer
+            .flush()
+            .map_err(|e| format!("Failed to flush PTY: {}", e))?;
+    }
+
+    Ok(())
+}
+
+// ターミナルのリサイズ
+#[tauri::command]
+async fn terminal_resize(cols: u16, rows: u16, app_handle: AppHandle) -> Result<(), String> {
+    let state = app_handle.state::<AppState>();
+    let pty = state.pty.lock().unwrap();
+
+    if let Some(pty_state) = &*pty {
+        let master = pty_state.master.lock().unwrap();
+        let size = PtySize {
+            rows,
+            cols,
+            pixel_width: 0,
+            pixel_height: 0,
+        };
+        master
+            .resize(size)
+            .map_err(|e| format!("Failed to resize PTY: {}", e))?;
+    }
+
+    Ok(())
+}
+
+// 設定ファイルを読み込む
+fn load_config() -> Result<Config> {
+    let home_dir = dirs::home_dir().context("Could not find home directory")?;
+    let config_path = home_dir
+        .join(".config")
+        .join("cli-agent-app")
+        .join("config.yaml");
+
+    if !config_path.exists() {
+        // 設定ファイルが存在しない場合はデフォルト設定を返す
+        return Ok(Config {});
+    }
+
+    let config_content = std::fs::read_to_string(&config_path)
+        .context("Failed to read config file")?;
+    let config: Config = serde_yaml::from_str(&config_content)
+        .context("Failed to parse config file")?;
+
+    Ok(config)
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_opener::init())
-        .invoke_handler(tauri::generate_handler![greet])
+        .manage(AppState {
+            pty: Arc::new(Mutex::new(None)),
+        })
+        .invoke_handler(tauri::generate_handler![
+            start_shell,
+            terminal_input,
+            terminal_resize,
+        ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
 }
