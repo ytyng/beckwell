@@ -188,11 +188,48 @@ pub fn run() {
         .manage(AppState {
             pty: Arc::new(Mutex::new(None)),
         })
+        .setup(|app| {
+            // メインウインドウのクローズイベントをハンドル
+            let app_handle = app.handle().clone();
+
+            if let Some(window) = app.get_webview_window("main") {
+                window.on_window_event(move |event| {
+                    if let tauri::WindowEvent::CloseRequested { api, .. } = event {
+                        // クローズをキャンセル
+                        api.prevent_close();
+
+                        // アプリケーションを隠す
+                        let _ = app_handle.hide();
+
+                        println!("App hidden via close button");
+                    }
+                });
+            }
+
+            Ok(())
+        })
         .invoke_handler(tauri::generate_handler![
             start_shell,
             terminal_input,
             terminal_resize,
         ])
-        .run(tauri::generate_context!())
-        .expect("error while running tauri application");
+        .build(tauri::generate_context!())
+        .expect("error while building tauri application")
+        .run(|app_handle, event| {
+            match event {
+                tauri::RunEvent::WindowEvent { label: _, event: _, .. } => {
+                    // ウィンドウイベント処理
+                }
+                #[cfg(target_os = "macos")]
+                tauri::RunEvent::Reopen { has_visible_windows: _, .. } => {
+                    // macOS の dock アイコンクリック時の処理
+                    if let Some(webview_window) = app_handle.get_webview_window("main") {
+                        let _ = webview_window.unminimize();
+                        let _ = webview_window.show();
+                        let _ = webview_window.set_focus();
+                    }
+                }
+                _ => {}
+            }
+        });
 }
