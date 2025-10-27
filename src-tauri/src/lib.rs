@@ -23,6 +23,58 @@ struct Config {
     startup_command: Option<String>,
 }
 
+// UTF-8として有効な終端位置を見つける
+// バイト列の後ろから見て、最後の完全なUTF-8文字の終端位置を返す
+fn find_valid_utf8_end(data: &[u8]) -> usize {
+    if data.is_empty() {
+        return 0;
+    }
+
+    // 後ろから最大4バイトまで見る (UTF-8の最大長)
+    let start = data.len().saturating_sub(4);
+    let slice = &data[start..];
+
+    // 後ろから見て、継続バイト(0x80-0xBF)をスキップ
+    let mut pos = slice.len();
+    while pos > 0 {
+        let byte = slice[pos - 1];
+
+        // 継続バイト(10xxxxxx)かチェック
+        if (byte & 0b1100_0000) == 0b1000_0000 {
+            pos -= 1;
+            continue;
+        }
+
+        // 開始バイトを見つけた
+        // 必要なバイト数を計算
+        let required_bytes = if (byte & 0b1000_0000) == 0 {
+            1 // 0xxxxxxx: 1バイト文字
+        } else if (byte & 0b1110_0000) == 0b1100_0000 {
+            2 // 110xxxxx: 2バイト文字
+        } else if (byte & 0b1111_0000) == 0b1110_0000 {
+            3 // 1110xxxx: 3バイト文字
+        } else if (byte & 0b1111_1000) == 0b1111_0000 {
+            4 // 11110xxx: 4バイト文字
+        } else {
+            // 無効なバイト、ここで切る
+            return start + pos - 1;
+        };
+
+        let actual_bytes = slice.len() - (pos - 1);
+        if actual_bytes >= required_bytes {
+            // 完全な文字が揃っている
+            return data.len();
+        } else {
+            // 未完了、この開始バイトの前で切る
+            return start + pos - 1;
+        }
+    }
+
+    // 全て継続バイトだった場合、さらに前を見る必要があるが、
+    // 安全のため、最初の4バイトの前で切る
+    start
+}
+
 // シェルを起動するコマンド
 #[tauri::command]
 async fn start_shell(app_handle: AppHandle) -> Result<(), String> {
@@ -91,6 +143,8 @@ async fn start_shell(app_handle: AppHandle) -> Result<(), String> {
     let app_handle_clone = app_handle.clone();
     tokio::spawn(async move {
         let mut reader = reader;
+        let mut incomplete_utf8 = Vec::new();
+
         loop {
             let mut buf = [0u8; 8192];
             let n = match reader.read(&mut buf) {
@@ -105,8 +159,21 @@ async fn start_shell(app_handle: AppHandle) -> Result<(), String> {
                 break;
             }
 
-            let output = String::from_utf8_lossy(&buf[..n]).to_string();
-            let _ = app_handle_clone.emit("terminal_output", output);
+            // 前回の未完了バイト列と結合
+            let mut combined = incomplete_utf8.clone();
+            combined.extend_from_slice(&buf[..n]);
+
+            // UTF-8として有効な部分を見つける
+            let valid_end = find_valid_utf8_end(&combined);
+
+            // 有効な部分だけを文字列に変換
+            if valid_end > 0 {
+                let output = String::from_utf8_lossy(&combined[..valid_end]).to_string();
+                let _ = app_handle_clone.emit("terminal_output", output);
+            }
+
+            // 残りを次回まで保持
+            incomplete_utf8 = combined[valid_end..].to_vec();
 
             tokio::time::sleep(tokio::time::Duration::from_millis(10)).await;
         }
