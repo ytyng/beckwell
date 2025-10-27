@@ -7,6 +7,9 @@
   let terminal: any;
   let editor: any;
   let resizeObserver: ResizeObserver;
+  // let terminalBGColor = '#1e1e1e';
+  let terminalBGColor = '#231003';
+  let terminalFGColor = '#d4d4d4';
 
   onMount(async () => {
     // xterm.js の動的インポート
@@ -26,8 +29,8 @@
       lineHeight: 1.2,
       fontFamily: '"RobotoMono Nerd Font Mono", "RobotoMono Nerd Font", "Roboto Mono", Consolas, "Courier New", monospace',
       theme: {
-        background: '#1e1e1e',
-        foreground: '#d4d4d4',
+        background: terminalBGColor,
+        foreground: terminalFGColor,
       },
       allowProposedApi: true,
     });
@@ -211,6 +214,6 @@
 </svelte:head>
 
 <div class="flex flex-col h-screen w-screen">
-  <div class="flex-1 overflow-hidden bg-[#1e1e1e] ps-2" bind:this={terminalElement}></div>
+  <div class="flex-1 overflow-hidden ps-2" style="background-color: {terminalBGColor};" bind:this={terminalElement}></div>
   <div class="h-[100px] border-t border-[#444]" bind:this={editorElement}></div>
 </div>
