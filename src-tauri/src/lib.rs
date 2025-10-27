@@ -1,6 +1,4 @@
-use anyhow::{Context, Result};
 use portable_pty::{CommandBuilder, MasterPty, PtySize};
-use serde::{Deserialize, Serialize};
 use std::io::{Read, Write};
 use std::sync::{Arc, Mutex};
 use tauri::{AppHandle, Emitter, Manager};
@@ -15,12 +13,6 @@ struct PtyState {
 // グローバルステートの管理
 struct AppState {
     pty: Arc<Mutex<Option<PtyState>>>,
-}
-
-// 設定ファイルの構造体
-#[derive(Debug, Serialize, Deserialize)]
-struct Config {
-    // 将来的に設定を追加
 }
 
 // シェルを起動するコマンド
@@ -143,27 +135,6 @@ async fn terminal_resize(cols: u16, rows: u16, app_handle: AppHandle) -> Result<
     }
 
     Ok(())
-}
-
-// 設定ファイルを読み込む
-fn load_config() -> Result<Config> {
-    let home_dir = dirs::home_dir().context("Could not find home directory")?;
-    let config_path = home_dir
-        .join(".config")
-        .join("cli-agent-app")
-        .join("config.yaml");
-
-    if !config_path.exists() {
-        // 設定ファイルが存在しない場合はデフォルト設定を返す
-        return Ok(Config {});
-    }
-
-    let config_content = std::fs::read_to_string(&config_path)
-        .context("Failed to read config file")?;
-    let config: Config = serde_yaml::from_str(&config_content)
-        .context("Failed to parse config file")?;
-
-    Ok(config)
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]

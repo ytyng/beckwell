@@ -15,22 +15,8 @@
     const { Unicode11Addon } = await import('@xterm/addon-unicode11');
 
     // フォントを明示的にロード
-    try {
-      await document.fonts.ready;
-      await document.fonts.load('14px "RobotoMono Nerd Font Mono"');
-      console.log('Fonts loaded successfully');
-
-      // 実際に利用可能なフォントを確認
-      const availableFonts = [];
-      for (const font of document.fonts) {
-        if (font.family.toLowerCase().includes('roboto') || font.family.toLowerCase().includes('nerd')) {
-          availableFonts.push(font.family);
-        }
-      }
-      console.log('Available Nerd/Roboto fonts:', availableFonts);
-    } catch (e) {
-      console.warn('Font loading failed:', e);
-    }
+    await document.fonts.ready;
+    await document.fonts.load('14px "RobotoMono Nerd Font Mono"');
 
     // Terminal の初期化
     terminal = new Terminal({
@@ -55,7 +41,6 @@
     try {
       const webglAddon = new WebglAddon();
       terminal.loadAddon(webglAddon);
-      console.log('WebGL addon loaded successfully');
     } catch (e) {
       console.warn('WebGL addon could not be loaded:', e);
     }
@@ -92,21 +77,24 @@
       enableLiveAutocompletion: false,
     });
 
-    // Command + Enter で送信 (ACE コマンド)
+    // Command + Enter で送信する処理
+    const sendEditorContent = () => {
+      const text = editor.getValue();
+      if (text.trim()) {
+        const trimmedContent = text.trimEnd();
+        invoke('terminal_input', { data: trimmedContent });
+        setTimeout(() => {
+          invoke('terminal_input', { data: '\r' });
+          editor.setValue('', -1);
+        }, 200);
+      }
+    };
+
+    // ACE コマンドとして登録
     editor.commands.addCommand({
       name: 'sendInput',
       bindKey: { win: 'Ctrl-Enter', mac: 'Command-Enter' },
-      exec: () => {
-        const text = editor.getValue();
-        if (text.trim()) {
-          const trimmedContent = text.trimEnd();
-          invoke('terminal_input', { data: trimmedContent });
-          setTimeout(() => {
-            invoke('terminal_input', { data: '\r' });
-            editor.setValue('', -1);
-          }, 200);
-        }
-      },
+      exec: sendEditorContent,
     });
 
     // DOM イベントリスナーを追加 (Command+Enter の確実な検知のため)
@@ -114,17 +102,7 @@
       if (event.key === 'Enter' && (event.metaKey || event.ctrlKey) && !event.shiftKey && !event.altKey) {
         event.preventDefault();
         event.stopPropagation();
-
-        const content = editor.getValue();
-        if (content.trim()) {
-          const trimmedContent = content.trimEnd();
-          invoke('terminal_input', { data: trimmedContent });
-
-          setTimeout(() => {
-            invoke('terminal_input', { data: '\r' });
-            editor.setValue('', -1);
-          }, 200);
-        }
+        sendEditorContent();
         return false;
       }
     }, true);
@@ -152,9 +130,9 @@
       const measurer = document.createElement('div');
       measurer.style.position = 'absolute';
       measurer.style.visibility = 'hidden';
-      measurer.style.fontFamily = 'RobotoMono Nerd Font Mono, RobotoMono Nerd Font, Roboto Mono, Consolas, Courier New, monospace';
+      measurer.style.fontFamily = '"RobotoMono Nerd Font Mono", "RobotoMono Nerd Font", "Roboto Mono", Consolas, "Courier New", monospace';
       measurer.style.fontSize = '14px';
-      measurer.style.lineHeight = '1.4';
+      measurer.style.lineHeight = '1.2';
       measurer.style.whiteSpace = 'pre';
       measurer.textContent = 'M'.repeat(10);
 
@@ -209,11 +187,3 @@
   <div class="flex-1 overflow-hidden bg-[#1e1e1e]" bind:this={terminalElement}></div>
   <div class="h-[60px] border-t border-[#444]" bind:this={editorElement}></div>
 </div>
-
-<style>
-  :global(body) {
-    margin: 0;
-    padding: 0;
-    overflow: hidden;
-  }
-</style>
