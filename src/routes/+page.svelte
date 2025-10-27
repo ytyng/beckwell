@@ -164,12 +164,12 @@
       measurer.textContent = 'M'.repeat(10);
 
       document.body.appendChild(measurer);
-      const rawCharWidth = measurer.getBoundingClientRect().width / 10 /0.93;
+      const rawCharWidth = measurer.getBoundingClientRect().width / 10;
       const rawLineHeight = measurer.getBoundingClientRect().height;
       document.body.removeChild(measurer);
 
       // 調整係数を適用
-      const widthAdjustment = 0.88;
+      const widthAdjustment = 0.95;
       const heightAdjustment = 1.34;
 
       const adjustedCharWidth = rawCharWidth * widthAdjustment;
