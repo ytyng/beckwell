@@ -1,15 +1,34 @@
 @import "tailwindcss";
 
+/* RobotoMono Nerd Font の読み込み */
+@font-face {
+  font-family: "RobotoMono Nerd Font Mono";
+  src: url("/fonts/RobotoMonoNerdFontMono-Regular.ttf") format("truetype");
+  font-weight: normal;
+  font-style: normal;
+  font-display: block;
+}
+
+@font-face {
+  font-family: "RobotoMono Nerd Font Mono";
+  src: url("/fonts/RobotoMonoNerdFontMono-Bold.ttf") format("truetype");
+  font-weight: bold;
+  font-style: normal;
+  font-display: block;
+}
+
 /* xterm.js のフォント設定 */
 .xterm {
-  font-family: RobotoMono Nerd Font Mono, RobotoMono Nerd Font, Roboto Mono, Consolas, Courier New, monospace !important;
+  font-family: "RobotoMono Nerd Font Mono", "RobotoMono Nerd Font", "Roboto Mono", Consolas, "Courier New", monospace !important;
   font-size: 14px !important;
+  letter-spacing: 0 !important;
+  line-height: 1.2 !important;
 }
 
 .xterm-viewport {
-  font-family: RobotoMono Nerd Font Mono, RobotoMono Nerd Font, Roboto Mono, Consolas, Courier New, monospace !important;
+  font-family: "RobotoMono Nerd Font Mono", "RobotoMono Nerd Font", "Roboto Mono", Consolas, "Courier New", monospace !important;
 }
 
 .xterm-screen {
-  font-family: RobotoMono Nerd Font Mono, RobotoMono Nerd Font, Roboto Mono, Consolas, Courier New, monospace !important;
+  font-family: "RobotoMono Nerd Font Mono", "RobotoMono Nerd Font", "Roboto Mono", Consolas, "Courier New", monospace !important;
 }

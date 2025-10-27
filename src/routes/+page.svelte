@@ -11,15 +11,34 @@
   onMount(async () => {
     // xterm.js の動的インポート
     const { Terminal } = await import('@xterm/xterm');
-    const { WebglAddon } = await import('@xterm/addon-webgl');
+    const { CanvasAddon } = await import('@xterm/addon-canvas');
     const { Unicode11Addon } = await import('@xterm/addon-unicode11');
+
+    // フォントを明示的にロード
+    try {
+      await document.fonts.ready;
+      await document.fonts.load('14px "RobotoMono Nerd Font Mono"');
+      console.log('Fonts loaded successfully');
+
+      // 実際に利用可能なフォントを確認
+      const availableFonts = [];
+      for (const font of document.fonts) {
+        if (font.family.toLowerCase().includes('roboto') || font.family.toLowerCase().includes('nerd')) {
+          availableFonts.push(font.family);
+        }
+      }
+      console.log('Available Nerd/Roboto fonts:', availableFonts);
+    } catch (e) {
+      console.warn('Font loading failed:', e);
+    }
 
     // Terminal の初期化
     terminal = new Terminal({
       cursorBlink: true,
       fontSize: 14,
-      lineHeight: 1.4,
-      fontFamily: 'RobotoMono Nerd Font Mono, RobotoMono Nerd Font, Roboto Mono, Consolas, Courier New, monospace',
+      letterSpacing: 0,
+      lineHeight: 1.2,
+      fontFamily: '"RobotoMono Nerd Font Mono", "RobotoMono Nerd Font", "Roboto Mono", Consolas, "Courier New", monospace',
       theme: {
         background: '#1e1e1e',
         foreground: '#d4d4d4',
@@ -32,12 +51,13 @@
     terminal.loadAddon(unicode11Addon);
     terminal.unicode.activeVersion = '11';
 
-    // WebGL アドオンを読み込み (高速レンダリング)
+    // Canvas アドオンを読み込み (NerdFont 対応のため)
     try {
-      const webglAddon = new WebglAddon();
-      terminal.loadAddon(webglAddon);
+      const canvasAddon = new CanvasAddon();
+      terminal.loadAddon(canvasAddon);
+      console.log('Canvas addon loaded successfully');
     } catch (e) {
-      console.warn('WebGL addon could not be loaded:', e);
+      console.warn('Canvas addon could not be loaded:', e);
     }
 
     terminal.open(terminalElement);
