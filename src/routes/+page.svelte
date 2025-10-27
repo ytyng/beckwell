@@ -137,7 +137,7 @@
       measurer.textContent = 'M'.repeat(10);
 
       document.body.appendChild(measurer);
-      const rawCharWidth = measurer.getBoundingClientRect().width / 10;
+      const rawCharWidth = measurer.getBoundingClientRect().width / 10 /0.93;
       const rawLineHeight = measurer.getBoundingClientRect().height;
       document.body.removeChild(measurer);
 
@@ -184,6 +184,6 @@
 </svelte:head>
 
 <div class="flex flex-col h-screen w-screen">
-  <div class="flex-1 overflow-hidden bg-[#1e1e1e]" bind:this={terminalElement}></div>
-  <div class="h-[60px] border-t border-[#444]" bind:this={editorElement}></div>
+  <div class="flex-1 overflow-hidden bg-[#1e1e1e] ps-2" bind:this={terminalElement}></div>
+  <div class="h-[100px] border-t border-[#444]" bind:this={editorElement}></div>
 </div>
