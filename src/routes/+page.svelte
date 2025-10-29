@@ -140,7 +140,18 @@
     // Rust から出力を受け取る
     const { listen } = await import('@tauri-apps/api/event');
     listen('terminal_output', (event: any) => {
-      terminal.write(event.payload);
+      // 書き込み前にスクロール位置をチェック
+      // viewportY が最上部(0位置)にいるかを判定
+      const buffer = terminal.buffer.active;
+      const isAtTop = buffer.viewportY === 0;
+
+      // データを書き込み
+      terminal.write(event.payload, () => {
+        // 書き込み完了後、最上部にいた場合は自動的に最下部までスクロール
+        if (isAtTop) {
+          terminal.scrollToBottom();
+        }
+      });
     });
 
     // シェルを起動
