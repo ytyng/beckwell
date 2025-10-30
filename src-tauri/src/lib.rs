@@ -156,6 +156,8 @@ async fn start_shell(app_handle: AppHandle) -> Result<(), String> {
             };
 
             if n == 0 {
+                // シェルプロセスが終了した場合、アプリを正規手順で終了
+                app_handle_clone.exit(0);
                 break;
             }
 

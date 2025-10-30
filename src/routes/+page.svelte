@@ -1,6 +1,7 @@
 <script lang="ts">
   import { onMount } from 'svelte';
   import { invoke } from '@tauri-apps/api/core';
+  import { getCurrentWindow } from '@tauri-apps/api/window';
 
   let terminalElement: HTMLDivElement;
   let editorElement: HTMLDivElement;
@@ -156,6 +157,34 @@
 
     // シェルを起動
     await invoke('start_shell');
+
+    // ファイルドロップイベントのリスナーを設定
+    const window = getCurrentWindow();
+    await window.onDragDropEvent((event) => {
+      if (event.payload.type === 'drop') {
+        // ドロップされたファイルのパス配列を取得
+        const paths = event.payload.paths;
+
+        // パスにスペースが含まれる場合はクォートで囲む
+        const quotedPaths = paths.map(path =>
+          path.includes(' ') ? `"${path}"` : path
+        );
+
+        // エディタにファイルパスを挿入
+        const pathText = quotedPaths.join(' ');
+        const currentValue = editor.getValue();
+        if (currentValue.trim()) {
+          // 既存のテキストがある場合は末尾に追加
+          editor.setValue(currentValue + ' ' + pathText, -1);
+        } else {
+          // 空の場合は新規挿入
+          editor.setValue(pathText, -1);
+        }
+
+        // カーソルを末尾に移動
+        editor.navigateFileEnd();
+      }
+    });
 
     // ターミナルのリサイズ処理を設定
     let lastResizeTime = 0;
