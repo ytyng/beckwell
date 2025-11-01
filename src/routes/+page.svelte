@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { onMount } from 'svelte';
+  import { onMount, onDestroy } from 'svelte';
   import { invoke } from '@tauri-apps/api/core';
   import { getCurrentWindow } from '@tauri-apps/api/window';
 
@@ -8,6 +8,7 @@
   let terminal: any;
   let editor: any;
   let resizeObserver: ResizeObserver;
+  let scrollPollingInterval: ReturnType<typeof setInterval>;
   // let terminalBGColor = '#1e1e1e';
   let terminalBGColor = '#231003';
   let terminalFGColor = '#d4d4d4';
@@ -141,19 +142,18 @@
     // Rust から出力を受け取る
     const { listen } = await import('@tauri-apps/api/event');
     listen('terminal_output', (event: any) => {
-      // 書き込み前にスクロール位置をチェック
-      // viewportY が最上部(0位置)にいるかを判定
-      const buffer = terminal.buffer.active;
-      const isAtTop = buffer.viewportY === 0;
-
-      // データを書き込み
-      terminal.write(event.payload, () => {
-        // 書き込み完了後、最上部にいた場合は自動的に最下部までスクロール
-        if (isAtTop) {
-          terminal.scrollToBottom();
-        }
-      });
+      terminal.write(event.payload);
     });
+
+    // 1秒ごとに最上部にいたら最下部にスクロールする
+    scrollPollingInterval = setInterval(() => {
+      if (!terminal) return;
+
+      const buffer = terminal.buffer.active;
+      if (buffer.viewportY === 0) {
+        terminal.scrollToBottom();
+      }
+    }, 1000);
 
     // シェルを起動
     await invoke('start_shell');
@@ -243,6 +243,15 @@
 
     // 初回のリサイズ
     setTimeout(setTerminalSize, 100);
+  });
+
+  onDestroy(() => {
+    if (scrollPollingInterval) {
+      clearInterval(scrollPollingInterval);
+    }
+    if (resizeObserver) {
+      resizeObserver.disconnect();
+    }
   });
 </script>
 
