@@ -154,7 +154,7 @@
       // 全画面再描画を示すエスケープシーケンスを検知
       // \x1b[2J = 画面クリア, \x1b[H = カーソルホーム, \x1b[?1049h = 代替バッファ
       const hasScreenClear = payload.includes('\x1b[2J') ||
-                             payload.includes('\x1b[H') ||
+                             // payload.includes('\x1b[H') ||  // ホームは頻繁に来るので除外
                              payload.includes('\x1b[?1049');
 
       // 更新頻度を追跡
