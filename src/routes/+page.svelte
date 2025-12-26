@@ -9,6 +9,14 @@
   let editor: any;
   let resizeObserver: ResizeObserver;
   let scrollPollingInterval: ReturnType<typeof setInterval>;
+  // ちらつき対策: 書き込みバッファリング用変数
+  let writeBufferData = '';
+  let writeBufferPending = false;
+  let writeBufferTimer: ReturnType<typeof setTimeout> | null = null;
+  // アダプティブレンダリング: 更新頻度に基づいて遅延を調整
+  let lastWriteTime = 0;
+  let recentWriteCount = 0;
+  let adaptiveDelayMs = 16;
   // let terminalBGColor = '#1e1e1e';
   let terminalBGColor = '#231003';
   let terminalFGColor = '#d4d4d4';
@@ -139,10 +147,58 @@
       }
     }, true);
 
-    // Rust から出力を受け取る
+    // Rust から出力を受け取る（アダプティブレンダリング）
     const { listen } = await import('@tauri-apps/api/event');
     listen('terminal_output', (event: any) => {
-      terminal.write(event.payload);
+      const payload = event.payload as string;
+
+      // 全画面再描画を示すエスケープシーケンスを検知
+      // \x1b[2J = 画面クリア, \x1b[H = カーソルホーム, \x1b[?1049h = 代替バッファ
+      const hasScreenClear = payload.includes('\x1b[2J') ||
+                             // payload.includes('\x1b[H') ||  // ホームは頻繁に来るので除外
+                             payload.includes('\x1b[?1049');
+
+      // 更新頻度を追跡
+      const now = Date.now();
+      if (now - lastWriteTime < 50) {
+        recentWriteCount = Math.min(recentWriteCount + 1, 10);
+      } else {
+        recentWriteCount = Math.max(0, recentWriteCount - 2);
+      }
+      lastWriteTime = now;
+
+      // 高頻度更新または画面クリアがある場合は遅延を増やす
+      if (hasScreenClear || recentWriteCount > 5) {
+        adaptiveDelayMs = 50; // 50ms（20fps）
+      } else if (recentWriteCount > 2) {
+        adaptiveDelayMs = 33; // 33ms（30fps）
+      } else {
+        adaptiveDelayMs = 16; // 16ms（60fps）
+      }
+
+      // データをバッファに追加
+      writeBufferData += payload;
+
+      if (!writeBufferPending) {
+        writeBufferPending = true;
+        // 書き込み前にスクロール位置をチェック (最上部にいるか)
+        const buffer = terminal.buffer.active;
+        const isAtTop = buffer.viewportY === 0;
+
+        writeBufferTimer = setTimeout(() => {
+          if (terminal && writeBufferData) {
+            terminal.write(writeBufferData, () => {
+              // 書き込み完了後、最上部にいた場合は自動的に最下部までスクロール
+              if (isAtTop) {
+                terminal.scrollToBottom();
+              }
+            });
+            writeBufferData = '';
+          }
+          writeBufferPending = false;
+          writeBufferTimer = null;
+        }, adaptiveDelayMs);
+      }
     });
 
     // 1秒ごとに最上部にいたら最下部にスクロールする
@@ -248,6 +304,9 @@
   onDestroy(() => {
     if (scrollPollingInterval) {
       clearInterval(scrollPollingInterval);
+    }
+    if (writeBufferTimer !== null) {
+      clearTimeout(writeBufferTimer);
     }
     if (resizeObserver) {
       resizeObserver.disconnect();
