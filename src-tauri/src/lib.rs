@@ -424,7 +424,7 @@ fn build_menu(app: &tauri::App) -> tauri::Result<tauri::menu::Menu<tauri::Wry>> 
     let prev_tab = MenuItemBuilder::with_id("prev_tab", "Show Previous Tab")
         .accelerator("CmdOrCtrl+Shift+[")
         .build(app)?;
-    let json_client = MenuItemBuilder::with_id("json_client", "JSON Client")
+    let json_client = MenuItemBuilder::with_id("json_client", "Claude Client (GUI)")
         .accelerator("CmdOrCtrl+J")
         .build(app)?;
 

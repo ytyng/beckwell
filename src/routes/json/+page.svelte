@@ -17,6 +17,7 @@
   type SessionInfo = { sessionId: string; model: string; cwd: string; tools: number };
 
   let items = $state<Item[]>([]);
+  // ACE の内容。Send ボタンの活性判定用に change イベントで同期する
   let input = $state('');
   let cwdInput = $state('');
   let model = $state('');
@@ -25,7 +26,8 @@
   let session = $state<SessionInfo | null>(null);
   let usage = $state<{ fiveHour: number; sevenDay: number } | null>(null);
   let logElement: HTMLDivElement;
-  let inputElement: HTMLTextAreaElement;
+  let editorElement: HTMLDivElement;
+  let editor: any;
 
   // プロセス ID。再起動のたびに増やし、古いプロセスの残りイベントを捨てる
   let processId = 0;
@@ -63,7 +65,7 @@
       cwdInput = started.cwd;
       running = true;
       note(`claude started in ${started.cwd}`);
-      inputElement?.focus();
+      editor?.focus();
     } catch (e) {
       note(String(e), 'error');
     }
@@ -76,9 +78,9 @@
   }
 
   function send() {
-    const text = input.trim();
+    const text = (editor?.getValue() ?? '').trim();
     if (!text || !running || busy) return;
-    input = '';
+    editor.setValue('', -1);
     busy = true;
     push({ kind: 'user', text });
     write({ type: 'user', message: { role: 'user', content: text } });
@@ -245,13 +247,44 @@
     }
   }
 
-  // 入力欄を素通りさせたいキーだけ扱う
-  function handleInputKeydown(event: KeyboardEvent) {
-    if (event.key === 'Enter' && (event.metaKey || event.ctrlKey)) {
-      event.preventDefault();
-      send();
-    }
+  async function setupEditor() {
+    const ace = await import('ace-builds');
+    await import('ace-builds/src-noconflict/mode-markdown');
+    await import('ace-builds/src-noconflict/theme-monokai');
+    await import('ace-builds/src-noconflict/keybinding-vscode');
+
+    editor = ace.edit(editorElement);
+    editor.setTheme('ace/theme/monokai');
+    editor.session.setMode('ace/mode/markdown');
+    editor.setKeyboardHandler('ace/keyboard/vscode');
+    editor.session.setUseWrapMode(true);
+    editor.setOptions({ fontSize: '14px', showPrintMargin: false });
+    editor.session.on('change', () => {
+      input = editor.getValue();
+    });
+
+    editor.commands.addCommand({
+      name: 'sendInput',
+      bindKey: { win: 'Ctrl-Enter', mac: 'Command-Enter' },
+      exec: send,
+    });
+    // ACE のコマンドに届かないことがあるので、DOM 側でも拾う (メインページと同じ)
+    editorElement.addEventListener(
+      'keydown',
+      (event) => {
+        if (event.key === 'Enter' && (event.metaKey || event.ctrlKey) && !event.shiftKey && !event.altKey) {
+          event.preventDefault();
+          event.stopPropagation();
+          send();
+        }
+      },
+      true,
+    );
   }
+
+  $effect(() => {
+    editor?.setReadOnly(!running);
+  });
 
   function summarizeInput(name: string, input: Record<string, unknown>): string {
     if (typeof input.command === 'string') return input.command;
@@ -264,6 +297,7 @@
 
   onMount(async () => {
     showWindowAfterFirstPaint();
+    await setupEditor();
 
     unlisteners.push(
       await listen<{ id: number; line: string }>('claude_event', (event) => {
@@ -290,6 +324,7 @@
   });
 
   onDestroy(() => {
+    editor?.destroy();
     unlisteners.forEach((unlisten) => unlisten());
     if (running) invoke('claude_stop', { id: processId });
   });
@@ -389,14 +424,7 @@
   </div>
 
   <div class="flex gap-2 p-3 shrink-0 border-t border-[#444] bg-[#1a1208]">
-    <textarea
-      class="flex-1 h-20 resize-none bg-[#1e1e1e] border border-[#333] rounded px-3 py-2 text-[#ddd] focus:outline-none focus:border-[#666]"
-      placeholder={running ? 'Message (⌘Enter to send)' : 'Start a session first'}
-      bind:value={input}
-      bind:this={inputElement}
-      onkeydown={handleInputKeydown}
-      disabled={!running}
-    ></textarea>
+    <div class="flex-1 h-[100px] rounded overflow-hidden border border-[#333]" bind:this={editorElement}></div>
     <button
       type="button"
       class="px-4 rounded bg-[#5a3d14] hover:bg-[#6d4a19] text-white disabled:opacity-40"

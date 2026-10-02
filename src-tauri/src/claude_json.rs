@@ -172,7 +172,7 @@ pub fn open_json_window(app_handle: &AppHandle) -> tauri::Result<()> {
         JSON_WINDOW_LABEL,
         WebviewUrl::App("json".into()),
     )
-    .title("Claude JSON Client")
+    .title("Claude Client (GUI)")
     .inner_size(900.0, 760.0)
     .theme(Some(tauri::Theme::Dark))
     .background_color(tauri::window::Color(0x23, 0x10, 0x03, 0xff))
