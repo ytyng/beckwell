@@ -1,20 +1,59 @@
-use portable_pty::{CommandBuilder, MasterPty, PtySize};
+use portable_pty::{Child, CommandBuilder, MasterPty, PtySize};
 use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
 use std::io::{Read, Write};
+use std::sync::mpsc::{self, SyncSender, TrySendError};
 use std::sync::{Arc, Mutex};
+use tauri::menu::{MenuBuilder, MenuItemBuilder, SubmenuBuilder};
 use tauri::{AppHandle, Emitter, Manager};
 
-// PTY の状態を保持する構造体
-struct PtyState {
+// タブ 1 つぶんの PTY
+// master を個別の Mutex にしているのは、resize の間セッション一覧のロックを握らないため。
+// 入力はチャネル経由で専用スレッドが書く (受付順を保証し、子プロセスが入力を読まずに
+// 書き込みがブロックしても tokio のワーカーを塞がないため)
+struct PtySession {
     master: Arc<Mutex<Box<dyn MasterPty + Send>>>,
-    writer: Arc<Mutex<Box<dyn Write + Send>>>,
-    _child: Box<dyn portable_pty::Child + Send>,
+    input_tx: SyncSender<Vec<u8>>,
+    child: Box<dyn Child + Send + Sync>,
 }
 
-// グローバルステートの管理
-struct AppState {
-    pty: Arc<Mutex<Option<PtyState>>>,
+// 全セッションの状態。1 つの Mutex にまとめているのは、reset_shells の「一覧を空にして世代を進める」と
+// start_shell の「世代が変わっていなければ登録する」を原子的にするため
+#[derive(Default)]
+struct Sessions {
+    map: HashMap<u32, PtySession>,
+    // reset_shells のたびに進む。フロントのページが入れ替わった後に完了した start_shell を拒否するのに使う
+    generation: u64,
+    // ページ再読み込み後も ID を再利用しないための、これまでに使われた最大の ID
+    highest_tab_id: u32,
 }
+
+// グローバルステートの管理 (キーはフロントが採番したタブ ID)
+#[derive(Default)]
+struct AppState {
+    sessions: Mutex<Sessions>,
+}
+
+#[derive(Clone, Serialize)]
+struct TerminalOutput {
+    id: u32,
+    data: String,
+}
+
+#[derive(Clone, Serialize)]
+struct TerminalExit {
+    id: u32,
+}
+
+#[derive(Clone, Serialize)]
+struct ResetResult {
+    #[serde(rename = "nextTabId")]
+    next_tab_id: u32,
+    generation: u64,
+}
+
+// 入力キューの上限。子プロセスが入力を読まない間に貼り付けを繰り返してもメモリが増え続けないようにする
+const INPUT_QUEUE_CAPACITY: usize = 256;
 
 // 設定ファイルの構造体
 #[derive(Debug, Serialize, Deserialize, Default)]
@@ -76,9 +115,23 @@ fn find_valid_utf8_end(data: &[u8]) -> usize {
 }
 
 // シェルを起動するコマンド
+// ID をフロントから受け取るのは、invoke が返る前に届く出力イベントを
+// フロントがタブに振り分けられるようにするため。
+// generation は reset_shells が返した値。ページが入れ替わった後に実行された古いページの要求を拒否する
 #[tauri::command]
-async fn start_shell(app_handle: AppHandle) -> Result<(), String> {
+async fn start_shell(id: u32, generation: u64, app_handle: AppHandle) -> Result<(), String> {
     let state = app_handle.state::<AppState>();
+
+    {
+        let mut sessions = state.sessions.lock().unwrap();
+        if sessions.generation != generation {
+            return Err("Shell list was reset before startup".to_string());
+        }
+        if sessions.map.contains_key(&id) {
+            return Err(format!("Tab {} already exists", id));
+        }
+        sessions.highest_tab_id = sessions.highest_tab_id.max(id);
+    }
 
     // 設定ファイルを読み込み
     let config = load_config();
@@ -119,98 +172,182 @@ async fn start_shell(app_handle: AppHandle) -> Result<(), String> {
     let writer = pty_pair.master.take_writer().map_err(|e| format!("Failed to get writer: {}", e))?;
     let reader = pty_pair.master.try_clone_reader().map_err(|e| format!("Failed to get reader: {}", e))?;
 
-    let master = Arc::new(Mutex::new(pty_pair.master));
-    let writer = Arc::new(Mutex::new(writer));
+    let (input_tx, input_rx) = mpsc::sync_channel::<Vec<u8>>(INPUT_QUEUE_CAPACITY);
 
-    // PTY の状態を保存
-    let pty_state = PtyState {
-        master: Arc::clone(&master),
-        writer: Arc::clone(&writer),
-        _child: child,
-    };
-
-    *state.pty.lock().unwrap() = Some(pty_state);
-
-    // startupCommand があれば実行
+    // startupCommand があれば最初の入力として送る
     if let Some(startup_command) = config.startup_command {
-        let mut writer_for_startup = writer.lock().unwrap();
-        let command_with_newline = format!("{}\n", startup_command);
-        let _ = writer_for_startup.write_all(command_with_newline.as_bytes());
-        let _ = writer_for_startup.flush();
+        let _ = input_tx.send(format!("{}\n", startup_command).into_bytes());
     }
 
-    // 出力を読み取るスレッドを起動
-    let app_handle_clone = app_handle.clone();
-    tokio::spawn(async move {
-        let mut reader = reader;
-        let mut incomplete_utf8 = Vec::new();
+    let session = PtySession {
+        master: Arc::new(Mutex::new(pty_pair.master)),
+        input_tx,
+        child,
+    };
 
-        loop {
-            let mut buf = [0u8; 8192];
-            let n = match reader.read(&mut buf) {
-                Ok(n) => n,
-                Err(e) => {
-                    eprintln!("Failed to read from PTY: {}", e);
-                    break;
-                }
-            };
-
-            if n == 0 {
-                // シェルプロセスが終了した場合、アプリを正規手順で終了
-                app_handle_clone.exit(0);
-                break;
-            }
-
-            // 前回の未完了バイト列と結合
-            let mut combined = incomplete_utf8.clone();
-            combined.extend_from_slice(&buf[..n]);
-
-            // UTF-8として有効な部分を見つける
-            let valid_end = find_valid_utf8_end(&combined);
-
-            // 有効な部分だけを文字列に変換
-            if valid_end > 0 {
-                let output = String::from_utf8_lossy(&combined[..valid_end]).to_string();
-                let _ = app_handle_clone.emit("terminal_output", output);
-            }
-
-            // 残りを次回まで保持
-            incomplete_utf8 = combined[valid_end..].to_vec();
-
-            tokio::time::sleep(tokio::time::Duration::from_millis(10)).await;
+    {
+        let mut sessions = state.sessions.lock().unwrap();
+        // 起動中に reset_shells が走った (ページが入れ替わった) 場合、このシェルを表示するタブは無い
+        if sessions.generation != generation {
+            drop(sessions);
+            terminate_session(session);
+            return Err("Shell list was reset during startup".to_string());
         }
-    });
+        sessions.map.insert(id, session);
+    }
+
+    // read / write はブロッキングなので、tokio のワーカーを塞がないよう専用スレッドで行う
+    let app_handle_clone = app_handle.clone();
+    std::thread::spawn(move || read_pty_output(app_handle_clone, id, reader));
+    std::thread::spawn(move || write_pty_input(writer, input_rx));
 
     Ok(())
 }
 
-// ターミナルの入力を PTY に送信
-#[tauri::command]
-async fn terminal_input(data: String, app_handle: AppHandle) -> Result<(), String> {
-    let state = app_handle.state::<AppState>();
-    let pty = state.pty.lock().unwrap();
+// チャネルから受け取った入力を順番に PTY へ書く。セッションが削除され送信側が全て閉じると終了する
+fn write_pty_input(mut writer: Box<dyn Write + Send>, input_rx: mpsc::Receiver<Vec<u8>>) {
+    for data in input_rx {
+        if writer.write_all(&data).and_then(|_| writer.flush()).is_err() {
+            break;
+        }
+    }
+}
 
-    if let Some(pty_state) = &*pty {
-        let mut writer = pty_state.writer.lock().unwrap();
-        writer
-            .write_all(data.as_bytes())
-            .map_err(|e| format!("Failed to write to PTY: {}", e))?;
-        writer
-            .flush()
-            .map_err(|e| format!("Failed to flush PTY: {}", e))?;
+// PTY の出力を読み続け、フロントに送る
+fn read_pty_output(app_handle: AppHandle, id: u32, mut reader: Box<dyn Read + Send>) {
+    let mut incomplete_utf8 = Vec::new();
+    let mut buf = [0u8; 8192];
+
+    loop {
+        let n = match reader.read(&mut buf) {
+            Ok(0) => break,
+            Ok(n) => n,
+            Err(e) => {
+                eprintln!("Failed to read from PTY: {}", e);
+                break;
+            }
+        };
+
+        // 前回の未完了バイト列と結合
+        let mut combined = std::mem::take(&mut incomplete_utf8);
+        combined.extend_from_slice(&buf[..n]);
+
+        // UTF-8として有効な部分を見つける
+        let valid_end = find_valid_utf8_end(&combined);
+
+        // 有効な部分だけを文字列に変換
+        if valid_end > 0 {
+            let data = String::from_utf8_lossy(&combined[..valid_end]).to_string();
+            let _ = app_handle.emit("terminal_output", TerminalOutput { id, data });
+        }
+
+        // 残りを次回まで保持
+        incomplete_utf8 = combined[valid_end..].to_vec();
+
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+
+    on_shell_exited(&app_handle, id);
+}
+
+// シェルが終了した時の後始末
+fn on_shell_exited(app_handle: &AppHandle, id: u32) {
+    let state = app_handle.state::<AppState>();
+    let (removed, remaining) = {
+        let mut sessions = state.sessions.lock().unwrap();
+        let removed = sessions.map.remove(&id);
+        (removed, sessions.map.len())
+    };
+
+    // close_shell で取り除き済みなら、フロントは既にタブを閉じている
+    let Some(mut session) = removed else {
+        return;
+    };
+
+    if remaining == 0 {
+        // 最後のタブのシェルが終了した場合、アプリを正規手順で終了
+        app_handle.exit(0);
+        return;
+    }
+
+    let _ = app_handle.emit("terminal_exit", TerminalExit { id });
+    let _ = session.child.wait();
+}
+
+// portable-pty の kill は SIGHUP 後に終了を待つので、呼び出し元を待たせないよう別スレッドで行う
+fn terminate_session(mut session: PtySession) {
+    std::thread::spawn(move || {
+        let _ = session.child.kill();
+        let _ = session.child.wait();
+    });
+}
+
+// タブを閉じる (シェルを終了させる)
+#[tauri::command]
+async fn close_shell(id: u32, app_handle: AppHandle) -> Result<(), String> {
+    let state = app_handle.state::<AppState>();
+    let removed = state.sessions.lock().unwrap().map.remove(&id);
+
+    if let Some(session) = removed {
+        terminate_session(session);
     }
 
     Ok(())
+}
+
+// フロントの初期化時に呼ぶ。ページの再読み込み (dev の依存最適化や HMR) をまたぐと、
+// 前のページが起動したシェルが残り、その出力を表示するタブはもう無いので終了させる。
+// 戻り値は次に使ってよいタブ ID (残っていたシェルの出力が新しいタブに混ざらないよう、ID は再利用しない) と、
+// 以後の start_shell に添える世代番号
+#[tauri::command]
+async fn reset_shells(app_handle: AppHandle) -> Result<ResetResult, String> {
+    let state = app_handle.state::<AppState>();
+    let (orphans, result) = {
+        let mut sessions = state.sessions.lock().unwrap();
+        sessions.generation += 1;
+        let orphans: Vec<PtySession> = sessions.map.drain().map(|(_, session)| session).collect();
+        let result = ResetResult {
+            next_tab_id: sessions.highest_tab_id + 1,
+            generation: sessions.generation,
+        };
+        (orphans, result)
+    };
+
+    for session in orphans {
+        terminate_session(session);
+    }
+
+    Ok(result)
+}
+
+// ターミナルの入力を PTY に送信 (書き込みスレッドのキューに積むだけなのでブロックしない)。
+// 未登録のタブ宛ては Err にして、フロントが入力を黙って失わないようにする
+#[tauri::command]
+async fn terminal_input(id: u32, data: String, app_handle: AppHandle) -> Result<(), String> {
+    let state = app_handle.state::<AppState>();
+    let sessions = state.sessions.lock().unwrap();
+    let session = sessions
+        .map
+        .get(&id)
+        .ok_or_else(|| format!("Tab {} is not running", id))?;
+
+    session.input_tx.try_send(data.into_bytes()).map_err(|e| match e {
+        TrySendError::Full(_) => "PTY input queue is full (the shell is not reading input)".to_string(),
+        TrySendError::Disconnected(_) => "PTY writer thread has stopped".to_string(),
+    })
 }
 
 // ターミナルのリサイズ
 #[tauri::command]
-async fn terminal_resize(cols: u16, rows: u16, app_handle: AppHandle) -> Result<(), String> {
-    let state = app_handle.state::<AppState>();
-    let pty = state.pty.lock().unwrap();
+async fn terminal_resize(id: u32, cols: u16, rows: u16, app_handle: AppHandle) -> Result<(), String> {
+    let master = {
+        let state = app_handle.state::<AppState>();
+        let sessions = state.sessions.lock().unwrap();
+        sessions.map.get(&id).map(|session| Arc::clone(&session.master))
+    };
 
-    if let Some(pty_state) = &*pty {
-        let master = pty_state.master.lock().unwrap();
+    if let Some(master) = master {
+        let master = master.lock().unwrap();
         let size = PtySize {
             rows,
             cols,
@@ -223,6 +360,90 @@ async fn terminal_resize(cols: u16, rows: u16, app_handle: AppHandle) -> Result<
     }
 
     Ok(())
+}
+
+// ネイティブメニューを構築する
+// Tauri 標準メニューの Cmd+W は「ウィンドウを閉じる」で、WebView より先に処理されてしまうため、
+// タブ操作のショートカットはメニューのアクセラレータとして定義する
+fn build_menu(app: &tauri::App) -> tauri::Result<tauri::menu::Menu<tauri::Wry>> {
+    let new_tab = MenuItemBuilder::with_id("new_tab", "New Tab")
+        .accelerator("CmdOrCtrl+T")
+        .build(app)?;
+    let close_tab = MenuItemBuilder::with_id("close_tab", "Close Tab")
+        .accelerator("CmdOrCtrl+W")
+        .build(app)?;
+    let next_tab = MenuItemBuilder::with_id("next_tab", "Show Next Tab")
+        .accelerator("CmdOrCtrl+Shift+]")
+        .build(app)?;
+    let prev_tab = MenuItemBuilder::with_id("prev_tab", "Show Previous Tab")
+        .accelerator("CmdOrCtrl+Shift+[")
+        .build(app)?;
+
+    let app_menu = SubmenuBuilder::new(app, "cli-agent-chat")
+        .about(None)
+        .separator()
+        .services()
+        .separator()
+        .hide()
+        .hide_others()
+        .show_all()
+        .separator()
+        .quit()
+        .build()?;
+    let shell_menu = SubmenuBuilder::new(app, "Shell")
+        .item(&new_tab)
+        .item(&close_tab)
+        .build()?;
+    let edit_menu = SubmenuBuilder::new(app, "Edit")
+        .undo()
+        .redo()
+        .separator()
+        .cut()
+        .copy()
+        .paste()
+        .select_all()
+        .build()?;
+    let window_menu = SubmenuBuilder::new(app, "Window")
+        .minimize()
+        .maximize()
+        .separator()
+        .item(&next_tab)
+        .item(&prev_tab)
+        .build()?;
+
+    MenuBuilder::new(app)
+        .items(&[&app_menu, &shell_menu, &edit_menu, &window_menu])
+        .build()
+}
+
+fn handle_menu_event(app_handle: &AppHandle, event: tauri::menu::MenuEvent) {
+    let action = event.id().as_ref();
+    match action {
+        "close_tab" => {
+            let tab_count = app_handle.state::<AppState>().sessions.lock().unwrap().map.len();
+            if tab_count <= 1 {
+                // 最後のタブは閉じずに、従来の Cmd+W と同じくアプリを隠す
+                let _ = app_handle.hide();
+            } else {
+                let _ = app_handle.emit("menu_action", action);
+            }
+        }
+        "new_tab" | "next_tab" | "prev_tab" => {
+            let _ = app_handle.emit("menu_action", action);
+        }
+        _ => {}
+    }
+}
+
+// ウィンドウは非表示で作り、フロントが描画後に表示する。
+// フロントの読み込みに失敗しても出てこないままにならないよう、一定時間後に表示する
+fn show_window_after_timeout(window: tauri::WebviewWindow) {
+    std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_secs(3));
+        if !window.is_visible().unwrap_or(true) {
+            let _ = window.show();
+        }
+    });
 }
 
 // 設定ファイルを読み込む
@@ -254,14 +475,18 @@ pub fn run() {
                 .set_focus();
         }))
         .plugin(tauri_plugin_opener::init())
-        .manage(AppState {
-            pty: Arc::new(Mutex::new(None)),
-        })
+        .manage(AppState::default())
+        .on_menu_event(handle_menu_event)
         .setup(|app| {
+            let menu = build_menu(app)?;
+            app.set_menu(menu)?;
+
             // メインウインドウのクローズイベントをハンドル
             let app_handle = app.handle().clone();
 
             if let Some(window) = app.get_webview_window("main") {
+                show_window_after_timeout(window.clone());
+
                 window.on_window_event(move |event| {
                     if let tauri::WindowEvent::CloseRequested { api, .. } = event {
                         // クローズをキャンセル
@@ -279,6 +504,8 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             start_shell,
+            close_shell,
+            reset_shells,
             terminal_input,
             terminal_resize,
         ])

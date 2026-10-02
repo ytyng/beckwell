@@ -1,134 +1,200 @@
 <script lang="ts">
   import { onMount, onDestroy } from 'svelte';
   import { invoke } from '@tauri-apps/api/core';
+  import { listen, type UnlistenFn } from '@tauri-apps/api/event';
   import { getCurrentWindow } from '@tauri-apps/api/window';
+  import { TerminalSession, TERMINAL_BG_COLOR } from '$lib/terminal-session';
 
-  let terminalElement: HTMLDivElement;
+  type TabInfo = { id: number; title: string };
+  // startPromise: start_shell が登録を終える前に close_shell を送ると空振りして孤児 PTY が残るため、閉じる時に待つ
+  type TabResources = { terminal: TerminalSession; editorSession: any; startPromise: Promise<void> };
+
+  let terminalHost: HTMLDivElement;
   let editorElement: HTMLDivElement;
-  let terminal: any;
+  let ace: any;
   let editor: any;
-  let resizeObserver: ResizeObserver;
-  let scrollPollingInterval: ReturnType<typeof setInterval>;
-  // ちらつき対策: 書き込みバッファリング用変数
-  let writeBufferData = '';
-  let writeBufferPending = false;
-  let writeBufferTimer: ReturnType<typeof setTimeout> | null = null;
-  // アダプティブレンダリング: 更新頻度に基づいて遅延を調整
-  let lastWriteTime = 0;
-  let recentWriteCount = 0;
-  let adaptiveDelayMs = 16;
-  // let terminalBGColor = '#1e1e1e';
-  let terminalBGColor = '#231003';
-  let terminalFGColor = '#d4d4d4';
 
-  onMount(async () => {
-    // xterm.js の動的インポート
-    const { Terminal } = await import('@xterm/xterm');
-    const { WebglAddon } = await import('@xterm/addon-webgl');
-    const { Unicode11Addon } = await import('@xterm/addon-unicode11');
+  let tabs = $state<TabInfo[]>([]);
+  let activeTabId = $state<number | null>(null);
+  // ACE・イベント購読・reset_shells が終わるまでタブを作らせない
+  let ready = $state(false);
+  let destroyed = false;
+  // reset_shells の戻り値で初期化する
+  let nextTabId = 1;
+  let shellGeneration = 0;
+  // xterm や ACE のインスタンスは Svelte のプロキシに入れないよう、状態とは別に持つ
+  const tabResources = new Map<number, TabResources>();
+  const unlisteners: UnlistenFn[] = [];
 
-    // フォントを明示的にロード
-    await document.fonts.ready;
-    await document.fonts.load('14px "RobotoMono Nerd Font Mono"');
+  // 購読完了を待つ間に破棄されていたら、その場で解除する
+  async function subscribe(listening: Promise<UnlistenFn>) {
+    const unlisten = await listening;
+    if (destroyed) unlisten();
+    else unlisteners.push(unlisten);
+  }
 
-    // Terminal の初期化
-    terminal = new Terminal({
-      cursorBlink: true,
-      fontSize: 14,
-      letterSpacing: 0,
-      lineHeight: 1.2,
-      fontFamily: '"RobotoMono Nerd Font Mono", "RobotoMono Nerd Font", "Roboto Mono", Consolas, "Courier New", monospace',
-      theme: {
-        background: terminalBGColor,
-        foreground: terminalFGColor,
+  async function createTab() {
+    if (!ready) return;
+    const id = nextTabId++;
+    const terminal = new TerminalSession(id, terminalHost);
+    await terminal.open({
+      onTitleChange: (title) => {
+        const tab = tabs.find((t) => t.id === id);
+        if (tab) tab.title = title;
       },
-      allowProposedApi: true,
     });
-
-    // Unicode11 アドオンを読み込み
-    const unicode11Addon = new Unicode11Addon();
-    terminal.loadAddon(unicode11Addon);
-    terminal.unicode.activeVersion = '11';
-
-    // WebGL アドオンを読み込み (高速レンダリング)
-    try {
-      const webglAddon = new WebglAddon();
-      terminal.loadAddon(webglAddon);
-    } catch (e) {
-      console.warn('WebGL addon could not be loaded:', e);
+    if (destroyed) {
+      terminal.dispose();
+      return;
     }
 
-    terminal.open(terminalElement);
+    // 入力エリアの下書きと undo 履歴をタブごとに分ける
+    const editorSession = ace.createEditSession('', 'ace/mode/markdown');
+    editorSession.setUseWrapMode(true);
 
-    // Shift + Enter を Alt + Enter に変換するキーハンドラー
-    terminal.attachCustomKeyEventHandler((event: KeyboardEvent) => {
-      // Shift + Enter の場合
-      if (
-        event.type === 'keydown' &&
-        event.key === 'Enter' &&
-        event.shiftKey &&
-        !event.ctrlKey &&
-        !event.altKey &&
-        !event.metaKey
-      ) {
-        // ブラウザのデフォルト動作を停止
-        event.preventDefault();
-        event.stopPropagation();
+    const startPromise = terminal.start(shellGeneration);
+    tabResources.set(id, { terminal, editorSession, startPromise });
+    tabs.push({ id, title: `Tab ${tabs.length + 1}` });
+    activateTab(id);
 
-        // Alt+Enter のシーケンス (ESC + CR) を送信
-        const altEnterSequence = '\x1b\r';
-        invoke('terminal_input', { data: altEnterSequence });
+    try {
+      await startPromise;
+    } catch (e) {
+      console.error('Failed to start shell:', e);
+      removeTab(id);
+      // 登録まで済んでから失敗した場合に備えて、Rust 側も片付ける (未登録なら何もしない)
+      invoke('close_shell', { id });
+    }
+  }
 
-        // false を返してデフォルト処理を停止
-        return false;
-      }
+  function activateTab(id: number) {
+    const next = tabResources.get(id);
+    if (!next) return;
 
-      // その他のキーはデフォルト処理を継続
-      return true;
-    });
+    if (activeTabId !== null && activeTabId !== id) {
+      tabResources.get(activeTabId)?.terminal.setActive(false);
+    }
+    next.terminal.setActive(true);
+    editor.setSession(next.editorSession);
+    activeTabId = id;
+    editor.focus();
+  }
 
-    // ターミナルの入力を Rust に送信
-    terminal.onData((data: string) => {
-      invoke('terminal_input', { data });
-    });
+  function closeTab(id: number) {
+    if (tabs.length <= 1) return;
+    const resources = tabResources.get(id);
+    removeTab(id);
+    resources?.startPromise
+      .catch(() => {})
+      .then(() => invoke('close_shell', { id }));
+  }
 
-    // ターミナルのリサイズイベント
-    terminal.onResize((size: { cols: number; rows: number }) => {
-      invoke('terminal_resize', { cols: size.cols, rows: size.rows });
-    });
+  // シェル終了時 (Rust からの terminal_exit) とタブを閉じた時の両方から呼ばれる
+  function removeTab(id: number) {
+    const index = tabs.findIndex((t) => t.id === id);
+    if (index === -1) return;
+
+    tabs.splice(index, 1);
+    const resources = tabResources.get(id);
+    tabResources.delete(id);
+
+    if (activeTabId === id) {
+      activeTabId = null;
+      const neighbor = tabs[Math.min(index, tabs.length - 1)];
+      if (neighbor) activateTab(neighbor.id);
+    }
+
+    resources?.terminal.dispose();
+    resources?.editorSession.destroy();
+  }
+
+  function activateRelativeTab(offset: number) {
+    if (tabs.length === 0) return;
+    const index = tabs.findIndex((t) => t.id === activeTabId);
+    const nextIndex = (index + offset + tabs.length) % tabs.length;
+    activateTab(tabs[nextIndex].id);
+  }
+
+  function handleMenuAction(action: string) {
+    switch (action) {
+      case 'new_tab':
+        createTab();
+        break;
+      case 'close_tab':
+        if (activeTabId !== null) closeTab(activeTabId);
+        break;
+      case 'next_tab':
+        activateRelativeTab(1);
+        break;
+      case 'prev_tab':
+        activateRelativeTab(-1);
+        break;
+    }
+  }
+
+  // Cmd+1〜8 で N 番目、Cmd+9 で最後のタブ (ブラウザと同じ)
+  // xterm や ACE に渡る前に拾うため capture で登録する
+  function handleTabShortcut(event: KeyboardEvent) {
+    if (!(event.metaKey || event.ctrlKey) || event.shiftKey || event.altKey) return;
+    if (!/^[1-9]$/.test(event.key)) return;
+
+    const n = Number(event.key);
+    const tab = n === 9 ? tabs[tabs.length - 1] : tabs[n - 1];
+    if (!tab) return;
+
+    event.preventDefault();
+    event.stopPropagation();
+    activateTab(tab.id);
+  }
+
+  function sendEditorContent() {
+    if (activeTabId === null) return;
+    const resources = tabResources.get(activeTabId);
+    if (!resources) return;
+
+    const text = resources.editorSession.getValue();
+    if (!text.trim()) return;
+
+    // タブが切り替わっても送信元のタブに Enter を送り、そのタブの下書きを消す。
+    // 下書きを消すのは Enter まで受け付けられた後で、かつ待っている間に編集されていない場合だけ
+    resources.terminal
+      .sendInput(text.trimEnd())
+      .then(() => new Promise((resolve) => setTimeout(resolve, 200)))
+      .then(() => resources.terminal.sendInput('\r'))
+      .then(
+        () => {
+          if (resources.editorSession.getValue() === text) {
+            resources.editorSession.setValue('');
+          }
+        },
+        (e) => console.error('Failed to send input:', e),
+      );
+  }
+
+  onMount(async () => {
+    // macOS の WKWebView は最初の描画まで白く、tauri.conf.json の backgroundColor も効かない
+    // (wry は WebView への背景色適用を iOS でしか行わない)。
+    // ウィンドウは非表示で作り、ダークの画面が描画されてから表示する
+    requestAnimationFrame(() => requestAnimationFrame(() => getCurrentWindow().show()));
 
     // ACE エディタの動的インポート
-    const ace = await import('ace-builds');
+    ace = await import('ace-builds');
     await import('ace-builds/src-noconflict/mode-markdown');
     await import('ace-builds/src-noconflict/theme-monokai');
     await import('ace-builds/src-noconflict/ext-language_tools');
     await import('ace-builds/src-noconflict/keybinding-vscode');
+    if (destroyed) return;
 
     // ACE エディタの初期化
     editor = ace.edit(editorElement);
     editor.setTheme('ace/theme/monokai');
-    editor.session.setMode('ace/mode/markdown');
     editor.setKeyboardHandler('ace/keyboard/vscode');
-    editor.session.setUseWrapMode(true);
     editor.setOptions({
       fontSize: '14px',
       showPrintMargin: false,
       enableBasicAutocompletion: true,
       enableLiveAutocompletion: false,
     });
-
-    // Command + Enter で送信する処理
-    const sendEditorContent = () => {
-      const text = editor.getValue();
-      if (text.trim()) {
-        const trimmedContent = text.trimEnd();
-        invoke('terminal_input', { data: trimmedContent });
-        setTimeout(() => {
-          invoke('terminal_input', { data: '\r' });
-          editor.setValue('', -1);
-        }, 200);
-      }
-    };
 
     // ACE コマンドとして登録
     editor.commands.addCommand({
@@ -147,170 +213,78 @@
       }
     }, true);
 
-    // Rust から出力を受け取る（アダプティブレンダリング）
-    const { listen } = await import('@tauri-apps/api/event');
-    listen('terminal_output', (event: any) => {
-      const payload = event.payload as string;
+    window.addEventListener('keydown', handleTabShortcut, true);
 
-      // 全画面再描画を示すエスケープシーケンスを検知
-      // \x1b[2J = 画面クリア, \x1b[H = カーソルホーム, \x1b[?1049h = 代替バッファ
-      const hasScreenClear = payload.includes('\x1b[2J') ||
-                             // payload.includes('\x1b[H') ||  // ホームは頻繁に来るので除外
-                             payload.includes('\x1b[?1049');
+    await subscribe(
+      listen<{ id: number; data: string }>('terminal_output', (event) => {
+        tabResources.get(event.payload.id)?.terminal.write(event.payload.data);
+      }),
+    );
+    await subscribe(
+      listen<{ id: number }>('terminal_exit', (event) => {
+        removeTab(event.payload.id);
+      }),
+    );
+    await subscribe(
+      listen<string>('menu_action', (event) => {
+        handleMenuAction(event.payload);
+      }),
+    );
+    if (destroyed) return;
 
-      // 更新頻度を追跡
-      const now = Date.now();
-      if (now - lastWriteTime < 50) {
-        recentWriteCount = Math.min(recentWriteCount + 1, 10);
-      } else {
-        recentWriteCount = Math.max(0, recentWriteCount - 2);
-      }
-      lastWriteTime = now;
+    const reset = await invoke<{ nextTabId: number; generation: number }>('reset_shells');
+    if (destroyed) return;
+    nextTabId = reset.nextTabId;
+    shellGeneration = reset.generation;
+    ready = true;
+    try {
+      await createTab();
+    } catch (e) {
+      console.error('Failed to create the first tab:', e);
+    }
 
-      // 高頻度更新または画面クリアがある場合は遅延を増やす
-      if (hasScreenClear || recentWriteCount > 5) {
-        adaptiveDelayMs = 50; // 50ms（20fps）
-      } else if (recentWriteCount > 2) {
-        adaptiveDelayMs = 33; // 33ms（30fps）
-      } else {
-        adaptiveDelayMs = 16; // 16ms（60fps）
-      }
-
-      // データをバッファに追加
-      writeBufferData += payload;
-
-      if (!writeBufferPending) {
-        writeBufferPending = true;
-        // 書き込み前にスクロール位置をチェック (最上部にいるか)
-        const buffer = terminal.buffer.active;
-        const isAtTop = buffer.viewportY === 0;
-
-        writeBufferTimer = setTimeout(() => {
-          if (terminal && writeBufferData) {
-            terminal.write(writeBufferData, () => {
-              // 書き込み完了後、最上部にいた場合は自動的に最下部までスクロール
-              if (isAtTop) {
-                terminal.scrollToBottom();
-              }
-            });
-            writeBufferData = '';
-          }
-          writeBufferPending = false;
-          writeBufferTimer = null;
-        }, adaptiveDelayMs);
-      }
-    });
-
-    // 1秒ごとに最上部にいたら最下部にスクロールする
-    scrollPollingInterval = setInterval(() => {
-      if (!terminal) return;
-
-      const buffer = terminal.buffer.active;
-      if (buffer.viewportY === 0) {
-        terminal.scrollToBottom();
-      }
-    }, 1000);
-
-    // シェルを起動
-    await invoke('start_shell');
+    if (destroyed) return;
 
     // ファイルドロップイベントのリスナーを設定
-    const window = getCurrentWindow();
-    await window.onDragDropEvent((event) => {
-      if (event.payload.type === 'drop') {
-        // ドロップされたファイルのパス配列を取得
-        const paths = event.payload.paths;
+    await subscribe(
+      getCurrentWindow().onDragDropEvent((event) => {
+        if (event.payload.type === 'drop') {
+          // ドロップされたファイルのパス配列を取得
+          const paths = event.payload.paths;
 
-        // パスにスペースが含まれる場合はクォートで囲む
-        const quotedPaths = paths.map(path =>
-          path.includes(' ') ? `"${path}"` : path
-        );
+          // パスにスペースが含まれる場合はクォートで囲む
+          const quotedPaths = paths.map(path =>
+            path.includes(' ') ? `"${path}"` : path
+          );
 
-        // エディタにファイルパスを挿入
-        const pathText = quotedPaths.join(' ');
-        const currentValue = editor.getValue();
-        if (currentValue.trim()) {
-          // 既存のテキストがある場合は末尾に追加
-          editor.setValue(currentValue + ' ' + pathText, -1);
-        } else {
-          // 空の場合は新規挿入
-          editor.setValue(pathText, -1);
+          // エディタにファイルパスを挿入
+          const pathText = quotedPaths.join(' ');
+          const currentValue = editor.getValue();
+          if (currentValue.trim()) {
+            // 既存のテキストがある場合は末尾に追加
+            editor.setValue(currentValue + ' ' + pathText, -1);
+          } else {
+            // 空の場合は新規挿入
+            editor.setValue(pathText, -1);
+          }
+
+          // カーソルを末尾に移動
+          editor.navigateFileEnd();
         }
-
-        // カーソルを末尾に移動
-        editor.navigateFileEnd();
-      }
-    });
-
-    // ターミナルのリサイズ処理を設定
-    let lastResizeTime = 0;
-
-    const setTerminalSize = () => {
-      if (!terminal || !terminalElement) return;
-
-      const terminalRect = terminalElement.getBoundingClientRect();
-      const availableWidth = terminalRect.width - 20;
-      const availableHeight = terminalRect.height - 5;
-
-      // 文字幅を正確に測定
-      const measurer = document.createElement('div');
-      measurer.style.position = 'absolute';
-      measurer.style.visibility = 'hidden';
-      measurer.style.fontFamily = '"RobotoMono Nerd Font Mono", "RobotoMono Nerd Font", "Roboto Mono", Consolas, "Courier New", monospace';
-      measurer.style.fontSize = '14px';
-      measurer.style.lineHeight = '1.2';
-      measurer.style.whiteSpace = 'pre';
-      measurer.textContent = 'M'.repeat(10);
-
-      document.body.appendChild(measurer);
-      const rawCharWidth = measurer.getBoundingClientRect().width / 10;
-      const rawLineHeight = measurer.getBoundingClientRect().height;
-      document.body.removeChild(measurer);
-
-      // 調整係数を適用
-      const widthAdjustment = 0.95;
-      const heightAdjustment = 1.34;
-
-      const adjustedCharWidth = rawCharWidth * widthAdjustment;
-      const adjustedLineHeight = rawLineHeight * heightAdjustment;
-
-      const cols = Math.floor(availableWidth / adjustedCharWidth);
-      const rows = Math.floor(availableHeight / adjustedLineHeight);
-
-      const finalCols = Math.max(cols, 20);
-      const finalRows = Math.max(rows, 5);
-
-      if (terminal.cols !== finalCols || terminal.rows !== finalRows) {
-        terminal.resize(finalCols, finalRows);
-      }
-    };
-
-    // ResizeObserver を設定
-    resizeObserver = new ResizeObserver(() => {
-      const now = Date.now();
-      if (now - lastResizeTime < 100) {
-        return;
-      }
-      lastResizeTime = now;
-      setTimeout(setTerminalSize, 30);
-    });
-
-    resizeObserver.observe(terminalElement);
-
-    // 初回のリサイズ
-    setTimeout(setTerminalSize, 100);
+      }),
+    );
   });
 
   onDestroy(() => {
-    if (scrollPollingInterval) {
-      clearInterval(scrollPollingInterval);
-    }
-    if (writeBufferTimer !== null) {
-      clearTimeout(writeBufferTimer);
-    }
-    if (resizeObserver) {
-      resizeObserver.disconnect();
-    }
+    destroyed = true;
+    ready = false;
+    window.removeEventListener('keydown', handleTabShortcut, true);
+    unlisteners.forEach((unlisten) => unlisten());
+    tabResources.forEach(({ terminal, editorSession }) => {
+      terminal.dispose();
+      editorSession.destroy();
+    });
+    editor?.destroy();
   });
 </script>
 
@@ -322,6 +296,44 @@
 </svelte:head>
 
 <div class="flex flex-col h-screen w-screen">
-  <div class="flex-1 overflow-hidden ps-2" style="background-color: {terminalBGColor};" bind:this={terminalElement}></div>
-  <div class="h-[100px] border-t border-[#444]" bind:this={editorElement}></div>
+  <div class="flex items-stretch h-8 shrink-0 bg-[#141414] border-b border-[#333] text-xs select-none">
+    <div class="flex flex-1 min-w-0 overflow-x-auto">
+      {#each tabs as tab, index (tab.id)}
+        <div
+          class="group flex items-center min-w-0 max-w-[200px] border-r border-[#333] cursor-default {tab.id === activeTabId ? 'text-[#e5e5e5]' : 'text-[#8a8a8a] hover:text-[#c5c5c5] hover:bg-[#1d1d1d]'}"
+          style={tab.id === activeTabId ? `background-color: ${TERMINAL_BG_COLOR};` : ''}
+          title={tab.title}
+        >
+          <button
+            type="button"
+            class="flex items-center gap-1.5 min-w-0 h-full ps-3 pe-1"
+            onclick={() => activateTab(tab.id)}
+          >
+            {#if index < 9}
+              <span class="shrink-0 text-[10px] text-[#666]">{index + 1}</span>
+            {/if}
+            <span class="truncate">{tab.title}</span>
+          </button>
+          {#if tabs.length > 1}
+            <button
+              type="button"
+              class="shrink-0 w-5 h-5 me-1 rounded text-[#777] hover:bg-[#333] hover:text-[#ddd] {tab.id === activeTabId ? '' : 'opacity-0 group-hover:opacity-100'}"
+              aria-label="Close tab"
+              onclick={() => closeTab(tab.id)}
+            >×</button>
+          {/if}
+        </div>
+      {/each}
+    </div>
+    <button
+      type="button"
+      class="shrink-0 w-8 text-base text-[#8a8a8a] hover:text-[#e5e5e5] hover:bg-[#1d1d1d]"
+      aria-label="New tab"
+      title="New Tab (⌘T)"
+      disabled={!ready}
+      onclick={() => createTab()}
+    >+</button>
+  </div>
+  <div class="relative flex-1 overflow-hidden" style="background-color: {TERMINAL_BG_COLOR};" bind:this={terminalHost}></div>
+  <div class="h-[100px] shrink-0 border-t border-[#444]" bind:this={editorElement}></div>
 </div>
