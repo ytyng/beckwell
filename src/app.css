@@ -1,5 +1,9 @@
 @import "tailwindcss";
 
+:root {
+  color-scheme: dark;
+}
+
 /* RobotoMono Nerd Font の読み込み */
 @font-face {
   font-family: "RobotoMono Nerd Font Mono";
