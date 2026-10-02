@@ -1,0 +1,6 @@
+menu:
+  - title: Tauri dev
+    shell: pnpm tauri dev
+
+  - title: Tauri build
+    shell: pnpm tauri build

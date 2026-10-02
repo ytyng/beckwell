@@ -25,7 +25,7 @@ Command + Enter で入力内容がCLIターミナル送信され、送信され�
 
 # 設定ファイル
 
-${HOME}/.config/cli-agent-app/config.yaml
+${HOME}/.config/cli-agent-chat/config.yaml
 
 に設定ファイルが保存されます。
 
