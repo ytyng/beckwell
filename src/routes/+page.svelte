@@ -54,7 +54,8 @@
 
     const startPromise = terminal.start(shellGeneration);
     tabResources.set(id, { terminal, editorSession, startPromise });
-    tabs.push({ id, title: `Tab ${tabs.length + 1}` });
+    // ID は単調増加なので、閉じたタブの番号が再利用されず表示名が重複しない
+    tabs.push({ id, title: `Tab ${id}` });
     activateTab(id);
 
     try {

@@ -24,6 +24,9 @@ struct Sessions {
     map: HashMap<u32, PtySession>,
     // reset_shells のたびに進む。フロントのページが入れ替わった後に完了した start_shell を拒否するのに使う
     generation: u64,
+    // spawn 中でまだ map に無いシェルの数。「最後のタブが終了したらアプリを終了」の判定で、
+    // 起動中のタブを無視して終了してしまわないために数える
+    starting: usize,
     // ページ再読み込み後も ID を再利用しないための、これまでに使われた最大の ID
     highest_tab_id: u32,
 }
@@ -131,7 +134,18 @@ async fn start_shell(id: u32, generation: u64, app_handle: AppHandle) -> Result<
             return Err(format!("Tab {} already exists", id));
         }
         sessions.highest_tab_id = sessions.highest_tab_id.max(id);
+        sessions.starting += 1;
     }
+
+    let result = spawn_shell(id, generation, &app_handle).await;
+
+    // 成否にかかわらず起動中カウントを戻す (成功時は map に入っているので二重には数えない)
+    state.sessions.lock().unwrap().starting -= 1;
+    result
+}
+
+async fn spawn_shell(id: u32, generation: u64, app_handle: &AppHandle) -> Result<(), String> {
+    let state = app_handle.state::<AppState>();
 
     // 設定ファイルを読み込み
     let config = load_config();
@@ -256,7 +270,7 @@ fn on_shell_exited(app_handle: &AppHandle, id: u32) {
     let (removed, remaining) = {
         let mut sessions = state.sessions.lock().unwrap();
         let removed = sessions.map.remove(&id);
-        (removed, sessions.map.len())
+        (removed, sessions.map.len() + sessions.starting)
     };
 
     // close_shell で取り除き済みなら、フロントは既にタブを閉じている
@@ -420,7 +434,11 @@ fn handle_menu_event(app_handle: &AppHandle, event: tauri::menu::MenuEvent) {
     let action = event.id().as_ref();
     match action {
         "close_tab" => {
-            let tab_count = app_handle.state::<AppState>().sessions.lock().unwrap().map.len();
+            let tab_count = {
+                let state = app_handle.state::<AppState>();
+                let sessions = state.sessions.lock().unwrap();
+                sessions.map.len() + sessions.starting
+            };
             if tab_count <= 1 {
                 // 最後のタブは閉じずに、従来の Cmd+W と同じくアプリを隠す
                 let _ = app_handle.hide();
