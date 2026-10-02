@@ -53,6 +53,8 @@ export class TerminalSession {
   private scrollPollingInterval: ReturnType<typeof setInterval> | null = null;
   // ちらつき対策: 書き込みバッファリング用変数
   private writeBufferData = '';
+  // xterm を open する前に届いた出力 (start_shell は open より先に投げるため)
+  private preOpenOutput = '';
   private writeBufferPending = false;
   private writeBufferTimer: ReturnType<typeof setTimeout> | null = null;
   // アダプティブレンダリング: 更新頻度に基づいて遅延を調整
@@ -113,6 +115,12 @@ export class TerminalSession {
 
     terminal.open(this.element);
 
+    if (this.preOpenOutput) {
+      const buffered = this.preOpenOutput;
+      this.preOpenOutput = '';
+      this.write(buffered);
+    }
+
     // Shift + Enter を Alt + Enter に変換するキーハンドラー
     terminal.attachCustomKeyEventHandler((event: KeyboardEvent) => {
       if (
@@ -138,7 +146,10 @@ export class TerminalSession {
     });
 
     terminal.onResize((size: { cols: number; rows: number }) => {
-      invoke('terminal_resize', { id: this.id, cols: size.cols, rows: size.rows });
+      // 入力と同じキューに乗せて、start_shell より前に飛ばないようにする
+      this.enqueue(() => invoke('terminal_resize', { id: this.id, cols: size.cols, rows: size.rows })).catch((e) =>
+        console.warn('Failed to resize PTY:', e),
+      );
     });
 
     terminal.onTitleChange(options.onTitleChange);
@@ -206,7 +217,10 @@ export class TerminalSession {
   // Rust から受け取った出力を書き込む (アダプティブレンダリング)
   write(payload: string) {
     const terminal = this.terminal;
-    if (!terminal) return;
+    if (!terminal) {
+      this.preOpenOutput += payload;
+      return;
+    }
 
     // 全画面再描画を示すエスケープシーケンスを検知
     // \x1b[2J = 画面クリア, \x1b[?1049h = 代替バッファ

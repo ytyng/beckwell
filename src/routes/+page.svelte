@@ -37,21 +37,14 @@
     if (!ready) return;
     const id = nextTabId++;
     const terminal = new TerminalSession(id, terminalHost);
-    await terminal.open({
-      onTitleChange: (title) => {
-        const tab = tabs.find((t) => t.id === id);
-        if (tab) tab.title = title;
-      },
-    });
-    if (destroyed) {
-      terminal.dispose();
-      return;
-    }
 
     // 入力エリアの下書きと undo 履歴をタブごとに分ける
     const editorSession = ace.createEditSession('', 'ace/mode/markdown');
     editorSession.setUseWrapMode(true);
 
+    // xterm の open (モジュール読み込み) を待つ前に Rust へ起動を投げる。
+    // 待っている間は Rust に予約が無く、唯一のシェルの終了と重なるとアプリごと終了してしまうため。
+    // open 前に届いた出力は TerminalSession が溜めておく
     const startPromise = terminal.start(shellGeneration);
     tabResources.set(id, { terminal, editorSession, startPromise });
     // ID は単調増加なので、閉じたタブの番号が再利用されず表示名が重複しない
@@ -59,12 +52,23 @@
     activateTab(id);
 
     try {
+      await terminal.open({
+        onTitleChange: (title) => {
+          const tab = tabs.find((t) => t.id === id);
+          if (tab) tab.title = title;
+        },
+      });
+      if (destroyed) {
+        // 破棄後なので UI は無い。起動したシェルだけ片付ける
+        startPromise.catch(() => {}).then(() => invoke('close_shell', { id }));
+        return;
+      }
       await startPromise;
     } catch (e) {
       console.error('Failed to start shell:', e);
       removeTab(id);
       // 登録まで済んでから失敗した場合に備えて、Rust 側も片付ける (未登録なら何もしない)
-      invoke('close_shell', { id });
+      startPromise.catch(() => {}).then(() => invoke('close_shell', { id }));
     }
   }
 
