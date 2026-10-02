@@ -66,6 +66,7 @@ export class TerminalSession {
   // Tauri は invoke ごとに独立したタスクを立てるので、並行に投げると到着順が保証されない
   private inputQueue: Promise<unknown> = Promise.resolve();
   private pendingInputs = 0;
+  private disposed = false;
   // Rust 側のキュー上限 (256) とは別に、invoke 完了待ちのクロージャが溜まり続けないようにする
   private static readonly MAX_PENDING_INPUTS = 512;
 
@@ -81,6 +82,8 @@ export class TerminalSession {
 
   async open(options: TerminalSessionOptions) {
     const { Terminal, WebglAddon, Unicode11Addon, WebLinksAddon } = await loadXtermModules();
+    // モジュール読み込み中にタブが閉じられた場合、外された要素に xterm を作らない
+    if (this.disposed) return;
 
     const terminal = new Terminal({
       cursorBlink: true,
@@ -175,10 +178,11 @@ export class TerminalSession {
     setTimeout(() => this.fitToElement(), 100);
   }
 
-  // Rust 側でシェルを起動する。以後の入力は起動完了を待ってから送られる
+  // Rust 側でシェルを起動する。以後の入力は起動完了を待ってから送られる。
+  // invoke はキューの continuation に乗せず同期的に投げる。マイクロタスク 1 つぶんでも遅らせると、
+  // 唯一のシェルの終了処理が「起動中のタブ無し」と見てアプリを終了する隙になるため
   start(generation: number): Promise<void> {
-    const started = this.enqueue(async () => {
-      await invoke('start_shell', { id: this.id, generation });
+    const started = invoke('start_shell', { id: this.id, generation }).then(async () => {
       // 起動前に飛んだ terminal_resize は未登録のセッション宛てで捨てられているので、現在のサイズを送り直す。
       // ここで失敗してもシェルは動いているので、起動失敗にはしない
       if (this.terminal) {
@@ -187,7 +191,13 @@ export class TerminalSession {
         );
       }
     });
-    return started;
+    this.pendingInputs += 1;
+    const tracked = started.finally(() => {
+      this.pendingInputs -= 1;
+    });
+    // 以後の enqueue はこの後ろに並ぶ
+    this.inputQueue = this.inputQueue.catch(() => {}).then(() => tracked);
+    return tracked;
   }
 
   sendInput(data: string): Promise<void> {
@@ -307,6 +317,7 @@ export class TerminalSession {
   }
 
   dispose() {
+    this.disposed = true;
     if (this.scrollPollingInterval !== null) {
       clearInterval(this.scrollPollingInterval);
     }
