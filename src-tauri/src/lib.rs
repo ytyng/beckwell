@@ -140,7 +140,18 @@ async fn start_shell(id: u32, generation: u64, app_handle: AppHandle) -> Result<
     let result = spawn_shell(id, generation, &app_handle).await;
 
     // 成否にかかわらず起動中カウントを戻す (成功時は map に入っているので二重には数えない)
-    state.sessions.lock().unwrap().starting -= 1;
+    let remaining = {
+        let mut sessions = state.sessions.lock().unwrap();
+        sessions.starting -= 1;
+        sessions.map.len() + sessions.starting
+    };
+
+    // 起動の予約中に最後のシェルが終了していると on_shell_exited は終了を見送っているので、ここで判定し直す。
+    // 起動に失敗した時は終了しない (「+」で再試行できるようウィンドウを残す。
+    // 世代不一致の失敗は新しいページがこれからタブを作る)
+    if result.is_ok() && remaining == 0 {
+        app_handle.exit(0);
+    }
     result
 }
 
