@@ -4,6 +4,7 @@
   import { listen, type UnlistenFn } from '@tauri-apps/api/event';
   import { getCurrentWindow } from '@tauri-apps/api/window';
   import { TerminalSession, TERMINAL_BG_COLOR } from '$lib/terminal-session';
+  import { showWindowAfterFirstPaint } from '$lib/show-window';
 
   type TabInfo = { id: number; title: string };
   // startPromise: start_shell が登録を終える前に close_shell を送ると空振りして孤児 PTY が残るため、閉じる時に待つ
@@ -177,10 +178,7 @@
   }
 
   onMount(async () => {
-    // macOS の WKWebView は最初の描画まで白く、tauri.conf.json の backgroundColor も効かない
-    // (wry は WebView への背景色適用を iOS でしか行わない)。
-    // ウィンドウは非表示で作り、ダークの画面が描画されてから表示する
-    requestAnimationFrame(() => requestAnimationFrame(() => getCurrentWindow().show()));
+    showWindowAfterFirstPaint();
 
     // ACE エディタの動的インポート
     ace = await import('ace-builds');

@@ -7,6 +7,8 @@ use std::sync::{Arc, Mutex};
 use tauri::menu::{MenuBuilder, MenuItemBuilder, SubmenuBuilder};
 use tauri::{AppHandle, Emitter, Manager};
 
+mod claude_json;
+
 // タブ 1 つぶんの PTY
 // master を個別の Mutex にしているのは、resize の間セッション一覧のロックを握らないため。
 // 入力はチャネル経由で専用スレッドが書く (受付順を保証し、子プロセスが入力を読まずに
@@ -64,6 +66,9 @@ const INPUT_QUEUE_CAPACITY: usize = 256;
 struct Config {
     #[serde(rename = "startupCommand")]
     startup_command: Option<String>,
+    // JSON クライアントで claude を起動するディレクトリ
+    #[serde(rename = "workingDirectory")]
+    working_directory: Option<String>,
 }
 
 // UTF-8として有効な終端位置を見つける
@@ -419,6 +424,9 @@ fn build_menu(app: &tauri::App) -> tauri::Result<tauri::menu::Menu<tauri::Wry>> 
     let prev_tab = MenuItemBuilder::with_id("prev_tab", "Show Previous Tab")
         .accelerator("CmdOrCtrl+Shift+[")
         .build(app)?;
+    let json_client = MenuItemBuilder::with_id("json_client", "JSON Client")
+        .accelerator("CmdOrCtrl+J")
+        .build(app)?;
 
     let app_menu = SubmenuBuilder::new(app, "cli-agent-chat")
         .about(None)
@@ -434,6 +442,8 @@ fn build_menu(app: &tauri::App) -> tauri::Result<tauri::menu::Menu<tauri::Wry>> 
     let shell_menu = SubmenuBuilder::new(app, "Shell")
         .item(&new_tab)
         .item(&close_tab)
+        .separator()
+        .item(&json_client)
         .build()?;
     let edit_menu = SubmenuBuilder::new(app, "Edit")
         .undo()
@@ -460,7 +470,22 @@ fn build_menu(app: &tauri::App) -> tauri::Result<tauri::menu::Menu<tauri::Wry>> 
 fn handle_menu_event(app_handle: &AppHandle, event: tauri::menu::MenuEvent) {
     let action = event.id().as_ref();
     match action {
+        "json_client" => {
+            if let Err(e) = claude_json::open_json_window(app_handle) {
+                eprintln!("Failed to open JSON client window: {}", e);
+            }
+        }
         "close_tab" => {
+            // メインウィンドウ以外 (JSON クライアント) がフォーカス中なら、そのウィンドウを閉じる
+            let focused_other = app_handle
+                .webview_windows()
+                .into_iter()
+                .find(|(label, w)| label != "main" && w.is_focused().unwrap_or(false));
+            if let Some((_, window)) = focused_other {
+                let _ = window.close();
+                return;
+            }
+
             let tab_count = {
                 let state = app_handle.state::<AppState>();
                 let sessions = state.sessions.lock().unwrap();
@@ -521,6 +546,7 @@ pub fn run() {
         }))
         .plugin(tauri_plugin_opener::init())
         .manage(AppState::default())
+        .manage(claude_json::ClaudeState::default())
         .on_menu_event(handle_menu_event)
         .setup(|app| {
             let menu = build_menu(app)?;
@@ -551,6 +577,9 @@ pub fn run() {
             start_shell,
             close_shell,
             reset_shells,
+            claude_json::claude_start,
+            claude_json::claude_write,
+            claude_json::claude_stop,
             terminal_input,
             terminal_resize,
         ])
