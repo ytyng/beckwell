@@ -280,21 +280,27 @@ fn read_pty_output(app_handle: AppHandle, id: u32, mut reader: Box<dyn Read + Se
     on_shell_exited(&app_handle, id);
 }
 
+// セッションを一覧から取り除く。戻り値は取り除いたセッションと、それが最後 (起動中も含めて 0 になった) かどうか。
+// 「最後のシェルが無くなったらアプリを終了」の判定は、取り除く経路 (自然終了 / close_shell) が
+// 同時に走っても取りこぼさないよう、ここで一元的に行う
+fn remove_session(app_handle: &AppHandle, id: u32) -> (Option<PtySession>, bool) {
+    let state = app_handle.state::<AppState>();
+    let mut sessions = state.sessions.lock().unwrap();
+    let removed = sessions.map.remove(&id);
+    let was_last = removed.is_some() && sessions.map.len() + sessions.starting == 0;
+    (removed, was_last)
+}
+
 // シェルが終了した時の後始末
 fn on_shell_exited(app_handle: &AppHandle, id: u32) {
-    let state = app_handle.state::<AppState>();
-    let (removed, remaining) = {
-        let mut sessions = state.sessions.lock().unwrap();
-        let removed = sessions.map.remove(&id);
-        (removed, sessions.map.len() + sessions.starting)
-    };
+    let (removed, was_last) = remove_session(app_handle, id);
 
     // close_shell で取り除き済みなら、フロントは既にタブを閉じている
     let Some(mut session) = removed else {
         return;
     };
 
-    if remaining == 0 {
+    if was_last {
         // 最後のタブのシェルが終了した場合、アプリを正規手順で終了
         app_handle.exit(0);
         return;
@@ -313,13 +319,16 @@ fn terminate_session(mut session: PtySession) {
 }
 
 // タブを閉じる (シェルを終了させる)
+// フロントは最後の 1 つを閉じさせないが、別のシェルの自然終了と同時だと最後になり得るので、その時はアプリを終了する
 #[tauri::command]
 async fn close_shell(id: u32, app_handle: AppHandle) -> Result<(), String> {
-    let state = app_handle.state::<AppState>();
-    let removed = state.sessions.lock().unwrap().map.remove(&id);
+    let (removed, was_last) = remove_session(&app_handle, id);
 
     if let Some(session) = removed {
         terminate_session(session);
+    }
+    if was_last {
+        app_handle.exit(0);
     }
 
     Ok(())
