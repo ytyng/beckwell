@@ -172,7 +172,9 @@ pub async fn agent_start(
     model: Option<String>,
     app_handle: AppHandle,
 ) -> Result<AgentStarted, String> {
+    let agent = agent.unwrap_or(Agent::Claude);
     let (target, _config) = super::resolve_target(target.as_deref())?;
+    target.check_agent(agent)?;
     let cwd = cwd
         .filter(|s| !s.trim().is_empty())
         .or_else(|| target.working_directory.clone());
@@ -190,7 +192,7 @@ pub async fn agent_start(
         cwd
     };
 
-    let argv = agent_argv(agent.unwrap_or(Agent::Claude), model)?;
+    let argv = agent_argv(agent, model)?;
 
     let state = app_handle.state::<AgentState>();
     // 世代の検査から登録までロックを握り続ける。起動してから登録するまでの間に stop_all

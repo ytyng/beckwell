@@ -185,6 +185,7 @@ targets:
       deployment: my-deployment
       container: main                         # 任意
     workingDirectory: /workspace              # 任意
+    agents: [claude]                          # 任意。codex が入っていない接続先では claude だけにする
 ```
 
 ### 利用可能な設定項目
@@ -196,6 +197,7 @@ targets:
   - `name`: 新規タブの画面に出る名前。`local` は使えません
   - `ssh` か `kubernetes` のどちらか一方を書きます
   - `workingDirectory`: その接続先での作業ディレクトリ (オプション)。未指定なら、接続した時のディレクトリ
+  - `agents`: その接続先で使えるエージェント (オプション)。`claude` と `codex` のうち使えるものを並べます。未指定なら両方。ここに無いものは、新規タブの画面で選べません (Terminal の Shell は、この設定にかかわらず選べます)
 
 設定ファイルに誤りがある時は、新規タブの画面に理由が表示され、接続先は `local` だけになります。設定ファイルは新規タブの画面を開くたびに読み直します。
 

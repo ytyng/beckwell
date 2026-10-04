@@ -13,6 +13,8 @@ pub struct TargetConfig {
     pub ssh: Option<String>,
     pub kubernetes: Option<KubernetesConfig>,
     pub working_directory: Option<String>,
+    // その接続先で使えるエージェント (claude / codex)。省略時は両方。入っていないものは新規タブの画面で選べない
+    pub agents: Option<Vec<Agent>>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -38,6 +40,8 @@ pub struct Target {
     pub name: String,
     pub connection: Connection,
     pub working_directory: Option<String>,
+    // この接続先で使えるエージェント (Shell は含めない。Shell は常に開ける)
+    pub agents: Vec<Agent>,
 }
 
 impl Target {
@@ -46,6 +50,16 @@ impl Target {
             name: LOCAL_TARGET.to_string(),
             connection: Connection::Local,
             working_directory,
+            agents: ALL_AGENTS.to_vec(),
+        }
+    }
+
+    // この接続先でそのエージェントを起動してよいか。素のシェルは常に開ける
+    pub fn check_agent(&self, agent: Agent) -> Result<(), String> {
+        if agent == Agent::Shell || self.agents.contains(&agent) {
+            Ok(())
+        } else {
+            Err(format!("{:?} is not available on the target \"{}\"", agent, self.name))
         }
     }
 
@@ -70,6 +84,9 @@ pub enum Agent {
     Codex,
     Shell,
 }
+
+// 接続先の agents を省略した時に使えるエージェント
+const ALL_AGENTS: [Agent; 2] = [Agent::Claude, Agent::Codex];
 
 impl Agent {
     fn command(self) -> Option<&'static str> {
@@ -135,10 +152,24 @@ pub fn build_targets(configs: &[TargetConfig]) -> Result<Vec<Target>, String> {
             }
         };
 
+        let agents = match &config.agents {
+            None => ALL_AGENTS.to_vec(),
+            Some(agents) => {
+                if agents.is_empty() || agents.contains(&Agent::Shell) {
+                    return Err(format!(
+                        "targets.{}.agents: list one or both of \"claude\" and \"codex\"",
+                        name
+                    ));
+                }
+                agents.clone()
+            }
+        };
+
         targets.push(Target {
             name: name.to_string(),
             connection,
             working_directory: config.working_directory.clone().filter(|d| !d.trim().is_empty()),
+            agents,
         });
     }
     Ok(targets)
@@ -333,6 +364,7 @@ mod tests {
             ssh: Some(destination.to_string()),
             kubernetes: None,
             working_directory: None,
+            agents: None,
         }
     }
 
@@ -347,6 +379,7 @@ mod tests {
                 container: Some("main".to_string()),
             }),
             working_directory: Some("/workspace".to_string()),
+            agents: ALL_AGENTS.to_vec(),
         }
     }
 
@@ -494,6 +527,7 @@ mod tests {
             name: "amedeo".to_string(),
             connection: Connection::Ssh("user@host".to_string()),
             working_directory: None,
+            agents: ALL_AGENTS.to_vec(),
         };
         let remote_command = strings(&["sh", "-c", "echo 'a b'"]);
 
@@ -572,6 +606,26 @@ mod tests {
         assert!(build_targets(&[kubernetes(|c| c.deployment = "--".to_string())]).is_err());
         assert!(build_targets(&[kubernetes(|c| c.deployment = " ".to_string())]).is_err());
         assert!(build_targets(&[kubernetes(|c| c.container = Some("-c".to_string()))]).is_err());
+    }
+
+    #[test]
+    fn target_agents_limit_what_can_be_started() {
+        // Arrange
+        let with_agents = |agents: Option<Vec<Agent>>| TargetConfig { agents, ..ssh_config("a", "host") };
+
+        // Act
+        let default = build_targets(&[with_agents(None)]).unwrap().remove(0);
+        let claude_only = build_targets(&[with_agents(Some(vec![Agent::Claude]))]).unwrap().remove(0);
+
+        // Assert: 省略時は両方。指定した時は、入っていないエージェントだけを断る。素のシェルは常に開ける
+        assert!(default.check_agent(Agent::Claude).is_ok());
+        assert!(default.check_agent(Agent::Codex).is_ok());
+        assert!(claude_only.check_agent(Agent::Claude).is_ok());
+        assert!(claude_only.check_agent(Agent::Codex).is_err());
+        assert!(claude_only.check_agent(Agent::Shell).is_ok());
+        assert!(Target::local(None).check_agent(Agent::Codex).is_ok());
+        assert!(build_targets(&[with_agents(Some(vec![]))]).is_err());
+        assert!(build_targets(&[with_agents(Some(vec![Agent::Shell]))]).is_err());
     }
 
     #[test]

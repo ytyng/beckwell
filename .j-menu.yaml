@@ -2,5 +2,8 @@ menu:
   - title: Tauri dev
     shell: pnpm tauri dev
 
-  - title: Tauri build
+  - title: Tauri build (.app)
+    shell: pnpm tauri build --bundles app
+
+  - title: Tauri build (.app + .dmg)
     shell: pnpm tauri build
