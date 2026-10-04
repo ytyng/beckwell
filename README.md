@@ -131,7 +131,7 @@ Claude Code (`claude` コマンドの stream-json モード) か Codex (`codex a
 
 リモートの接続先では、相手のサーバーに `claude` / `codex` コマンドが入っていて、ログイン済みである必要があります。macOS の接続先に ssh で繋ぐと、認証情報 (Keychain) を読めずに `Not logged in` になることがあります。
 
-ローカルでは、`claude` / `codex` コマンドがログインシェル (`$SHELL`) の PATH から見つかる必要があります。
+ローカルでは、`claude` / `codex` コマンドがログインシェル (`$SHELL`) の PATH から見つかる必要があります (`.zshrc` などの対話シェル用の設定で通した PATH も使われます)。
 
 手元の `$SHELL` と、リモートの接続先のログインシェルは、sh 互換 (zsh / bash など) を前提にしています。fish や tcsh では、チャットタブとリモートのターミナルタブを起動できません (ローカルのターミナルタブは使えます)。
 
