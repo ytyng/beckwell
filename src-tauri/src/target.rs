@@ -265,52 +265,54 @@ pub fn pipe_command(target: &Target, working_directory: Option<&str>, argv: &[St
     command
 }
 
+// 接続先の側でターミナル用のシェルを開く sh スクリプト。作業ディレクトリへ移動し、エージェントを選んでいれば
+// 対話ログインシェル経由で実行し、それが終わったらログインシェルに移る。
+// シェルが開いてからコマンドを打ち込む方法は取らない。ssh がパスワードやホスト鍵の確認を尋ねた時、
+// 先に送った入力がその応答として読まれてしまう
+fn remote_pty_script(working_directory: Option<&str>, agent: Agent) -> String {
+    let mut script = String::new();
+    if let Some(directory) = working_directory {
+        script.push_str(&format!("cd -- {} || exit 1\n", cd_argument(directory)));
+    }
+    // コンテナでは SHELL が無いことがある。bash があれば bash、無ければ sh
+    script.push_str("s=\"${SHELL:-$(command -v bash || echo /bin/sh)}\"\n");
+    if let Some(command) = agent.command() {
+        script.push_str(&format!("\"$s\" -lic {}\n", sh_quote(command)));
+    }
+    script.push_str("exec \"$s\" -l");
+    script
+}
+
 // PTY で起動するシェル (ターミナルタブ用)
-pub fn pty_command(target: &Target) -> CommandBuilder {
+pub fn pty_command(target: &Target, agent: Agent) -> CommandBuilder {
     let mut command = CommandBuilder::new(local_shell());
-    match &target.connection {
-        Connection::Local => {
-            command.args(["-l", "-i"]);
-        }
-        Connection::Ssh(destination) => {
-            // ssh はコマンドを渡さなければ相手のログインシェルが開く
-            command.args(["-lc", "exec \"$@\"", "sh", "ssh", "-t", "--", destination]);
-        }
-        Connection::Kubernetes(_) => {
-            // kubectl exec は起動するコマンドが必須。コンテナに bash があれば bash、無ければ sh のログインシェルを開く
-            let remote_command = vec![
-                "sh".to_string(),
-                "-c".to_string(),
-                "command -v bash >/dev/null 2>&1 && exec bash -l; exec sh -l".to_string(),
-            ];
+    let remote_command = vec![
+        "sh".to_string(),
+        "-c".to_string(),
+        remote_pty_script(target.working_directory.as_deref(), agent),
+    ];
+    match connector(target, true, &remote_command) {
+        Some(args) => {
             command.args(["-lc", "exec \"$@\"", "sh"]);
-            command.args(connector(target, true, &remote_command).unwrap_or_default());
+            command.args(args);
+        }
+        None => {
+            command.args(["-l", "-i"]);
         }
     }
     command
 }
 
-// シェルが開いた後に最初の入力として送るコマンド行
+// ローカルのシェルが開いた後に、最初の入力として送るコマンド行。
+// startupCommand は素のシェル用で、エージェントを選んだ時はそのコマンドだけを実行する。
+// リモートでは pty_command が起動時のコマンドとして渡すので、何も送らない
 pub fn pty_initial_input(target: &Target, agent: Agent, startup_command: Option<&str>) -> Option<String> {
-    if target.is_local() {
-        // startupCommand はローカルの素のシェル用。エージェントを選んだ時はそのコマンドだけを実行する
-        return match agent.command() {
-            Some(command) => Some(command.to_string()),
-            None => startup_command.map(|c| c.to_string()),
-        };
+    if !target.is_local() {
+        return None;
     }
-
-    let mut parts: Vec<String> = Vec::new();
-    if let Some(directory) = &target.working_directory {
-        parts.push(format!("cd -- {}", cd_argument(directory)));
-    }
-    if let Some(command) = agent.command() {
-        parts.push(command.to_string());
-    }
-    if parts.is_empty() {
-        None
-    } else {
-        Some(parts.join(" && "))
+    match agent.command() {
+        Some(command) => Some(command.to_string()),
+        None => startup_command.map(|c| c.to_string()),
     }
 }
 
@@ -554,24 +556,58 @@ mod tests {
     }
 
     #[test]
-    fn pty_initial_input_depends_on_target_and_agent() {
+    fn pty_initial_input_is_sent_only_to_local_shells() {
         // Arrange
         let local = Target::local(None);
         let remote = kubernetes_target();
-        let remote_without_directory = Target { working_directory: None, ..kubernetes_target() };
 
         // Act / Assert
         assert_eq!(pty_initial_input(&local, Agent::Shell, Some("echo hi")), Some("echo hi".to_string()));
         assert_eq!(pty_initial_input(&local, Agent::Shell, None), None);
         assert_eq!(pty_initial_input(&local, Agent::Claude, Some("echo hi")), Some("claude".to_string()));
-        assert_eq!(
-            pty_initial_input(&remote, Agent::Codex, Some("echo hi")),
-            Some("cd -- '/workspace' && codex".to_string())
-        );
-        assert_eq!(
-            pty_initial_input(&remote, Agent::Shell, Some("echo hi")),
-            Some("cd -- '/workspace'".to_string())
-        );
-        assert_eq!(pty_initial_input(&remote_without_directory, Agent::Shell, None), None);
+        assert_eq!(pty_initial_input(&remote, Agent::Codex, Some("echo hi")), None);
+        assert_eq!(pty_initial_input(&remote, Agent::Shell, Some("echo hi")), None);
+    }
+
+    #[test]
+    fn remote_pty_script_runs_agent_then_login_shell_in_working_directory() {
+        // Arrange: 呼ばれた時のディレクトリと引数を記録するだけの偽のシェル
+        let dir = std::env::temp_dir().join(format!("cli-agent-chat-pty-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let dir = std::fs::canonicalize(&dir).unwrap();
+        let log = dir.join("log");
+        let fake_shell = dir.join("fake-shell");
+        std::fs::write(&fake_shell, format!("#!/bin/sh\necho \"$(pwd -P)|$*\" >> {}\n", sh_quote(log.to_str().unwrap())))
+            .unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&fake_shell, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        let run = |working_directory: Option<&str>, agent: Agent| {
+            let _ = std::fs::remove_file(&log);
+            let status = Command::new("sh")
+                .arg("-c")
+                .arg(remote_pty_script(working_directory, agent))
+                .env("SHELL", &fake_shell)
+                .current_dir("/")
+                .status()
+                .unwrap();
+            (status.success(), std::fs::read_to_string(&log).unwrap_or_default())
+        };
+        let here = dir.to_str().unwrap();
+
+        // Act
+        let with_agent = run(Some(here), Agent::Claude);
+        let shell_only = run(Some(here), Agent::Shell);
+        let without_directory = run(None, Agent::Codex);
+        let missing_directory = run(Some("/nonexistent/cli-agent-chat"), Agent::Claude);
+
+        // Assert
+        assert_eq!(with_agent, (true, format!("{0}|-lic claude\n{0}|-l\n", here)));
+        assert_eq!(shell_only, (true, format!("{}|-l\n", here)));
+        assert_eq!(without_directory, (true, "/|-lic codex\n/|-l\n".to_string()));
+        assert_eq!(missing_directory, (false, String::new()));
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }

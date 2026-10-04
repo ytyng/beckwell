@@ -136,7 +136,7 @@ Claude Code (`claude` コマンド) を stream-json モードで起動し、応�
 3. 送信内容はターミナルに送られ、入力エリアはクリアされます
 4. ターミナル上の URL は Cmd + クリックでブラウザで開きます
 
-Agent に Claude / Codex を選ぶと、シェルが開いた後にそのコマンドを実行します。Shell を選ぶと素のシェルのままで、ローカルでは `startupCommand` を実行します。リモートでは、接続先の `workingDirectory` に移動します。
+Agent に Claude / Codex を選ぶと、そのコマンドを実行します (リモートでは、終了するとシェルに戻ります)。Shell を選ぶと素のシェルのままで、ローカルでは `startupCommand` を実行します。リモートでは、どの場合も接続先の `workingDirectory` で開きます。
 
 シェルを終了 (`exit`) するとそのタブが閉じます。
 

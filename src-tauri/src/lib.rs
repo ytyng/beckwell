@@ -193,7 +193,7 @@ async fn spawn_shell(
         .map_err(|e| format!("Failed to open PTY: {}", e))?;
 
     // シェルコマンドを構築
-    let mut cmd = target::pty_command(&target);
+    let mut cmd = target::pty_command(&target, agent);
 
     // 環境変数を設定
     cmd.env("TERM", "xterm-256color");
@@ -212,7 +212,7 @@ async fn spawn_shell(
 
     let (input_tx, input_rx) = mpsc::sync_channel::<Vec<u8>>(INPUT_QUEUE_CAPACITY);
 
-    // 接続先と選んだエージェントに応じたコマンド (cd、claude / codex、startupCommand) を最初の入力として送る
+    // ローカルでは、選んだエージェントのコマンドか startupCommand を最初の入力として送る
     if let Some(input) = target::pty_initial_input(&target, agent, config.startup_command.as_deref()) {
         let _ = input_tx.send(format!("{}\n", input).into_bytes());
     }
