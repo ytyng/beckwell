@@ -14,13 +14,33 @@ Claude Code などの CLI エージェントを快適に使うための Tauri �
 ## コマンド
 
 ```bash
-pnpm tauri dev      # 開発起動
-pnpm tauri build    # リリースビルド (.app / .dmg)
-pnpm check          # svelte-check
+pnpm tauri dev                  # 開発起動
+pnpm tauri build                # リリースビルド (.app / .dmg)
+pnpm tauri build --bundles app  # .app だけ作る
+pnpm check                      # svelte-check
 cd src-tauri && cargo check
 ```
 
 `.j-menu.yaml` に dev / build を登録してある。
+
+macOS 27.0 では DMG の作成が `hdiutil: create failed - Resource busy` で失敗する (`--verbose` を付けないとこのメッセージは出ない)。`hdiutil create -srcfolder` が一時ボリュームをアンマウントできないためで、このプロジェクトに固有の問題ではない。`.app` は `--bundles app` で作れる。
+
+## 実機での確認
+
+WebView の中のボタンは外から確実には操作できないが、ネイティブメニューは System Events から押せる。プロセス名は実行バイナリ名の `cli-agent-chat`。
+
+```bash
+osascript -e 'tell application "System Events" to tell process "cli-agent-chat"
+set frontmost to true
+delay 0.4
+click menu item "New Chat Tab" of menu "Shell" of menu bar 1
+end tell'
+
+pgrep -f 'input-format stream-json' | wc -l                  # チャットタブの claude の数
+pgrep -P "$(pgrep -f target/debug/cli-agent-chat | head -1)"  # アプリの子プロセス (シェルと claude)
+```
+
+タブを開く / 閉じる / Quit のたびにプロセス数を数えると、プロセスの取りこぼしを確認できる。スクリーンショットは `screencapture -x -o -l <ウィンドウ ID>` で撮る。ウィンドウ ID は `CGWindowListCopyWindowInfo` で引き、所有者が `cli-agent-chat`・layer 0 のうち面積が最大のものを選ぶ (同じ所有者の小さな補助ウィンドウが先に見つかることがある)。
 
 ## 構成
 
