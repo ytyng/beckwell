@@ -11,6 +11,9 @@ Claude Code などの CLI エージェントを使いやすくするための Ta
 - **xterm.js によるターミナル表示**: WebGL レンダリングによる高速な描画と NerdFont のアイコン表示に対応
 - **ACE エディタによる入力エリア**: シンタックスハイライトと VSCode 風のキーバインドをサポート
 - **Command + Enter で送信**: 入力内容をターミナルに送信
+- **複数タブ**: タブごとに独立したシェルと入力エリアの下書き
+- **Cmd + クリックでリンクを開く**: ターミナル上の URL を既定のブラウザで開く
+- **ダークテーマ**: 起動時の白フラッシュなし
 - **Tailwind CSS 4 によるモダンな UI**
 - **シングルインスタンス**: 複数起動を防止し、既存のウィンドウを前面に表示
 - **動的なリサイズ対応**: ResizeObserver によるターミナルサイズの自動調整
@@ -23,6 +26,7 @@ Claude Code などの CLI エージェントを使いやすくするための Ta
 - **xterm.js 5.5.0**: ターミナルエミュレーター
   - WebGL Addon: 高速レンダリング
   - Unicode11 Addon: Unicode 11 サポート
+  - Web Links Addon: URL の検出
 - **ACE Editor**: コードエディタ
   - Markdown モード
   - Monokai テーマ
@@ -44,17 +48,17 @@ Claude Code などの CLI エージェントを使いやすくするための Ta
 
 ```bash
 # 依存関係のインストール
-npm install
+pnpm install
 
 # 開発サーバーの起動
-npm run tauri dev
+pnpm tauri dev
 ```
 
 ### ビルド
 
 ```bash
 # プロダクションビルド
-npm run tauri build
+pnpm tauri build
 ```
 
 ## プロジェクト構造
@@ -63,12 +67,14 @@ npm run tauri build
 cli-agent-chat/
 ├── src/                      # フロントエンドのソースコード
 │   ├── routes/              # SvelteKit のルート
-│   │   ├── +page.svelte    # メインページ
+│   │   ├── +page.svelte    # メインページ (タブ・入力エリア)
 │   │   └── +layout.svelte  # レイアウト
+│   ├── lib/
+│   │   └── terminal-session.ts  # タブ 1 つぶんの xterm
 │   └── app.css             # グローバルスタイル
 ├── src-tauri/               # Tauri (Rust) のソースコード
 │   ├── src/
-│   │   └── lib.rs          # メインロジック
+│   │   └── lib.rs          # PTY セッション管理・メニュー・設定
 │   ├── Cargo.toml          # Rust の依存関係
 │   └── tauri.conf.json     # Tauri の設定
 ├── static/                  # 静的ファイル
@@ -82,6 +88,19 @@ cli-agent-chat/
 2. 下部の入力エリアにテキストを入力します
 3. Command + Enter (macOS) または Ctrl + Enter (Windows/Linux) で送信
 4. 送信内容はターミナルに送られ、入力エリアはクリアされます
+5. ターミナル上の URL は Cmd + クリックでブラウザで開きます
+
+### タブ
+
+| キー | 動作 |
+|---|---|
+| ⌘T | 新規タブ |
+| ⌘W | タブを閉じる (最後の 1 つならアプリを隠す) |
+| ⌘⇧] / ⌘⇧[ | 次 / 前のタブ |
+| ⌘1〜8 | N 番目のタブ |
+| ⌘9 | 最後のタブ |
+
+新規タブでも `startupCommand` が実行されます。シェルを終了 (`exit`) するとそのタブが閉じ、最後のタブならアプリが終了します。
 
 ## 設定
 
