@@ -25,7 +25,7 @@
   const ROWS = ['target', 'mode', 'agent'] as const;
   type Row = (typeof ROWS)[number];
 
-  let targets = $state<TargetInfo[]>([{ name: LOCAL_TARGET, kind: 'local' }]);
+  let targets = $state<TargetInfo[]>([{ name: LOCAL_TARGET, kind: 'local', agents: ['claude', 'codex'] }]);
   let configError = $state<string | null>(null);
   // 接続先の一覧を読み終えるまでは操作を受け付けない。読み込み中の一覧にはローカルしか無く、
   // 前回の選択がリモートでも、すぐ Enter を押すとローカルで開いてしまう
@@ -34,7 +34,7 @@
   let focusedRow = $state<Row>('target');
   let root: HTMLDivElement;
 
-  let agents = $derived(agentChoices(spec.mode));
+  let agents = $derived(agentChoices(spec.mode, targets.find((t) => t.name === spec.target)));
 
   function select(row: Row, value: string) {
     focusedRow = row;
@@ -152,7 +152,7 @@
                 choice.agent,
                 AGENT_LABELS[choice.agent],
                 choice.disabled,
-                choice.disabled ? 'Terminal mode only' : '',
+                choice.reason,
               )}
             {/each}
           {/if}

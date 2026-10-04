@@ -99,6 +99,8 @@ fn default_target_name() -> String {
 struct TargetInfo {
     name: String,
     kind: &'static str,
+    // その接続先で使えるエージェント
+    agents: Vec<target::Agent>,
 }
 
 #[derive(Clone, Serialize)]
@@ -198,6 +200,7 @@ async fn spawn_shell(
     let state = app_handle.state::<AppState>();
 
     let (target, config) = resolve_target(target.as_deref())?;
+    target.check_agent(agent)?;
 
     // PTY システムを初期化
     let pty_system = portable_pty::native_pty_system();
@@ -547,9 +550,11 @@ async fn get_startup_tab() -> Option<StartupTab> {
 // 新規タブの画面に出す接続先の一覧。ローカルは常に先頭にある
 #[tauri::command]
 async fn get_targets() -> TargetList {
+    let local = target::Target::local(None);
     let local = TargetInfo {
-        name: target::LOCAL_TARGET.to_string(),
+        name: local.name,
         kind: "local",
+        agents: local.agents,
     };
     match load_config().and_then(|config| target::build_targets(&config.targets)) {
         Ok(targets) => TargetList {
@@ -557,6 +562,7 @@ async fn get_targets() -> TargetList {
                 .chain(targets.iter().map(|t| TargetInfo {
                     name: t.name.clone(),
                     kind: t.kind(),
+                    agents: t.agents.clone(),
                 }))
                 .collect(),
             error: None,

@@ -91,9 +91,11 @@ targets:
       deployment: york-agent-deployment
       container: main                  # 任意
     workingDirectory: /workspace
+    agents: [claude]                   # 任意。その接続先で使えるエージェント (省略時は claude と codex の両方)
 ```
 
 - 検証は `target::build_targets`。`ssh` と `kubernetes` はどちらか一方だけ。`-` で始まる値は拒否する (ssh / kubectl のオプションとして解釈され、`-oProxyCommand=...` なら任意のコマンドを実行できるため)
+- `agents` に無いエージェントは、新規タブの画面で選べない (`get_targets` が接続先ごとの `agents` を返し、`tab-spec.ts` の `agentChoices` が判定する)。`start_shell` / `agent_start` も `Target::check_agent` で断る。素のシェルは常に開ける
 - 設定を読めない時、新規タブの画面は理由を表示し、接続先はローカルだけになる。ローカルは既定値で使える
 - 手元で起動する `claude` / `ssh` / `kubectl` は、ログインシェル (`$SHELL -lc 'exec "$@"'`) 経由で探す。GUI アプリはシェルの PATH を引き継がないため
 - Kubernetes の pod は `kubectl exec deploy/<名前>` に選ばせる
@@ -176,7 +178,7 @@ macOS の WKWebView は初回描画まで白く、wry は `backgroundColor` を 
 
 ### 起動時のタブ
 
-`config.yaml` の `startupTab` (`target` / `mode` / `agent`) で、起動時に開くタブを選べる。無ければローカルの Claude のチャット。`targets` に無い接続先はローカルに寄せる。実機確認では、新規タブの画面をキーで操作しなくても目的のタブを開けるので、これを使うとよい。
+`config.yaml` の `startupTab` (`target` / `mode` / `agent`) で、起動時に開くタブを選べる。無ければローカルの Claude のチャット。`targets` に無い接続先はローカルに、その接続先で使えないエージェントは使えるものに寄せる。実機確認では、新規タブの画面をキーで操作しなくても目的のタブを開けるので、これを使うとよい。
 
 ## 既知の制限
 
