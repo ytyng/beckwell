@@ -81,39 +81,29 @@ fn wait_exit(child: &mut Child, timeout: Duration) -> Option<ExitStatus> {
     }
 }
 
-// 子プロセスの終了を待って回収する。猶予内に終わらなければ SIGTERM、それでも終わらなければ SIGKILL する。
+// SIGTERM を送った後の子プロセスを回収する。猶予内に終わらなければ SIGKILL する。
 // SIGKILL だと claude は実行中のツールのコマンドを止められず、そのコマンドが孤児として残る。
-// SIGTERM なら claude が自分で止めてから終了する。
+// SIGTERM なら claude が自分で止めてから終了するので、先にその機会を与える。
 // アプリの終了がこの関数を待つので、どの待ちにも上限を付ける
-fn reap(mut child: Child, mut signaled: bool) -> Option<i32> {
-    loop {
-        if let Some(status) = wait_exit(&mut child, EXIT_TIMEOUT) {
-            return status.code();
-        }
-        if signaled {
-            break;
-        }
-        send_sigterm(&child);
-        signaled = true;
+fn reap(mut child: Child) {
+    if wait_exit(&mut child, EXIT_TIMEOUT).is_some() {
+        return;
     }
     let _ = child.kill();
-    if let Some(status) = wait_exit(&mut child, EXIT_TIMEOUT) {
-        return status.code();
+    if wait_exit(&mut child, EXIT_TIMEOUT).is_some() {
+        return;
     }
     // SIGKILL しても終わらないプロセスに、これ以上できることは無い。呼び出し元は待たせず、回収だけ続ける
     std::thread::spawn(move || {
         let _ = child.wait();
     });
-    None
 }
 
 // 一覧から取り除いたプロセスを終了させる。SIGTERM はこの場で送り、終了待ちは呼び出し元を待たせないよう別スレッドで行う
 fn terminate(processes: &mut Processes, process: ClaudeProcess) {
     send_sigterm(&process.child);
     processes.reaping.retain(|handle| !handle.is_finished());
-    processes.reaping.push(std::thread::spawn(move || {
-        reap(process.child, true);
-    }));
+    processes.reaping.push(std::thread::spawn(move || reap(process.child)));
 }
 
 // 残っているプロセスを全て終了させ、世代を進める
@@ -238,7 +228,7 @@ pub async fn claude_start(
             (child.stdin.take(), child.stdout.take(), child.stderr.take())
         else {
             send_sigterm(&child);
-            reap(child, true);
+            reap(child);
             return Err("Failed to open the pipes of claude".into());
         };
         processes.map.insert(
@@ -264,14 +254,33 @@ pub async fn claude_start(
             let _ = app_for_stdout.emit("claude_event", ClaudeLine { id, line });
         });
 
-        // 一覧に無ければ claude_stop / stop_all が取り除き済みで、終了処理も claude_exit を送らないこともそちらに任せる。
-        // stdout が閉じても (読み取りエラーでも) プロセスが生きていることがあるので、reap で確実に終わらせる
+        // stdout が閉じても (読み取りエラーでも) プロセスが生きていることがある。終了を確認できるまでは
+        // 一覧に残して claude_stop / stop_all から止められるようにし、猶予を過ぎたらここから終了させる
         let state = app_for_stdout.state::<ClaudeState>();
-        let removed = state.processes.lock().unwrap().map.remove(&id);
-        if let Some(process) = removed {
-            let code = reap(process.child, false);
-            let _ = app_for_stdout.emit("claude_exit", ClaudeExit { id, code });
-        }
+        let deadline = Instant::now() + EXIT_TIMEOUT;
+        let code = loop {
+            let mut processes = state.processes.lock().unwrap();
+            // 一覧に無ければ claude_stop / stop_all が取り除き済みで、終了処理はそちらが行う (claude_exit も送らない)
+            let Some(process) = processes.map.get_mut(&id) else {
+                return;
+            };
+            match process.child.try_wait() {
+                Ok(Some(status)) => {
+                    processes.map.remove(&id);
+                    break status.code();
+                }
+                Ok(None) if Instant::now() < deadline => {}
+                _ => {
+                    if let Some(process) = processes.map.remove(&id) {
+                        terminate(&mut processes, process);
+                    }
+                    break None;
+                }
+            }
+            drop(processes);
+            std::thread::sleep(Duration::from_millis(50));
+        };
+        let _ = app_for_stdout.emit("claude_exit", ClaudeExit { id, code });
     });
 
     Ok(ClaudeStarted { cwd })

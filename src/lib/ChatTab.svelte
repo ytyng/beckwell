@@ -70,6 +70,7 @@
         await invoke('claude_stop', { id: processId });
         running = false;
       }
+      if (destroyed) return;
       processId = allocateProcessId();
       const id = processId;
       items = [];
@@ -296,7 +297,10 @@
     await import('ace-builds/src-noconflict/theme-monokai');
     await import('ace-builds/src-noconflict/keybinding-vscode');
 
+    // import を待つ間にタブが閉じられていたら、破棄する人のいないエディタを作らない
+    if (destroyed) return;
     editor = ace.edit(editorElement);
+    editor.setReadOnly(!running);
     editor.setTheme('ace/theme/monokai');
     editor.session.setMode('ace/mode/markdown');
     editor.setKeyboardHandler('ace/keyboard/vscode');
@@ -326,7 +330,10 @@
   }
 
   $effect(() => {
-    editor?.setReadOnly(!running);
+    // editor は $state ではないので、running を先に読んで依存に登録する
+    // (editor?.setReadOnly(!running) だと、editor が無い間は running が読まれず、以後再実行されない)
+    const readOnly = !running;
+    editor?.setReadOnly(readOnly);
   });
 
   $effect(() => {
