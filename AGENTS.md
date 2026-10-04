@@ -23,8 +23,11 @@ cd src-tauri && cargo check
 
 - `src/routes/+page.svelte`: タブバー、タブ状態、ACE 入力エリア、Rust からのイベントの振り分け
 - `src/lib/terminal-session.ts`: タブ 1 つぶんの xterm (アダプティブレンダリング、リサイズ、スクロールポーリング、リンク、入力キュー)
+- `src/routes/json/+page.svelte`: Claude Client (GUI)。stream-json のイベントを正規化して表示するチャット画面
+- `src/lib/show-window.ts`: 初回描画後にウィンドウを表示する処理 (両ウィンドウで共有)
 - `src-tauri/src/lib.rs`: PTY セッション管理、ネイティブメニュー、設定ファイル読み込み
-- 設定ファイル: `~/.config/cli-agent-chat/config.yaml` (`startupCommand`)
+- `src-tauri/src/claude_json.rs`: Claude Client (GUI) のウィンドウと、`claude` 子プロセスの起動・中継・終了
+- 設定ファイル: `~/.config/cli-agent-chat/config.yaml` (`startupCommand`、`workingDirectory`)
 
 ## 設計上の要点
 
@@ -40,6 +43,20 @@ cd src-tauri && cargo check
 ### ネイティブメニュー
 
 Tauri 標準メニューの Cmd+W は「ウィンドウを閉じる」で WebView より先に処理される。メニューを自前で構築し、Cmd+T / Cmd+W / Cmd+Shift+] / Cmd+Shift+[ をアクセラレータとして `menu_action` イベントでフロントに渡す。タブが 1 つの時の Cmd+W はアプリを隠す。
+
+メインウィンドウ以外 (Claude Client) がフォーカス中の時は、Cmd+W はそのウィンドウを閉じ、タブ操作 (Cmd+T / Cmd+Shift+] / Cmd+Shift+[) は無視する。
+
+### Claude Client (GUI)
+
+Shell > Claude Client (GUI) (Cmd+J) で別ウィンドウ (ラベル `json`、ルート `/json`) を開く。ターミナルを介さず、`claude -p --input-format stream-json --output-format stream-json --verbose --include-partial-messages --permission-prompt-tool stdio` を子プロセスとして起動し、stdin / stdout の JSON 行を `claude_write` / `claude_event` で中継する。JSON の組み立てと解釈はフロントが行う。
+
+- ツールの権限確認は `control_request` (`can_use_tool`) で届き、画面の Allow / Deny から `control_response` を返す。未対応の `control_request` にはエラーを返す (返さないと Claude Code が待ち続ける)
+- プロセス ID はフロントが採番する (`claude_start` が返る前に届くイベントを振り分けるため)。フロントの初期化時に `claude_reset` を呼び、残っているプロセスを全て終了させ、これまでに使われた最大の ID の次から採番する。ID は再利用しない
+- プロセスを止める経路は Rust 側に持つ: `claude_stop` (再起動)、`claude_reset` (ページ初期化)、ウィンドウの `Destroyed`、`RunEvent::Exit`。ウィンドウを閉じると WebView ごと破棄されるので、フロントの `onDestroy` には頼らない
+- `Processes.generation` は全終了のたびに進む。`claude_start` は起動後の登録時に世代を見て、起動中に全終了が走っていたらそのプロセスを終了させる
+- 終了は SIGTERM を送り、2 秒待って終わらなければ SIGKILL。SIGKILL だと claude が実行中のツールのコマンドを止められず、そのコマンドが残る
+- `claude_exit` は自然終了の時だけ送る。止めた側のフロントは自分で状態を更新する
+- `claude` はログインシェル (`$SHELL -lc 'exec claude "$@"'`) 経由で探す。PATH を `.zshrc` でしか通していない環境では見つからない
 
 ### 起動時の白フラッシュ
 
@@ -59,6 +76,8 @@ macOS の WKWebView は初回描画まで白く、wry は `backgroundColor` を 
 - タブを閉じる時に確認ダイアログは出ない
 - SIGHUP を無視して端末を握るプロセス (nohup 等) は残り、その場合 PTY の読み書きスレッドが残る
 - 新規タブでも `startupCommand` が実行される
+- 最後のタブのシェルが終了すると、Claude Client を使用中でもアプリが終了する
+- Claude Client は 1 ウィンドウ 1 セッション。応答の中断と、権限確認の取り消し (`control_cancel_request`) には未対応
 - タブごとに WebGL コンテキストを使うので、16 枚程度を超えると古いタブの描画が消えることがある
 
 ## 参考プロジェクト

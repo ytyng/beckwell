@@ -12,6 +12,7 @@ Claude Code などの CLI エージェントを使いやすくするための Ta
 - **ACE エディタによる入力エリア**: シンタックスハイライトと VSCode 風のキーバインドをサポート
 - **Command + Enter で送信**: 入力内容をターミナルに送信
 - **複数タブ**: タブごとに独立したシェルと入力エリアの下書き
+- **Claude Client (GUI)**: ターミナルを介さず、Claude Code と JSON (stream-json) でやりとりするチャットウィンドウ
 - **Cmd + クリックでリンクを開く**: ターミナル上の URL を既定のブラウザで開く
 - **ダークテーマ**: 起動時の白フラッシュなし
 - **Tailwind CSS 4 によるモダンな UI**
@@ -68,13 +69,16 @@ cli-agent-chat/
 ├── src/                      # フロントエンドのソースコード
 │   ├── routes/              # SvelteKit のルート
 │   │   ├── +page.svelte    # メインページ (タブ・入力エリア)
+│   │   ├── json/+page.svelte  # Claude Client (GUI)
 │   │   └── +layout.svelte  # レイアウト
 │   ├── lib/
-│   │   └── terminal-session.ts  # タブ 1 つぶんの xterm
+│   │   ├── terminal-session.ts  # タブ 1 つぶんの xterm
+│   │   └── show-window.ts       # 初回描画後のウィンドウ表示
 │   └── app.css             # グローバルスタイル
 ├── src-tauri/               # Tauri (Rust) のソースコード
 │   ├── src/
-│   │   └── lib.rs          # PTY セッション管理・メニュー・設定
+│   │   ├── lib.rs          # PTY セッション管理・メニュー・設定
+│   │   └── claude_json.rs  # Claude Client (GUI) の子プロセス管理
 │   ├── Cargo.toml          # Rust の依存関係
 │   └── tauri.conf.json     # Tauri の設定
 ├── static/                  # 静的ファイル
@@ -102,6 +106,17 @@ cli-agent-chat/
 
 新規タブでも `startupCommand` が実行されます。シェルを終了 (`exit`) するとそのタブが閉じ、最後のタブならアプリが終了します。
 
+### Claude Client (GUI)
+
+メニューの Shell > Claude Client (GUI) (⌘J) で、チャット形式のウィンドウが開きます。Claude Code (`claude` コマンド) を stream-json モードで起動し、応答・思考・ツール実行をブロックごとに表示します。
+
+- 上部の `cwd` 欄で作業ディレクトリ、セレクトでモデルを指定し、Start / Restart でセッションを開始し直します
+- 下部の入力欄に書いて ⌘Enter (または Send) で送信します
+- ツールの実行に許可が必要な時は、Allow / Deny のボタンが表示されます
+- ウィンドウを閉じる (⌘W) とセッションは終了します
+
+`claude` コマンドがログインシェルの PATH から見つかる必要があります。
+
 ## 設定
 
 以下の場所に設定ファイルを配置できます:
@@ -115,11 +130,15 @@ ${HOME}/.config/cli-agent-chat/config.yaml
 ```yaml
 # アプリ起動時に自動実行するコマンド
 startupCommand: echo "Hello, CLI Agent Chat!"
+
+# Claude Client (GUI) で claude を起動するディレクトリ
+workingDirectory: ~/workspace/my-project
 ```
 
 ### 利用可能な設定項目
 
 - `startupCommand`: アプリ起動時に自動的にシェルで実行されるコマンド (オプション)
+- `workingDirectory`: Claude Client (GUI) の `cwd` 欄が空の時に使う作業ディレクトリ (オプション)。未指定ならホームディレクトリ
 
 ## ライセンス
 
