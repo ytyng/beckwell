@@ -27,6 +27,9 @@
 
   let targets = $state<TargetInfo[]>([{ name: LOCAL_TARGET, kind: 'local' }]);
   let configError = $state<string | null>(null);
+  // 接続先の一覧を読み終えるまでは操作を受け付けない。読み込み中の一覧にはローカルしか無く、
+  // 前回の選択がリモートでも、すぐ Enter を押すとローカルで開いてしまう
+  let loaded = $state(false);
   let spec = $state<TabSpec>(loadLastTabSpec());
   let focusedRow = $state<Row>('target');
   let root: HTMLDivElement;
@@ -55,13 +58,14 @@
   }
 
   function open() {
+    if (!loaded) return;
     const normalized = normalizeTabSpec(spec, targets);
     saveLastTabSpec(normalized);
     onOpen(normalized);
   }
 
   function handleKeydown(event: KeyboardEvent) {
-    if (event.metaKey || event.ctrlKey || event.altKey) return;
+    if (!loaded || event.metaKey || event.ctrlKey || event.altKey) return;
     const rowIndex = ROWS.indexOf(focusedRow);
     switch (event.key) {
       case 'ArrowUp':
@@ -99,6 +103,7 @@
       configError = String(e);
     }
     spec = normalizeTabSpec(spec, targets);
+    loaded = true;
   });
 </script>
 
@@ -109,7 +114,7 @@
     class="px-3 py-1.5 rounded border {spec[row] === value
       ? 'border-[#b8862f] bg-[#5a3d14] text-white'
       : 'border-[#333] bg-[#1e1e1e] text-[#bbb] hover:bg-[#2a2a2a]'} disabled:opacity-40 disabled:hover:bg-[#1e1e1e]"
-    {disabled}
+    disabled={disabled || !loaded}
     title={hint}
     onclick={() => select(row, value)}
   >{label}</button>
@@ -160,7 +165,8 @@
       <button
         type="button"
         tabindex="-1"
-        class="px-5 py-1.5 rounded bg-[#5a3d14] hover:bg-[#6d4a19] text-white"
+        class="px-5 py-1.5 rounded bg-[#5a3d14] hover:bg-[#6d4a19] text-white disabled:opacity-40"
+        disabled={!loaded}
         onclick={open}
       >Open <span class="ms-1 text-[#c9b48a]">⏎</span></button>
       <span class="text-xs text-[#777]">↑↓ row · ←→ choice</span>
