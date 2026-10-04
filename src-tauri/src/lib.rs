@@ -7,7 +7,7 @@ use std::sync::{Arc, Mutex};
 use tauri::menu::{MenuBuilder, MenuItemBuilder, SubmenuBuilder};
 use tauri::{AppHandle, Emitter, Manager};
 
-mod claude_json;
+mod agent_process;
 mod target;
 
 // タブ 1 つぶんの PTY
@@ -70,6 +70,29 @@ struct Config {
     // ローカル以外の接続先 (SSH / Kubernetes)
     #[serde(default)]
     targets: Vec<target::TargetConfig>,
+    // 起動時に開くタブ。無ければローカルの Claude のチャット
+    #[serde(rename = "startupTab")]
+    startup_tab: Option<StartupTab>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct StartupTab {
+    #[serde(default = "default_target_name")]
+    target: String,
+    mode: TabMode,
+    agent: target::Agent,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum TabMode {
+    Chat,
+    Terminal,
+}
+
+fn default_target_name() -> String {
+    target::LOCAL_TARGET.to_string()
 }
 
 #[derive(Clone, Serialize)]
@@ -515,6 +538,12 @@ fn resolve_target(name: Option<&str>) -> Result<(target::Target, Config), String
     Ok((found, config))
 }
 
+// 起動時に開くタブの設定。設定が無い・読めない時は None (フロントが既定のタブを開く)
+#[tauri::command]
+async fn get_startup_tab() -> Option<StartupTab> {
+    load_config().ok().and_then(|config| config.startup_tab)
+}
+
 // 新規タブの画面に出す接続先の一覧。ローカルは常に先頭にある
 #[tauri::command]
 async fn get_targets() -> TargetList {
@@ -551,7 +580,7 @@ pub fn run() {
         }))
         .plugin(tauri_plugin_opener::init())
         .manage(AppState::default())
-        .manage(claude_json::ClaudeState::default())
+        .manage(agent_process::AgentState::default())
         .on_menu_event(handle_menu_event)
         .setup(|app| {
             let menu = build_menu(app)?;
@@ -583,11 +612,12 @@ pub fn run() {
             close_shell,
             hide_app,
             get_targets,
+            get_startup_tab,
             reset_shells,
-            claude_json::claude_reset,
-            claude_json::claude_start,
-            claude_json::claude_write,
-            claude_json::claude_stop,
+            agent_process::agent_reset,
+            agent_process::agent_start,
+            agent_process::agent_write,
+            agent_process::agent_stop,
             terminal_input,
             terminal_resize,
         ])
@@ -608,7 +638,7 @@ pub fn run() {
                     }
                 }
                 tauri::RunEvent::Exit => {
-                    claude_json::stop_all_and_wait(app_handle);
+                    agent_process::stop_all_and_wait(app_handle);
                 }
                 _ => {}
             }

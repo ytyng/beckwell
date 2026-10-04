@@ -63,7 +63,7 @@ impl Target {
 }
 
 // タブで起動するもの。shell はターミナルタブ専用 (素のシェル)
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Agent {
     Claude,

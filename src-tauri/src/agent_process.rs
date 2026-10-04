@@ -1,5 +1,5 @@
-// チャットタブのバックエンド。Claude Code を `-p --input-format stream-json --output-format stream-json` で起動し、
-// stdin / stdout の JSON 行をフロントと中継する
+// チャットタブのバックエンド。エージェント (Claude Code の stream-json、Codex の app-server) を子プロセスとして起動し、
+// stdin / stdout の JSON 行をフロントと中継する。JSON の中身は解釈しない
 use serde::Serialize;
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Write};
@@ -7,55 +7,56 @@ use std::process::{Child, ChildStdin, ExitStatus, Stdio};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
+use crate::target::Agent;
 use tauri::{AppHandle, Emitter, Manager};
 
 // 終了を促してから強制終了に切り替えるまでの猶予
 const EXIT_TIMEOUT: Duration = Duration::from_secs(2);
 
-struct ClaudeProcess {
+struct AgentProcess {
     child: Child,
     stdin: Arc<Mutex<ChildStdin>>,
 }
 
 #[derive(Default)]
 struct Processes {
-    map: HashMap<u32, ClaudeProcess>,
+    map: HashMap<u32, AgentProcess>,
     // これまでに受け付けた最大の ID。ページを再読み込みしても ID を再利用しないよう、フロントはこの次から採番する
     // (再利用すると、前のプロセスの残りイベントが新しいセッションに混ざる)
     highest_id: u32,
-    // 全終了 (stop_all) のたびに進める。フロントは claude_reset で受け取った世代を claude_start に添える。
-    // 再読み込み前のページが送った、処理待ちの claude_start を拒否するため
+    // 全終了 (stop_all) のたびに進める。フロントは agent_reset で受け取った世代を agent_start に添える。
+    // 再読み込み前のページが送った、処理待ちの agent_start を拒否するため
     generation: u64,
     // 終了待ちのスレッド。アプリの終了時に join して、SIGKILL へのフォールバックまで済ませる
     reaping: Vec<JoinHandle<()>>,
 }
 
 #[derive(Default)]
-pub struct ClaudeState {
+pub struct AgentState {
     processes: Mutex<Processes>,
 }
 
 #[derive(Clone, Serialize)]
-struct ClaudeLine {
+struct AgentLine {
     id: u32,
     line: String,
 }
 
 #[derive(Clone, Serialize)]
-struct ClaudeExit {
+struct AgentExit {
     id: u32,
     code: Option<i32>,
 }
 
 #[derive(Clone, Serialize)]
-pub struct ClaudeStarted {
+pub struct AgentStarted {
     // 起動したディレクトリ。リモートで指定が無い時は None (相手に接続した時のディレクトリで、手元からは分からない)
     cwd: Option<String>,
 }
 
 #[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub struct ClaudeReset {
+pub struct AgentReset {
     highest_id: u32,
     generation: u64,
 }
@@ -101,7 +102,7 @@ fn reap(mut child: Child) {
 }
 
 // 一覧から取り除いたプロセスを終了させる。SIGTERM はこの場で送り、終了待ちは呼び出し元を待たせないよう別スレッドで行う
-fn terminate(processes: &mut Processes, process: ClaudeProcess) {
+fn terminate(processes: &mut Processes, process: AgentProcess) {
     send_sigterm(&process.child);
     processes.reaping.retain(|handle| !handle.is_finished());
     processes.reaping.push(std::thread::spawn(move || reap(process.child)));
@@ -110,7 +111,7 @@ fn terminate(processes: &mut Processes, process: ClaudeProcess) {
 // 残っているプロセスを全て終了させ、世代を進める
 fn stop_all(processes: &mut Processes) {
     processes.generation += 1;
-    let drained: Vec<ClaudeProcess> = processes.map.drain().map(|(_, p)| p).collect();
+    let drained: Vec<AgentProcess> = processes.map.drain().map(|(_, p)| p).collect();
     for process in drained {
         terminate(processes, process);
     }
@@ -118,7 +119,7 @@ fn stop_all(processes: &mut Processes) {
 
 // アプリの終了時に呼ぶ。終了待ちのスレッドが残ったままアプリが終了すると SIGKILL へのフォールバックが効かないので、終了を待つ
 pub fn stop_all_and_wait(app_handle: &AppHandle) {
-    let state = app_handle.state::<ClaudeState>();
+    let state = app_handle.state::<AgentState>();
     let handles = {
         let mut processes = state.processes.lock().unwrap();
         stop_all(&mut processes);
@@ -129,13 +130,13 @@ pub fn stop_all_and_wait(app_handle: &AppHandle) {
     }
 }
 
-// フロントの初期化時に呼ぶ。ページの再読み込みで、前のページが起動したプロセスが残っていれば終了させる。フロントは highest_id の次から採番し、以後の claude_start に世代を添える
+// フロントの初期化時に呼ぶ。ページの再読み込みで、前のページが起動したプロセスが残っていれば終了させる。フロントは highest_id の次から採番し、以後の agent_start に世代を添える
 #[tauri::command]
-pub async fn claude_reset(app_handle: AppHandle) -> ClaudeReset {
-    let state = app_handle.state::<ClaudeState>();
+pub async fn agent_reset(app_handle: AppHandle) -> AgentReset {
+    let state = app_handle.state::<AgentState>();
     let mut processes = state.processes.lock().unwrap();
     stop_all(&mut processes);
-    ClaudeReset {
+    AgentReset {
         highest_id: processes.highest_id,
         generation: processes.generation,
     }
@@ -159,17 +160,18 @@ fn for_each_line(reader: impl std::io::Read, mut on_line: impl FnMut(String)) {
     }
 }
 
-// Claude Code を起動する。target は接続先の名前 (省略時はローカル)。
+// エージェントを起動する。target は接続先の名前 (省略時はローカル)。
 // cwd が空なら接続先の workingDirectory。それも無ければ、ローカルはホーム、リモートは接続した時のディレクトリ
 #[tauri::command]
-pub async fn claude_start(
+pub async fn agent_start(
     id: u32,
     generation: u64,
     target: Option<String>,
+    agent: Option<Agent>,
     cwd: Option<String>,
     model: Option<String>,
     app_handle: AppHandle,
-) -> Result<ClaudeStarted, String> {
+) -> Result<AgentStarted, String> {
     let (target, _config) = super::resolve_target(target.as_deref())?;
     let cwd = cwd
         .filter(|s| !s.trim().is_empty())
@@ -188,58 +190,40 @@ pub async fn claude_start(
         cwd
     };
 
-    let mut argv: Vec<String> = [
-        "claude",
-        "-p",
-        "--input-format",
-        "stream-json",
-        "--output-format",
-        "stream-json",
-        "--verbose",
-        "--include-partial-messages",
-        "--permission-prompt-tool",
-        "stdio",
-    ]
-    .iter()
-    .map(|s| s.to_string())
-    .collect();
-    if let Some(model) = model.filter(|m| !m.trim().is_empty()) {
-        argv.push("--model".into());
-        argv.push(model);
-    }
+    let argv = agent_argv(agent.unwrap_or(Agent::Claude), model)?;
 
-    let state = app_handle.state::<ClaudeState>();
+    let state = app_handle.state::<AgentState>();
     // 世代の検査から登録までロックを握り続ける。起動してから登録するまでの間に stop_all
     // (ページの初期化・アプリの終了) が走ると、一覧に無いそのプロセスを止められない
     let (stdout, stderr) = {
         let mut processes = state.processes.lock().unwrap();
         if generation != processes.generation {
-            return Err("The Claude client was reset".into());
+            return Err("The chat tabs were reset".into());
         }
         if processes.map.contains_key(&id) {
-            return Err(format!("Claude process {} already exists", id));
+            return Err(format!("Agent process {} already exists", id));
         }
         processes.highest_id = processes.highest_id.max(id);
 
-        // リモートの接続先では、子プロセスは ssh / kubectl になる。それを止めると相手の claude は
+        // リモートの接続先では、子プロセスは ssh / kubectl になる。それを止めると相手のエージェントは
         // stdin の EOF を受け取り、実行中のツールを止めてから自分で終了する
         let mut child = crate::target::pipe_command(&target, cwd.as_deref(), &argv)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .spawn()
-            .map_err(|e| format!("Failed to spawn claude: {}", e))?;
+            .map_err(|e| format!("Failed to start the agent: {}", e))?;
 
         let (Some(stdin), Some(stdout), Some(stderr)) =
             (child.stdin.take(), child.stdout.take(), child.stderr.take())
         else {
             send_sigterm(&child);
             reap(child);
-            return Err("Failed to open the pipes of claude".into());
+            return Err("Failed to open the pipes of the agent".into());
         };
         processes.map.insert(
             id,
-            ClaudeProcess {
+            AgentProcess {
                 child,
                 stdin: Arc::new(Mutex::new(stdin)),
             },
@@ -250,23 +234,23 @@ pub async fn claude_start(
     let app_for_stderr = app_handle.clone();
     std::thread::spawn(move || {
         for_each_line(stderr, |line| {
-            let _ = app_for_stderr.emit("claude_stderr", ClaudeLine { id, line });
+            let _ = app_for_stderr.emit("agent_stderr", AgentLine { id, line });
         });
     });
 
     let app_for_stdout = app_handle.clone();
     std::thread::spawn(move || {
         for_each_line(stdout, |line| {
-            let _ = app_for_stdout.emit("claude_event", ClaudeLine { id, line });
+            let _ = app_for_stdout.emit("agent_event", AgentLine { id, line });
         });
 
         // stdout が閉じても (読み取りエラーでも) プロセスが生きていることがある。終了を確認できるまでは
-        // 一覧に残して claude_stop / stop_all から止められるようにし、猶予を過ぎたらここから終了させる
-        let state = app_for_stdout.state::<ClaudeState>();
+        // 一覧に残して agent_stop / stop_all から止められるようにし、猶予を過ぎたらここから終了させる
+        let state = app_for_stdout.state::<AgentState>();
         let deadline = Instant::now() + EXIT_TIMEOUT;
         let code = loop {
             let mut processes = state.processes.lock().unwrap();
-            // 一覧に無ければ claude_stop / stop_all が取り除き済みで、終了処理はそちらが行う (claude_exit も送らない)
+            // 一覧に無ければ agent_stop / stop_all が取り除き済みで、終了処理はそちらが行う (agent_exit も送らない)
             let Some(process) = processes.map.get_mut(&id) else {
                 return;
             };
@@ -286,36 +270,64 @@ pub async fn claude_start(
             drop(processes);
             std::thread::sleep(Duration::from_millis(50));
         };
-        let _ = app_for_stdout.emit("claude_exit", ClaudeExit { id, code });
+        let _ = app_for_stdout.emit("agent_exit", AgentExit { id, code });
     });
 
-    Ok(ClaudeStarted { cwd })
+    Ok(AgentStarted { cwd })
+}
+
+// エージェントを JSON でやりとりするモードで起動するコマンド
+fn agent_argv(agent: Agent, model: Option<String>) -> Result<Vec<String>, String> {
+    let model = model.filter(|m| !m.trim().is_empty());
+    let argv: Vec<&str> = match agent {
+        Agent::Claude => vec![
+            "claude",
+            "-p",
+            "--input-format",
+            "stream-json",
+            "--output-format",
+            "stream-json",
+            "--verbose",
+            "--include-partial-messages",
+            "--permission-prompt-tool",
+            "stdio",
+        ],
+        // モデルや承認の方針は渡さない。相手の ~/.codex/config.toml の既定に従う
+        Agent::Codex => vec!["codex", "app-server"],
+        Agent::Shell => return Err("A shell cannot be opened in a chat tab".to_string()),
+    };
+    let mut argv: Vec<String> = argv.into_iter().map(String::from).collect();
+    if let (Agent::Claude, Some(model)) = (agent, model) {
+        argv.push("--model".into());
+        argv.push(model);
+    }
+    Ok(argv)
 }
 
 // JSON 1 行を stdin に書く (JSON の組み立てはフロントが行う)
 #[tauri::command]
-pub async fn claude_write(id: u32, line: String, app_handle: AppHandle) -> Result<(), String> {
+pub async fn agent_write(id: u32, line: String, app_handle: AppHandle) -> Result<(), String> {
     let stdin = {
-        let state = app_handle.state::<ClaudeState>();
+        let state = app_handle.state::<AgentState>();
         let processes = state.processes.lock().unwrap();
         processes
             .map
             .get(&id)
             .map(|p| Arc::clone(&p.stdin))
-            .ok_or(format!("Claude process {} not found", id))?
+            .ok_or(format!("Agent process {} not found", id))?
     };
 
     let mut stdin = stdin.lock().unwrap();
     stdin
         .write_all(format!("{}\n", line).as_bytes())
         .and_then(|_| stdin.flush())
-        .map_err(|e| format!("Failed to write to claude: {}", e))
+        .map_err(|e| format!("Failed to write to the agent: {}", e))
 }
 
-// ここで止めたプロセスには claude_exit を送らないので、止めた側 (フロント) が自分で状態を更新する
+// ここで止めたプロセスには agent_exit を送らないので、止めた側 (フロント) が自分で状態を更新する
 #[tauri::command]
-pub async fn claude_stop(id: u32, app_handle: AppHandle) -> Result<(), String> {
-    let state = app_handle.state::<ClaudeState>();
+pub async fn agent_stop(id: u32, app_handle: AppHandle) -> Result<(), String> {
+    let state = app_handle.state::<AgentState>();
     let mut processes = state.processes.lock().unwrap();
     if let Some(process) = processes.map.remove(&id) {
         terminate(&mut processes, process);
