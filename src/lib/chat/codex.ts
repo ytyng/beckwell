@@ -16,6 +16,8 @@ export function createCodexProtocol(host: ChatHost): ChatProtocol {
   // スレッド全体のトークン数の累計と、現在のターンを始めた時の値 (差がそのターンで使った量)
   let totalTokens = 0;
   let turnStartTokens = 0;
+  // 利用枠の最新の値 (枠ごと)
+  const rateLimits: { primary: any; secondary: any } = { primary: null, secondary: null };
 
   async function request(method: string, params: unknown, handler: ResponseHandler) {
     const id = nextRequestId++;
@@ -152,13 +154,18 @@ export function createCodexProtocol(host: ChatHost): ChatProtocol {
         totalTokens = params.tokenUsage?.total?.totalTokens ?? totalTokens;
         break;
       case 'account/rateLimits/updated': {
+        // 変わった枠だけが届くことがあるので、届いた枠だけを前回の値に上書きして表示する
+        for (const key of ['primary', 'secondary'] as const) {
+          const limit = params.rateLimits?.[key];
+          if (limit && typeof limit === 'object') rateLimits[key] = limit;
+        }
         const window = (limit: any) => {
           if (!limit) return null;
           const minutes = limit.windowDurationMins ?? 0;
           const label = minutes >= 1440 ? `${Math.round(minutes / 1440)}d` : `${Math.round(minutes / 60)}h`;
           return `${label} ${Math.round(limit.usedPercent ?? 0)}%`;
         };
-        const parts = [window(params.rateLimits?.primary), window(params.rateLimits?.secondary)].filter(Boolean);
+        const parts = [window(rateLimits.primary), window(rateLimits.secondary)].filter(Boolean);
         host.setUsage(parts.length ? parts.join(' · ') : null);
         break;
       }
