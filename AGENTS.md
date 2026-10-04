@@ -24,7 +24,7 @@ cd src-tauri && cargo check
 cd src-tauri && cargo test      # 接続先のコマンド組み立てのテスト
 ```
 
-`.j-menu.yaml` に dev / build を登録してある。
+`.j-menu.yaml` に dev / build (`.app` だけ、`.app` + `.dmg`) を登録してある。
 
 macOS 27.0 では DMG の作成が `hdiutil: create failed - Resource busy` で失敗する (`--verbose` を付けないとこのメッセージは出ない)。`hdiutil create -srcfolder` が一時ボリュームをアンマウントできないためで、このプロジェクトに固有の問題ではない。`.app` は `--bundles app` で作れる。
 
