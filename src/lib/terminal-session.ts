@@ -179,8 +179,7 @@ export class TerminalSession {
   }
 
   // Rust 側でシェルを起動する。以後の入力は起動完了を待ってから送られる。
-  // invoke はキューの continuation に乗せず同期的に投げる。マイクロタスク 1 つぶんでも遅らせると、
-  // 唯一のシェルの終了処理が「起動中のタブ無し」と見てアプリを終了する隙になるため
+  // invoke はキューの continuation に乗せず同期的に投げ、以後の入力をその後ろに並べる
   start(generation: number): Promise<void> {
     const started = invoke('start_shell', { id: this.id, generation }).then(async () => {
       // 起動前に飛んだ terminal_resize は未登録のセッション宛てで捨てられているので、現在のサイズを送り直す。
