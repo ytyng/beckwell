@@ -1,4 +1,4 @@
-use portable_pty::{Child, CommandBuilder, MasterPty, PtySize};
+use portable_pty::{Child, MasterPty, PtySize};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::io::{Read, Write};
@@ -8,6 +8,7 @@ use tauri::menu::{MenuBuilder, MenuItemBuilder, SubmenuBuilder};
 use tauri::{AppHandle, Emitter, Manager};
 
 mod claude_json;
+mod target;
 
 // タブ 1 つぶんの PTY
 // master を個別の Mutex にしているのは、resize の間セッション一覧のロックを握らないため。
@@ -45,6 +46,7 @@ struct TerminalOutput {
 #[derive(Clone, Serialize)]
 struct TerminalExit {
     id: u32,
+    code: Option<u32>,
 }
 
 #[derive(Clone, Serialize)]
@@ -65,6 +67,22 @@ struct Config {
     // チャットタブで claude を起動するディレクトリ
     #[serde(rename = "workingDirectory")]
     working_directory: Option<String>,
+    // ローカル以外の接続先 (SSH / Kubernetes)
+    #[serde(default)]
+    targets: Vec<target::TargetConfig>,
+}
+
+#[derive(Clone, Serialize)]
+struct TargetInfo {
+    name: String,
+    kind: &'static str,
+}
+
+#[derive(Clone, Serialize)]
+struct TargetList {
+    targets: Vec<TargetInfo>,
+    // 設定ファイルを読めなかった理由。この時 targets はローカルだけになる
+    error: Option<String>,
 }
 
 // UTF-8として有効な終端位置を見つける
@@ -124,7 +142,13 @@ fn find_valid_utf8_end(data: &[u8]) -> usize {
 // フロントがタブに振り分けられるようにするため。
 // generation は reset_shells が返した値。ページが入れ替わった後に実行された古いページの要求を拒否する
 #[tauri::command]
-async fn start_shell(id: u32, generation: u64, app_handle: AppHandle) -> Result<(), String> {
+async fn start_shell(
+    id: u32,
+    generation: u64,
+    target: Option<String>,
+    agent: Option<target::Agent>,
+    app_handle: AppHandle,
+) -> Result<(), String> {
     let state = app_handle.state::<AppState>();
 
     {
@@ -138,14 +162,19 @@ async fn start_shell(id: u32, generation: u64, app_handle: AppHandle) -> Result<
         sessions.highest_tab_id = sessions.highest_tab_id.max(id);
     }
 
-    spawn_shell(id, generation, &app_handle).await
+    spawn_shell(id, generation, target, agent.unwrap_or(target::Agent::Shell), &app_handle).await
 }
 
-async fn spawn_shell(id: u32, generation: u64, app_handle: &AppHandle) -> Result<(), String> {
+async fn spawn_shell(
+    id: u32,
+    generation: u64,
+    target: Option<String>,
+    agent: target::Agent,
+    app_handle: &AppHandle,
+) -> Result<(), String> {
     let state = app_handle.state::<AppState>();
 
-    // 設定ファイルを読み込み
-    let config = load_config();
+    let (target, config) = resolve_target(target.as_deref())?;
 
     // PTY システムを初期化
     let pty_system = portable_pty::native_pty_system();
@@ -164,9 +193,7 @@ async fn spawn_shell(id: u32, generation: u64, app_handle: &AppHandle) -> Result
         .map_err(|e| format!("Failed to open PTY: {}", e))?;
 
     // シェルコマンドを構築
-    let mut cmd = CommandBuilder::new(std::env::var("SHELL").unwrap_or_else(|_| "/bin/zsh".to_string()));
-    cmd.arg("-l");
-    cmd.arg("-i");
+    let mut cmd = target::pty_command(&target, agent);
 
     // 環境変数を設定
     cmd.env("TERM", "xterm-256color");
@@ -185,9 +212,9 @@ async fn spawn_shell(id: u32, generation: u64, app_handle: &AppHandle) -> Result
 
     let (input_tx, input_rx) = mpsc::sync_channel::<Vec<u8>>(INPUT_QUEUE_CAPACITY);
 
-    // startupCommand があれば最初の入力として送る
-    if let Some(startup_command) = config.startup_command {
-        let _ = input_tx.send(format!("{}\n", startup_command).into_bytes());
+    // ローカルでは、選んだエージェントのコマンドか startupCommand を最初の入力として送る
+    if let Some(input) = target::pty_initial_input(&target, agent, config.startup_command.as_deref()) {
+        let _ = input_tx.send(format!("{}\n", input).into_bytes());
     }
 
     let session = PtySession {
@@ -274,8 +301,9 @@ fn on_shell_exited(app_handle: &AppHandle, id: u32) {
         return;
     };
 
-    let _ = app_handle.emit("terminal_exit", TerminalExit { id });
-    let _ = session.child.wait();
+    // 終了コードはフロントが使う (リモートの接続に失敗した時は、タブを残して理由を読めるようにする)
+    let code = session.child.wait().ok().map(|status| status.exit_code());
+    let _ = app_handle.emit("terminal_exit", TerminalExit { id, code });
 }
 
 // portable-pty の kill は SIGHUP 後に終了を待つので、呼び出し元を待たせないよう別スレッドで行う
@@ -372,7 +400,7 @@ async fn terminal_resize(id: u32, cols: u16, rows: u16, app_handle: AppHandle) -
 // Tauri 標準メニューの Cmd+W は「ウィンドウを閉じる」で、WebView より先に処理されてしまうため、
 // タブ操作のショートカットはメニューのアクセラレータとして定義する
 fn build_menu(app: &tauri::App) -> tauri::Result<tauri::menu::Menu<tauri::Wry>> {
-    let new_chat_tab = MenuItemBuilder::with_id("new_chat_tab", "New Chat Tab")
+    let new_tab = MenuItemBuilder::with_id("new_tab", "New Tab")
         .accelerator("CmdOrCtrl+T")
         .build(app)?;
     let new_terminal_tab = MenuItemBuilder::with_id("new_terminal_tab", "New Terminal Tab")
@@ -400,7 +428,7 @@ fn build_menu(app: &tauri::App) -> tauri::Result<tauri::menu::Menu<tauri::Wry>> 
         .quit()
         .build()?;
     let shell_menu = SubmenuBuilder::new(app, "Shell")
-        .item(&new_chat_tab)
+        .item(&new_tab)
         .item(&new_terminal_tab)
         .separator()
         .item(&close_tab)
@@ -432,7 +460,7 @@ fn handle_menu_event(app_handle: &AppHandle, event: tauri::menu::MenuEvent) {
     let action = event.id().as_ref();
     if matches!(
         action,
-        "new_chat_tab" | "new_terminal_tab" | "close_tab" | "next_tab" | "prev_tab"
+        "new_tab" | "new_terminal_tab" | "close_tab" | "next_tab" | "prev_tab"
     ) {
         let _ = app_handle.emit("menu_action", action);
     }
@@ -449,22 +477,66 @@ fn show_window_after_timeout(window: tauri::WebviewWindow) {
     });
 }
 
-// 設定ファイルを読み込む
-fn load_config() -> Config {
-    let config_path = dirs::home_dir()
-        .map(|home| home.join(".config").join("cli-agent-chat").join("config.yaml"));
-
-    if let Some(path) = config_path {
-        if path.exists() {
-            if let Ok(config_content) = std::fs::read_to_string(&path) {
-                if let Ok(config) = serde_yaml::from_str::<Config>(&config_content) {
-                    return config;
-                }
-            }
-        }
+// 設定ファイルを読み込む。ファイルが無い・空の時は既定値。
+// 環境変数 CLI_AGENT_CHAT_CONFIG があれば、そのパスを読む (普段の設定を書き換えずに試すため)
+fn load_config() -> Result<Config, String> {
+    let path = std::env::var_os("CLI_AGENT_CHAT_CONFIG")
+        .map(std::path::PathBuf::from)
+        .or_else(|| dirs::home_dir().map(|home| home.join(".config").join("cli-agent-chat").join("config.yaml")));
+    let Some(path) = path else {
+        return Ok(Config::default());
+    };
+    if !path.exists() {
+        return Ok(Config::default());
     }
 
-    Config::default()
+    let content = std::fs::read_to_string(&path)
+        .map_err(|e| format!("Failed to read {}: {}", path.display(), e))?;
+    // コメントだけのファイルは YAML としては null になる
+    serde_yaml::from_str::<Option<Config>>(&content)
+        .map(Option::unwrap_or_default)
+        .map_err(|e| format!("Failed to parse {}: {}", path.display(), e))
+}
+
+// 接続先の名前 (省略時はローカル) から、接続先と設定を引く。
+// 設定ファイルを読めない時も、ローカルは既定値で使えるようにする
+fn resolve_target(name: Option<&str>) -> Result<(target::Target, Config), String> {
+    let name = name.unwrap_or(target::LOCAL_TARGET);
+    if name == target::LOCAL_TARGET {
+        let config = load_config().unwrap_or_default();
+        return Ok((target::Target::local(config.working_directory.clone()), config));
+    }
+
+    let config = load_config()?;
+    let found = target::build_targets(&config.targets)?
+        .into_iter()
+        .find(|t| t.name == name)
+        .ok_or_else(|| format!("Target \"{}\" is not defined in config.yaml", name))?;
+    Ok((found, config))
+}
+
+// 新規タブの画面に出す接続先の一覧。ローカルは常に先頭にある
+#[tauri::command]
+async fn get_targets() -> TargetList {
+    let local = TargetInfo {
+        name: target::LOCAL_TARGET.to_string(),
+        kind: "local",
+    };
+    match load_config().and_then(|config| target::build_targets(&config.targets)) {
+        Ok(targets) => TargetList {
+            targets: std::iter::once(local)
+                .chain(targets.iter().map(|t| TargetInfo {
+                    name: t.name.clone(),
+                    kind: t.kind(),
+                }))
+                .collect(),
+            error: None,
+        },
+        Err(error) => TargetList {
+            targets: vec![local],
+            error: Some(error),
+        },
+    }
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
@@ -510,6 +582,7 @@ pub fn run() {
             start_shell,
             close_shell,
             hide_app,
+            get_targets,
             reset_shells,
             claude_json::claude_reset,
             claude_json::claude_start,

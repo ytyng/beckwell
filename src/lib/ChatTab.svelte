@@ -2,16 +2,20 @@
   import { onMount, onDestroy, tick } from 'svelte';
   import { invoke } from '@tauri-apps/api/core';
   import { listen, type UnlistenFn } from '@tauri-apps/api/event';
+  import { LOCAL_TARGET } from '$lib/tab-spec';
 
   type Props = {
     active: boolean;
+    // 接続先の名前 (config.yaml の targets、またはローカル)
+    target: string;
     // claude_reset が返した世代。claude_start に添え、再読み込み前のページが送った起動要求と区別させる
     generation: number;
     // プロセス ID はページ全体で採番する (タブをまたいで重複させず、再利用もしない)
     allocateProcessId: () => number;
     onTitleChange: (title: string) => void;
   };
-  let { active, generation, allocateProcessId, onTitleChange }: Props = $props();
+  let { active, target, generation, allocateProcessId, onTitleChange }: Props = $props();
+  const remote = target !== LOCAL_TARGET;
 
   // 画面に並べる項目。Claude Code の stream-json イベントをこの形に正規化する
   type Item =
@@ -62,6 +66,12 @@
     logElement?.scrollTo({ top: logElement.scrollHeight });
   }
 
+  function setTitle(cwd: string | null) {
+    const directory = cwd ? cwd.replace(/\/+$/, '').split('/').pop() || cwd : '';
+    if (remote) onTitleChange(directory ? `${target}: ${directory}` : target);
+    else if (directory) onTitleChange(directory);
+  }
+
   async function startSession() {
     if (starting) return;
     starting = true;
@@ -77,9 +87,10 @@
       session = null;
       busy = false;
 
-      const started = await invoke<{ cwd: string }>('claude_start', {
+      const started = await invoke<{ cwd: string | null }>('claude_start', {
         id,
         generation,
+        target,
         cwd: cwdInput || null,
         model: model || null,
       });
@@ -87,9 +98,12 @@
         await invoke('claude_stop', { id });
         return;
       }
-      cwdInput = started.cwd;
-      onTitleChange(started.cwd.replace(/\/+$/, '').split('/').pop() || started.cwd);
-      note(`claude started in ${started.cwd}`);
+      // リモートで作業ディレクトリの指定が無い時は null。cwd 欄は空のままにして、Restart でも指定無しで起動させる
+      cwdInput = started.cwd ?? '';
+      setTitle(started.cwd);
+      const where = started.cwd ? ` in ${started.cwd}` : '';
+      // リモートでは、この時点で起動できているのは手元の ssh / kubectl まで (接続の失敗はこの後に届く)
+      note(remote ? `connecting to ${target}: claude${where}` : `claude started${where}`);
       if (exitedId !== id) {
         running = true;
         if (active) editor?.focus();
@@ -251,6 +265,8 @@
             cwd: event.cwd ?? '',
             tools: event.tools?.length ?? 0,
           };
+          // リモートで指定無しの時は、ここで初めて実際のディレクトリが分かる
+          if (event.cwd) setTitle(event.cwd);
         }
         break;
       case 'stream_event':
@@ -411,11 +427,14 @@
 >
   <header class="flex items-center gap-2 px-3 h-10 shrink-0 bg-[#141414] border-b border-[#333] text-xs">
     <label class="flex items-center gap-1 min-w-0 flex-1">
+      {#if remote}
+        <span class="shrink-0 px-1.5 py-0.5 rounded bg-[#5a3d14] text-[#eee]">{target}</span>
+      {/if}
       <span class="text-[#888]">cwd</span>
       <input
         class="flex-1 min-w-0 bg-[#1e1e1e] border border-[#333] rounded px-2 py-1 text-[#ddd] focus:outline-none focus:border-[#666]"
         bind:value={cwdInput}
-        placeholder="~/workspace/..."
+        placeholder={remote ? `directory on ${target}` : '~/workspace/...'}
         onkeydown={(e) => e.key === 'Enter' && startSession()}
       />
     </label>

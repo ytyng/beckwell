@@ -1,0 +1,179 @@
+<script lang="ts">
+  import { onMount } from 'svelte';
+  import { invoke } from '@tauri-apps/api/core';
+  import {
+    AGENT_LABELS,
+    LOCAL_TARGET,
+    MODE_LABELS,
+    agentChoices,
+    loadLastTabSpec,
+    normalizeTabSpec,
+    saveLastTabSpec,
+    type Agent,
+    type TabMode,
+    type TabSpec,
+    type TargetInfo,
+  } from '$lib/tab-spec';
+
+  type Props = {
+    active: boolean;
+    onOpen: (spec: TabSpec) => void;
+  };
+  let { active, onOpen }: Props = $props();
+
+  const MODES: TabMode[] = ['chat', 'terminal'];
+  const ROWS = ['target', 'mode', 'agent'] as const;
+  type Row = (typeof ROWS)[number];
+
+  let targets = $state<TargetInfo[]>([{ name: LOCAL_TARGET, kind: 'local' }]);
+  let configError = $state<string | null>(null);
+  // 接続先の一覧を読み終えるまでは操作を受け付けない。読み込み中の一覧にはローカルしか無く、
+  // 前回の選択がリモートでも、すぐ Enter を押すとローカルで開いてしまう
+  let loaded = $state(false);
+  let spec = $state<TabSpec>(loadLastTabSpec());
+  let focusedRow = $state<Row>('target');
+  let root: HTMLDivElement;
+
+  let agents = $derived(agentChoices(spec.mode));
+
+  function select(row: Row, value: string) {
+    focusedRow = row;
+    if (row === 'target') spec.target = value;
+    else if (row === 'mode') spec.mode = value as TabMode;
+    else spec.agent = value as Agent;
+    spec = normalizeTabSpec(spec, targets);
+  }
+
+  // その行で選べる値 (選べないものは飛ばす)
+  function valuesOf(row: Row): string[] {
+    if (row === 'target') return targets.map((t) => t.name);
+    if (row === 'mode') return MODES;
+    return agents.filter((c) => !c.disabled).map((c) => c.agent);
+  }
+
+  function move(row: Row, offset: number) {
+    const values = valuesOf(row);
+    const index = values.indexOf(spec[row]);
+    select(row, values[(index + offset + values.length) % values.length]);
+  }
+
+  function open() {
+    if (!loaded) return;
+    const normalized = normalizeTabSpec(spec, targets);
+    saveLastTabSpec(normalized);
+    onOpen(normalized);
+  }
+
+  function handleKeydown(event: KeyboardEvent) {
+    if (!loaded || event.metaKey || event.ctrlKey || event.altKey) return;
+    const rowIndex = ROWS.indexOf(focusedRow);
+    switch (event.key) {
+      case 'ArrowUp':
+        focusedRow = ROWS[(rowIndex + ROWS.length - 1) % ROWS.length];
+        break;
+      case 'ArrowDown':
+        focusedRow = ROWS[(rowIndex + 1) % ROWS.length];
+        break;
+      case 'ArrowLeft':
+        move(focusedRow, -1);
+        break;
+      case 'ArrowRight':
+        move(focusedRow, 1);
+        break;
+      case 'Enter':
+        open();
+        break;
+      default:
+        return;
+    }
+    event.preventDefault();
+  }
+
+  $effect(() => {
+    if (active) root?.focus();
+  });
+
+  onMount(async () => {
+    // 開くたびに読み直すので、config.yaml を直した後はアプリを再起動しなくても反映される
+    try {
+      const list = await invoke<{ targets: TargetInfo[]; error: string | null }>('get_targets');
+      targets = list.targets;
+      configError = list.error;
+    } catch (e) {
+      configError = String(e);
+    }
+    spec = normalizeTabSpec(spec, targets);
+    loaded = true;
+  });
+</script>
+
+{#snippet option(row: Row, value: string, label: string, disabled: boolean, hint: string)}
+  <button
+    type="button"
+    tabindex="-1"
+    class="px-3 py-1.5 rounded border {spec[row] === value
+      ? 'border-[#b8862f] bg-[#5a3d14] text-white'
+      : 'border-[#333] bg-[#1e1e1e] text-[#bbb] hover:bg-[#2a2a2a]'} disabled:opacity-40 disabled:hover:bg-[#1e1e1e]"
+    disabled={disabled || !loaded}
+    title={hint}
+    onclick={() => select(row, value)}
+  >{label}</button>
+{/snippet}
+
+<!-- svelte-ignore a11y_no_noninteractive_tabindex, a11y_no_noninteractive_element_interactions -->
+<div
+  class="absolute inset-0 z-10 flex items-center justify-center bg-[#231003] text-[#d4d4d4] text-sm outline-none"
+  style:visibility={active ? 'visible' : 'hidden'}
+  tabindex="0"
+  role="group"
+  aria-label="New tab"
+  bind:this={root}
+  onkeydown={handleKeydown}
+>
+  <div class="flex flex-col gap-4 w-[560px] max-w-full px-6">
+    {#each ROWS as row}
+      <div class="flex items-center gap-3">
+        <div class="shrink-0 w-16 text-xs {focusedRow === row ? 'text-[#e0b36a]' : 'text-[#888]'}">
+          {row === 'target' ? 'Target' : row === 'mode' ? 'Mode' : 'Agent'}
+        </div>
+        <div class="flex flex-wrap gap-2">
+          {#if row === 'target'}
+            {#each targets as target (target.name)}
+              {@render option('target', target.name, target.name, false, target.kind)}
+            {/each}
+          {:else if row === 'mode'}
+            {#each MODES as mode}
+              {@render option('mode', mode, MODE_LABELS[mode], false, '')}
+            {/each}
+          {:else}
+            {#each agents as choice (choice.agent)}
+              {@render option(
+                'agent',
+                choice.agent,
+                AGENT_LABELS[choice.agent],
+                choice.disabled,
+                choice.disabled ? 'Not available in Chat mode yet' : '',
+              )}
+            {/each}
+          {/if}
+        </div>
+      </div>
+    {/each}
+
+    <div class="flex items-center gap-3 mt-2">
+      <div class="shrink-0 w-16"></div>
+      <button
+        type="button"
+        tabindex="-1"
+        class="px-5 py-1.5 rounded bg-[#5a3d14] hover:bg-[#6d4a19] text-white disabled:opacity-40"
+        disabled={!loaded}
+        onclick={open}
+      >Open <span class="ms-1 text-[#c9b48a]">⏎</span></button>
+      <span class="text-xs text-[#777]">↑↓ row · ←→ choice</span>
+    </div>
+
+    {#if configError}
+      <div class="text-xs font-mono text-red-400 whitespace-pre-wrap break-words">{configError}</div>
+    {/if}
+  </div>
+</div>
