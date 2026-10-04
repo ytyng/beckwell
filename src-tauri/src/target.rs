@@ -168,6 +168,14 @@ fn cd_argument(directory: &str) -> String {
     }
 }
 
+// 接続先の側で使うログインシェル。コンテナでは SHELL が無いことがあり、その時は bash があれば bash、無ければ sh。
+// concat! に渡すのでマクロにしてある
+macro_rules! login_shell {
+    () => {
+        "${SHELL:-$(command -v bash || echo /bin/sh)}"
+    };
+}
+
 // 接続先の側で argv を起動する sh スクリプト。
 // PATH を .zshrc などの対話シェル用の rc ファイルでしか通していない環境があるので、対話ログインシェル (-lic) を経由する。
 // rc ファイルが出力するもの (バナーや「no job control」の警告) が JSON 行の中継に混ざらないよう、
@@ -181,7 +189,7 @@ fn remote_script(working_directory: Option<&str>, argv: &[String]) -> String {
     }
     script.push_str(concat!(
         "exec 3>&1 4>&2 1>/dev/null 2>/dev/null\n",
-        "s=\"${SHELL:-/bin/sh}\"\n",
+        "s=\"", login_shell!(), "\"\n",
         "if \"$s\" -lic ': >&3' </dev/null; then f=-lic\n",
         "elif \"$s\" -lc ': >&3' </dev/null; then f=-lc\n",
         "else echo \"cli-agent-chat: the login shell $s cannot start the command\" >&4; exit 1\n",
@@ -274,8 +282,7 @@ fn remote_pty_script(working_directory: Option<&str>, agent: Agent) -> String {
     if let Some(directory) = working_directory {
         script.push_str(&format!("cd -- {} || exit 1\n", cd_argument(directory)));
     }
-    // コンテナでは SHELL が無いことがある。bash があれば bash、無ければ sh
-    script.push_str("s=\"${SHELL:-$(command -v bash || echo /bin/sh)}\"\n");
+    script.push_str(concat!("s=\"", login_shell!(), "\"\n"));
     if let Some(command) = agent.command() {
         script.push_str(&format!("\"$s\" -lic {}\n", sh_quote(command)));
     }
@@ -452,6 +459,18 @@ mod tests {
             assert!(!missing.status.success(), "exit status with {}", shell);
             assert!(!missing.stderr.is_empty(), "error message with {}", shell);
         }
+
+        // Act: SHELL が無い環境 (コンテナ) でも起動できる
+        let without_shell = Command::new("sh")
+            .arg("-c")
+            .arg(remote_script(None, &strings(&["sh", "-c", "printf out"])))
+            .env_remove("SHELL")
+            .env("HOME", &home)
+            .output()
+            .unwrap();
+
+        // Assert
+        assert_eq!(String::from_utf8_lossy(&without_shell.stdout), "out");
         std::fs::remove_dir_all(&home).unwrap();
     }
 
