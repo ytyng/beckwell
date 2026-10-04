@@ -34,6 +34,8 @@
   // プロセス ID。再起動のたびに増やし、古いプロセスの残りイベントを捨てる。
   // 初期値は claude_reset が返す「これまでに使われた最大の ID」(ウィンドウを開き直しても再利用しない)
   let processId = 0;
+  // claude_reset が返す世代。claude_start に添え、このページより前のページが送った起動要求と区別させる
+  let generation = 0;
   // claude_start の応答より先に claude_exit が届いた時に、running を true に戻さないための記録
   let exitedId = 0;
   const unlisteners: UnlistenFn[] = [];
@@ -68,6 +70,7 @@
 
       const started = await invoke<{ cwd: string }>('claude_start', {
         id,
+        generation,
         cwd: cwdInput || null,
         model: model || null,
       });
@@ -348,8 +351,10 @@
       }),
     );
 
-    // listen の登録後に呼ぶ (前のページが残したプロセスの終了と、新しいプロセスの出力を取りこぼさない順)
-    processId = await invoke<number>('claude_reset');
+    // listen の登録後に呼ぶ (起動直後のプロセスの出力を取りこぼさない順)
+    const reset = await invoke<{ highestId: number; generation: number }>('claude_reset');
+    processId = reset.highestId;
+    generation = reset.generation;
     await startSession();
   });
 

@@ -53,9 +53,10 @@ Shell > Claude Client (GUI) (Cmd+J) で別ウィンドウ (ラベル `json`、�
 - ツールの権限確認は `control_request` (`can_use_tool`) で届き、画面の Allow / Deny から `control_response` を返す。未対応の `control_request` にはエラーを返す (返さないと Claude Code が待ち続ける)
 - プロセス ID はフロントが採番する (`claude_start` が返る前に届くイベントを振り分けるため)。フロントの初期化時に `claude_reset` を呼び、残っているプロセスを全て終了させ、これまでに使われた最大の ID の次から採番する。ID は再利用しない
 - プロセスを止める経路は Rust 側に持つ: `claude_stop` (再起動)、`claude_reset` (ページ初期化)、ウィンドウの `Destroyed`、`RunEvent::Exit`。ウィンドウを閉じると WebView ごと破棄されるので、フロントの `onDestroy` には頼らない
-- `Processes.generation` は全終了のたびに進む。`claude_start` は起動後の登録時に世代を見て、起動中に全終了が走っていたらそのプロセスを終了させる
-- 終了は SIGTERM を送り、2 秒待って終わらなければ SIGKILL。SIGKILL だと claude が実行中のツールのコマンドを止められず、そのコマンドが残る
-- `claude_exit` は自然終了の時だけ送る。止めた側のフロントは自分で状態を更新する
+- `Processes.generation` は全終了のたびに進む。フロントは `claude_reset` で受け取った世代を `claude_start(id, generation)` に添え、Rust は世代が違う要求 (閉じたウィンドウや再読み込み前のページが送ったもの) を拒否する。タブの `start_shell(id, generation)` と同じ考え方
+- `claude_start` は世代の検査から一覧への登録までロックを握る。起動と登録の間に全終了が走ると、一覧に無いプロセスを止められないため
+- 終了は SIGTERM を送り、2 秒待って終わらなければ SIGKILL。SIGKILL だと claude が実行中のツールのコマンドを止められず、そのコマンドが残る。終了待ちは別スレッドで行い、アプリの終了時にはそのスレッドを全て join する
+- `claude_exit` は、stdout を読むスレッドが自分でプロセスを一覧から取り除けた時だけ送る。`claude_stop` や全終了で止めたプロセスには送らないので、止めた側のフロントは自分で状態を更新する
 - `claude` はログインシェル (`$SHELL -lc 'exec claude "$@"'`) 経由で探す。PATH を `.zshrc` でしか通していない環境では見つからない
 
 ### 起動時の白フラッシュ
@@ -77,6 +78,7 @@ macOS の WKWebView は初回描画まで白く、wry は `backgroundColor` を 
 - SIGHUP を無視して端末を握るプロセス (nohup 等) は残り、その場合 PTY の読み書きスレッドが残る
 - 新規タブでも `startupCommand` が実行される
 - 最後のタブのシェルが終了すると、Claude Client を使用中でもアプリが終了する
+- Claude Client の Restart は、前のプロセスの終了を待たずに次を起動する (SIGTERM は送信済み)
 - Claude Client は 1 ウィンドウ 1 セッション。応答の中断と、権限確認の取り消し (`control_cancel_request`) には未対応
 - タブごとに WebGL コンテキストを使うので、16 枚程度を超えると古いタブの描画が消えることがある
 

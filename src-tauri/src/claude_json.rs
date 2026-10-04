@@ -25,8 +25,11 @@ struct Processes {
     // これまでに受け付けた最大の ID。ページを開き直しても ID を再利用しないための下限
     // (再利用すると、前のプロセスの残りイベントが新しいセッションに混ざる)
     highest_id: u32,
-    // stop_all のたびに進める。起動処理の途中で stop_all が走ったことを claude_start が検知する
+    // 全終了 (stop_all) のたびに進める。フロントは claude_reset で受け取った世代を claude_start に添える。
+    // 閉じたウィンドウや再読み込み前のページが送った、処理待ちの claude_start を拒否するため
     generation: u64,
+    // 終了待ちのスレッド。アプリの終了時に join して、SIGKILL へのフォールバックまで済ませる
+    reaping: Vec<JoinHandle<()>>,
 }
 
 #[derive(Default)]
@@ -49,6 +52,13 @@ struct ClaudeExit {
 #[derive(Clone, Serialize)]
 pub struct ClaudeStarted {
     cwd: String,
+}
+
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ClaudeReset {
+    highest_id: u32,
+    generation: u64,
 }
 
 fn send_sigterm(child: &Child) {
@@ -75,7 +85,8 @@ fn wait_exit(child: &mut Child, timeout: Duration) -> Option<ExitStatus> {
 
 // 子プロセスの終了を待って回収する。猶予内に終わらなければ SIGTERM、それでも終わらなければ SIGKILL する。
 // SIGKILL だと claude は実行中のツールのコマンドを止められず、そのコマンドが孤児として残る。
-// SIGTERM なら claude が自分で止めてから終了する
+// SIGTERM なら claude が自分で止めてから終了する。
+// アプリの終了がこの関数を待つので、どの待ちにも上限を付ける
 fn reap(mut child: Child, mut signaled: bool) -> Option<i32> {
     loop {
         if let Some(status) = wait_exit(&mut child, EXIT_TIMEOUT) {
@@ -88,62 +99,80 @@ fn reap(mut child: Child, mut signaled: bool) -> Option<i32> {
         signaled = true;
     }
     let _ = child.kill();
-    child.wait().ok().and_then(|status| status.code())
+    wait_exit(&mut child, EXIT_TIMEOUT).and_then(|status| status.code())
 }
 
 // 一覧から取り除いたプロセスを終了させる。SIGTERM はこの場で送り、終了待ちは呼び出し元を待たせないよう別スレッドで行う
-fn terminate(process: ClaudeProcess) -> JoinHandle<()> {
+fn terminate(processes: &mut Processes, process: ClaudeProcess) {
     send_sigterm(&process.child);
-    std::thread::spawn(move || {
+    processes.reaping.retain(|handle| !handle.is_finished());
+    processes.reaping.push(std::thread::spawn(move || {
         reap(process.child, true);
-    })
+    }));
 }
 
-// 残っているプロセスを全て終了させる。戻り値は終了待ちのスレッドと、これまでに使われた最大の ID
-fn stop_all(app_handle: &AppHandle) -> (Vec<JoinHandle<()>>, u32) {
-    let state = app_handle.state::<ClaudeState>();
-    let (drained, highest_id) = {
-        let mut processes = state.processes.lock().unwrap();
-        processes.generation += 1;
-        let drained: Vec<ClaudeProcess> = processes.map.drain().map(|(_, p)| p).collect();
-        (drained, processes.highest_id)
-    };
-    (drained.into_iter().map(terminate).collect(), highest_id)
+// 残っているプロセスを全て終了させ、世代を進める
+fn stop_all(processes: &mut Processes) {
+    processes.generation += 1;
+    let drained: Vec<ClaudeProcess> = processes.map.drain().map(|(_, p)| p).collect();
+    for process in drained {
+        terminate(processes, process);
+    }
 }
 
-// アプリの終了時に呼ぶ。プロセスが終わる前にアプリが終了すると SIGKILL へのフォールバックが効かないので、終了を待つ
+// アプリの終了時に呼ぶ。終了待ちのスレッドが残ったままアプリが終了すると SIGKILL へのフォールバックが効かないので、終了を待つ
 pub fn stop_all_and_wait(app_handle: &AppHandle) {
-    let (handles, _) = stop_all(app_handle);
+    let state = app_handle.state::<ClaudeState>();
+    let handles = {
+        let mut processes = state.processes.lock().unwrap();
+        stop_all(&mut processes);
+        std::mem::take(&mut processes.reaping)
+    };
     for handle in handles {
         let _ = handle.join();
     }
 }
 
 // フロントの初期化時に呼ぶ。ウィンドウを開き直した時やページの再読み込みで、前のページが起動した
-// プロセスが残っていれば終了させる。戻り値はこれまでに使われた最大の ID で、フロントはその次から採番する
+// プロセスが残っていれば終了させる。フロントは highest_id の次から採番し、以後の claude_start に世代を添える
 #[tauri::command]
-pub async fn claude_reset(app_handle: AppHandle) -> u32 {
-    stop_all(&app_handle).1
+pub async fn claude_reset(app_handle: AppHandle) -> ClaudeReset {
+    let state = app_handle.state::<ClaudeState>();
+    let mut processes = state.processes.lock().unwrap();
+    stop_all(&mut processes);
+    ClaudeReset {
+        highest_id: processes.highest_id,
+        generation: processes.generation,
+    }
+}
+
+// stdout / stderr を行ごとに読む。不正な UTF-8 が 1 行混ざっただけで中継を止めないよう、行ごとに置換する
+fn for_each_line(reader: impl std::io::Read, mut on_line: impl FnMut(String)) {
+    let mut reader = BufReader::new(reader);
+    let mut buf = Vec::new();
+    loop {
+        buf.clear();
+        match reader.read_until(b'\n', &mut buf) {
+            Ok(0) | Err(_) => break,
+            Ok(_) => {}
+        }
+        let line = String::from_utf8_lossy(&buf);
+        let line = line.trim_end_matches(['\n', '\r']);
+        if !line.trim().is_empty() {
+            on_line(line.to_string());
+        }
+    }
 }
 
 // Claude Code を起動する。cwd が空なら設定ファイルの workingDirectory、無ければホーム
 #[tauri::command]
 pub async fn claude_start(
     id: u32,
+    generation: u64,
     cwd: Option<String>,
     model: Option<String>,
     app_handle: AppHandle,
 ) -> Result<ClaudeStarted, String> {
-    let state = app_handle.state::<ClaudeState>();
-    let generation = {
-        let mut processes = state.processes.lock().unwrap();
-        if id <= processes.highest_id {
-            return Err(format!("Claude process ID {} is already used", id));
-        }
-        processes.highest_id = id;
-        processes.generation
-    };
-
     let cwd = cwd
         .filter(|s| !s.trim().is_empty())
         .or_else(|| super::load_config().working_directory)
@@ -173,76 +202,65 @@ pub async fn claude_start(
         args.push(model);
     }
 
-    // GUI アプリはシェルの PATH を引き継がないので、ログインシェル経由で claude を探させる。
-    // exec で置き換えるので、子プロセスの PID は claude 自身を指す (SIGTERM が claude に届く)
-    let shell = std::env::var("SHELL").unwrap_or_else(|_| "/bin/zsh".to_string());
-    let mut child = Command::new(shell)
-        .arg("-lc")
-        .arg("exec claude \"$@\"")
-        .arg("claude")
-        .args(&args)
-        .current_dir(&cwd)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .map_err(|e| format!("Failed to spawn claude: {}", e))?;
-
-    let (Some(stdin), Some(stdout), Some(stderr)) =
-        (child.stdin.take(), child.stdout.take(), child.stderr.take())
-    else {
-        reap(child, false);
-        return Err("Failed to open the pipes of claude".into());
-    };
-    let process = ClaudeProcess {
-        child,
-        stdin: Arc::new(Mutex::new(stdin)),
-    };
-
-    {
+    let state = app_handle.state::<ClaudeState>();
+    // 世代の検査から登録までロックを握り続ける。起動してから登録するまでの間に stop_all
+    // (ウィンドウの破棄・アプリの終了) が走ると、一覧に無いそのプロセスを止められない
+    let (stdout, stderr) = {
         let mut processes = state.processes.lock().unwrap();
-        if processes.generation != generation {
-            // 起動中にウィンドウが閉じられた (またはページが初期化し直された)。登録すると止める人がいなくなる
-            drop(processes);
-            terminate(process);
-            return Err("The Claude client was reset while starting".into());
+        if generation != processes.generation {
+            return Err("The Claude client was reset".into());
         }
-        processes.map.insert(id, process);
-    }
+        if id <= processes.highest_id {
+            return Err(format!("Claude process ID {} is already used", id));
+        }
+        processes.highest_id = id;
+
+        // GUI アプリはシェルの PATH を引き継がないので、ログインシェル経由で claude を探させる。
+        // exec で置き換えるので、子プロセスの PID は claude 自身を指す (SIGTERM が claude に届く)
+        let shell = std::env::var("SHELL").unwrap_or_else(|_| "/bin/zsh".to_string());
+        let mut child = Command::new(shell)
+            .arg("-lc")
+            .arg("exec claude \"$@\"")
+            .arg("claude")
+            .args(&args)
+            .current_dir(&cwd)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .map_err(|e| format!("Failed to spawn claude: {}", e))?;
+
+        let (Some(stdin), Some(stdout), Some(stderr)) =
+            (child.stdin.take(), child.stdout.take(), child.stderr.take())
+        else {
+            let _ = child.kill();
+            wait_exit(&mut child, EXIT_TIMEOUT);
+            return Err("Failed to open the pipes of claude".into());
+        };
+        processes.map.insert(
+            id,
+            ClaudeProcess {
+                child,
+                stdin: Arc::new(Mutex::new(stdin)),
+            },
+        );
+        (stdout, stderr)
+    };
 
     let app_for_stderr = app_handle.clone();
     std::thread::spawn(move || {
-        for line in BufReader::new(stderr).lines().map_while(Result::ok) {
+        for_each_line(stderr, |line| {
             let _ = app_for_stderr.emit("claude_stderr", ClaudeLine { id, line });
-        }
+        });
     });
 
     let app_for_stdout = app_handle.clone();
     std::thread::spawn(move || {
-        let mut reader = BufReader::new(stdout);
-        let mut buf = Vec::new();
-        loop {
-            buf.clear();
-            match reader.read_until(b'\n', &mut buf) {
-                Ok(0) | Err(_) => break,
-                Ok(_) => {}
-            }
-            // 不正な UTF-8 が 1 行混ざっただけで中継を止めないよう、行ごとに置換して読む
-            let line = String::from_utf8_lossy(&buf);
-            let line = line.trim();
-            if line.is_empty() {
-                continue;
-            }
-            let _ = app_for_stdout.emit(
-                "claude_event",
-                ClaudeLine {
-                    id,
-                    line: line.to_string(),
-                },
-            );
-        }
+        for_each_line(stdout, |line| {
+            let _ = app_for_stdout.emit("claude_event", ClaudeLine { id, line });
+        });
 
-        // 一覧に無ければ claude_stop / stop_all が取り除き済みで、終了処理もそちらが行う。
+        // 一覧に無ければ claude_stop / stop_all が取り除き済みで、終了処理も claude_exit を送らないこともそちらに任せる。
         // stdout が閉じても (読み取りエラーでも) プロセスが生きていることがあるので、reap で確実に終わらせる
         let state = app_for_stdout.state::<ClaudeState>();
         let removed = state.processes.lock().unwrap().map.remove(&id);
@@ -275,13 +293,13 @@ pub async fn claude_write(id: u32, line: String, app_handle: AppHandle) -> Resul
         .map_err(|e| format!("Failed to write to claude: {}", e))
 }
 
-// claude_exit は自然終了の時だけ送るので、止めた側 (フロント) が自分で状態を更新する
+// ここで止めたプロセスには claude_exit を送らないので、止めた側 (フロント) が自分で状態を更新する
 #[tauri::command]
 pub async fn claude_stop(id: u32, app_handle: AppHandle) -> Result<(), String> {
     let state = app_handle.state::<ClaudeState>();
-    let removed = state.processes.lock().unwrap().map.remove(&id);
-    if let Some(process) = removed {
-        terminate(process);
+    let mut processes = state.processes.lock().unwrap();
+    if let Some(process) = processes.map.remove(&id) {
+        terminate(&mut processes, process);
     }
     Ok(())
 }
@@ -309,7 +327,8 @@ pub fn open_json_window(app_handle: &AppHandle) -> tauri::Result<()> {
     let app_for_event = app_handle.clone();
     window.on_window_event(move |event| {
         if let tauri::WindowEvent::Destroyed = event {
-            stop_all(&app_for_event);
+            let state = app_for_event.state::<ClaudeState>();
+            stop_all(&mut state.processes.lock().unwrap());
         }
     });
 
