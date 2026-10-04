@@ -1,4 +1,4 @@
-// Claude Code を `-p --input-format stream-json --output-format stream-json` で起動し、
+// チャットタブのバックエンド。Claude Code を `-p --input-format stream-json --output-format stream-json` で起動し、
 // stdin / stdout の JSON 行をフロントと中継する
 use serde::Serialize;
 use std::collections::HashMap;
@@ -7,9 +7,7 @@ use std::process::{Child, ChildStdin, Command, ExitStatus, Stdio};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
-use tauri::{AppHandle, Emitter, Manager, WebviewUrl, WebviewWindowBuilder};
-
-pub const JSON_WINDOW_LABEL: &str = "json";
+use tauri::{AppHandle, Emitter, Manager};
 
 // 終了を促してから強制終了に切り替えるまでの猶予
 const EXIT_TIMEOUT: Duration = Duration::from_secs(2);
@@ -22,11 +20,11 @@ struct ClaudeProcess {
 #[derive(Default)]
 struct Processes {
     map: HashMap<u32, ClaudeProcess>,
-    // これまでに受け付けた最大の ID。ページを開き直しても ID を再利用しないための下限
+    // これまでに受け付けた最大の ID。ページを再読み込みしても ID を再利用しないよう、フロントはこの次から採番する
     // (再利用すると、前のプロセスの残りイベントが新しいセッションに混ざる)
     highest_id: u32,
     // 全終了 (stop_all) のたびに進める。フロントは claude_reset で受け取った世代を claude_start に添える。
-    // 閉じたウィンドウや再読み込み前のページが送った、処理待ちの claude_start を拒否するため
+    // 再読み込み前のページが送った、処理待ちの claude_start を拒否するため
     generation: u64,
     // 終了待ちのスレッド。アプリの終了時に join して、SIGKILL へのフォールバックまで済ませる
     reaping: Vec<JoinHandle<()>>,
@@ -99,7 +97,14 @@ fn reap(mut child: Child, mut signaled: bool) -> Option<i32> {
         signaled = true;
     }
     let _ = child.kill();
-    wait_exit(&mut child, EXIT_TIMEOUT).and_then(|status| status.code())
+    if let Some(status) = wait_exit(&mut child, EXIT_TIMEOUT) {
+        return status.code();
+    }
+    // SIGKILL しても終わらないプロセスに、これ以上できることは無い。呼び出し元は待たせず、回収だけ続ける
+    std::thread::spawn(move || {
+        let _ = child.wait();
+    });
+    None
 }
 
 // 一覧から取り除いたプロセスを終了させる。SIGTERM はこの場で送り、終了待ちは呼び出し元を待たせないよう別スレッドで行う
@@ -133,8 +138,7 @@ pub fn stop_all_and_wait(app_handle: &AppHandle) {
     }
 }
 
-// フロントの初期化時に呼ぶ。ウィンドウを開き直した時やページの再読み込みで、前のページが起動した
-// プロセスが残っていれば終了させる。フロントは highest_id の次から採番し、以後の claude_start に世代を添える
+// フロントの初期化時に呼ぶ。ページの再読み込みで、前のページが起動したプロセスが残っていれば終了させる。フロントは highest_id の次から採番し、以後の claude_start に世代を添える
 #[tauri::command]
 pub async fn claude_reset(app_handle: AppHandle) -> ClaudeReset {
     let state = app_handle.state::<ClaudeState>();
@@ -204,16 +208,16 @@ pub async fn claude_start(
 
     let state = app_handle.state::<ClaudeState>();
     // 世代の検査から登録までロックを握り続ける。起動してから登録するまでの間に stop_all
-    // (ウィンドウの破棄・アプリの終了) が走ると、一覧に無いそのプロセスを止められない
+    // (ページの初期化・アプリの終了) が走ると、一覧に無いそのプロセスを止められない
     let (stdout, stderr) = {
         let mut processes = state.processes.lock().unwrap();
         if generation != processes.generation {
             return Err("The Claude client was reset".into());
         }
-        if id <= processes.highest_id {
-            return Err(format!("Claude process ID {} is already used", id));
+        if processes.map.contains_key(&id) {
+            return Err(format!("Claude process {} already exists", id));
         }
-        processes.highest_id = id;
+        processes.highest_id = processes.highest_id.max(id);
 
         // GUI アプリはシェルの PATH を引き継がないので、ログインシェル経由で claude を探させる。
         // exec で置き換えるので、子プロセスの PID は claude 自身を指す (SIGTERM が claude に届く)
@@ -233,8 +237,8 @@ pub async fn claude_start(
         let (Some(stdin), Some(stdout), Some(stderr)) =
             (child.stdin.take(), child.stdout.take(), child.stderr.take())
         else {
-            let _ = child.kill();
-            wait_exit(&mut child, EXIT_TIMEOUT);
+            send_sigterm(&child);
+            reap(child, true);
             return Err("Failed to open the pipes of claude".into());
         };
         processes.map.insert(
@@ -301,38 +305,6 @@ pub async fn claude_stop(id: u32, app_handle: AppHandle) -> Result<(), String> {
     if let Some(process) = processes.map.remove(&id) {
         terminate(&mut processes, process);
     }
-    Ok(())
-}
-
-pub fn open_json_window(app_handle: &AppHandle) -> tauri::Result<()> {
-    if let Some(window) = app_handle.get_webview_window(JSON_WINDOW_LABEL) {
-        let _ = window.unminimize();
-        let _ = window.show();
-        return window.set_focus();
-    }
-
-    let window = WebviewWindowBuilder::new(
-        app_handle,
-        JSON_WINDOW_LABEL,
-        WebviewUrl::App("json".into()),
-    )
-    .title("Claude Client (GUI)")
-    .inner_size(900.0, 760.0)
-    .theme(Some(tauri::Theme::Dark))
-    .background_color(tauri::window::Color(0x23, 0x10, 0x03, 0xff))
-    .visible(false)
-    .build()?;
-
-    // ウィンドウを閉じると WebView ごと破棄され、フロントの後始末 (onDestroy) には頼れないので、ここで止める
-    let app_for_event = app_handle.clone();
-    window.on_window_event(move |event| {
-        if let tauri::WindowEvent::Destroyed = event {
-            let state = app_for_event.state::<ClaudeState>();
-            stop_all(&mut state.processes.lock().unwrap());
-        }
-    });
-
-    super::show_window_after_timeout(window);
     Ok(())
 }
 

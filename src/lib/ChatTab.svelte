@@ -2,7 +2,16 @@
   import { onMount, onDestroy, tick } from 'svelte';
   import { invoke } from '@tauri-apps/api/core';
   import { listen, type UnlistenFn } from '@tauri-apps/api/event';
-  import { showWindowAfterFirstPaint } from '$lib/show-window';
+
+  type Props = {
+    active: boolean;
+    // claude_reset が返した世代。claude_start に添え、再読み込み前のページが送った起動要求と区別させる
+    generation: number;
+    // プロセス ID はページ全体で採番する (タブをまたいで重複させず、再利用もしない)
+    allocateProcessId: () => number;
+    onTitleChange: (title: string) => void;
+  };
+  let { active, generation, allocateProcessId, onTitleChange }: Props = $props();
 
   // 画面に並べる項目。Claude Code の stream-json イベントをこの形に正規化する
   type Item =
@@ -31,11 +40,10 @@
   let editorElement: HTMLDivElement;
   let editor: any;
 
-  // プロセス ID。再起動のたびに増やし、古いプロセスの残りイベントを捨てる。
-  // 初期値は claude_reset が返す「これまでに使われた最大の ID」(ウィンドウを開き直しても再利用しない)
+  // 現在のプロセスの ID。再起動のたびに採番し直し、古いプロセスの残りイベントを捨てる
   let processId = 0;
-  // claude_reset が返す世代。claude_start に添え、このページより前のページが送った起動要求と区別させる
-  let generation = 0;
+  // タブが閉じられた後に claude_start の応答が届いた時、そのプロセスを止めるための印
+  let destroyed = false;
   // claude_start の応答より先に claude_exit が届いた時に、running を true に戻さないための記録
   let exitedId = 0;
   const unlisteners: UnlistenFn[] = [];
@@ -62,7 +70,7 @@
         await invoke('claude_stop', { id: processId });
         running = false;
       }
-      processId += 1;
+      processId = allocateProcessId();
       const id = processId;
       items = [];
       session = null;
@@ -74,11 +82,16 @@
         cwd: cwdInput || null,
         model: model || null,
       });
+      if (destroyed) {
+        await invoke('claude_stop', { id });
+        return;
+      }
       cwdInput = started.cwd;
+      onTitleChange(started.cwd.replace(/\/+$/, '').split('/').pop() || started.cwd);
       note(`claude started in ${started.cwd}`);
       if (exitedId !== id) {
         running = true;
-        editor?.focus();
+        if (active) editor?.focus();
       }
     } catch (e) {
       note(String(e), 'error');
@@ -316,6 +329,19 @@
     editor?.setReadOnly(!running);
   });
 
+  $effect(() => {
+    if (active) editor?.focus();
+  });
+
+  // ウィンドウにドロップされたファイルのパスなどを入力欄の末尾に足す
+  export function insertText(text: string) {
+    if (!editor) return;
+    const current = editor.getValue();
+    editor.setValue(current.trim() ? `${current} ${text}` : text, -1);
+    editor.navigateFileEnd();
+    editor.focus();
+  }
+
   function summarizeInput(name: string, input: Record<string, unknown>): string {
     if (typeof input.command === 'string') return input.command;
     if (typeof input.file_path === 'string') return input.file_path;
@@ -326,8 +352,11 @@
   }
 
   onMount(async () => {
-    showWindowAfterFirstPaint();
     await setupEditor();
+    if (destroyed) {
+      editor?.destroy();
+      return;
+    }
 
     unlisteners.push(
       await listen<{ id: number; line: string }>('claude_event', (event) => {
@@ -351,21 +380,28 @@
       }),
     );
 
-    // listen の登録後に呼ぶ (起動直後のプロセスの出力を取りこぼさない順)
-    const reset = await invoke<{ highestId: number; generation: number }>('claude_reset');
-    processId = reset.highestId;
-    generation = reset.generation;
+    if (destroyed) {
+      unlisteners.forEach((unlisten) => unlisten());
+      return;
+    }
+
+    // listen の登録後に起動する (起動直後のプロセスの出力を取りこぼさない順)
     await startSession();
   });
 
   onDestroy(() => {
+    destroyed = true;
     editor?.destroy();
     unlisteners.forEach((unlisten) => unlisten());
-    if (running) invoke('claude_stop', { id: processId });
+    // 起動の応答待ちの間はまだ登録されていないことがあるので、その場合は startSession が応答後に止める
+    if (processId) invoke('claude_stop', { id: processId });
   });
 </script>
 
-<div class="flex flex-col h-screen w-screen bg-[#231003] text-[#d4d4d4] text-sm">
+<div
+  class="absolute inset-0 z-10 flex flex-col bg-[#231003] text-[#d4d4d4] text-sm"
+  style:visibility={active ? 'visible' : 'hidden'}
+>
   <header class="flex items-center gap-2 px-3 h-10 shrink-0 bg-[#141414] border-b border-[#333] text-xs">
     <label class="flex items-center gap-1 min-w-0 flex-1">
       <span class="text-[#888]">cwd</span>

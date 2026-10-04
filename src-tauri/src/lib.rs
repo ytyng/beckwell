@@ -26,10 +26,6 @@ struct Sessions {
     map: HashMap<u32, PtySession>,
     // reset_shells のたびに進む。フロントのページが入れ替わった後に完了した start_shell を拒否するのに使う
     generation: u64,
-    // spawn 中でまだ map に無いシェルの数。「最後のタブが終了したらアプリを終了」の判定で、
-    // 起動中のタブを無視して終了してしまわないために数える。
-    // 現在の generation の予約だけを数える (reset_shells で 0 に戻し、古い世代の解放は無視する)
-    starting: usize,
     // ページ再読み込み後も ID を再利用しないための、これまでに使われた最大の ID
     highest_tab_id: u32,
 }
@@ -66,7 +62,7 @@ const INPUT_QUEUE_CAPACITY: usize = 256;
 struct Config {
     #[serde(rename = "startupCommand")]
     startup_command: Option<String>,
-    // JSON クライアントで claude を起動するディレクトリ
+    // チャットタブで claude を起動するディレクトリ
     #[serde(rename = "workingDirectory")]
     working_directory: Option<String>,
 }
@@ -140,29 +136,9 @@ async fn start_shell(id: u32, generation: u64, app_handle: AppHandle) -> Result<
             return Err(format!("Tab {} already exists", id));
         }
         sessions.highest_tab_id = sessions.highest_tab_id.max(id);
-        sessions.starting += 1;
     }
 
-    let result = spawn_shell(id, generation, &app_handle).await;
-
-    // 成否にかかわらず起動中カウントを戻す (成功時は map に入っているので二重には数えない)。
-    // 予約した世代が reset_shells で終わっていればカウントは既に 0 に戻されているので触らない
-    let remaining = {
-        let mut sessions = state.sessions.lock().unwrap();
-        if sessions.generation != generation {
-            None
-        } else {
-            sessions.starting -= 1;
-            Some(sessions.map.len() + sessions.starting)
-        }
-    };
-
-    // 起動の予約中に最後のシェルが終了していると on_shell_exited は終了を見送っているので、ここで判定し直す。
-    // 起動に失敗した時は終了しない (「+」で再試行できるようウィンドウを残す)
-    if result.is_ok() && remaining == Some(0) {
-        app_handle.exit(0);
-    }
-    result
+    spawn_shell(id, generation, &app_handle).await
 }
 
 async fn spawn_shell(id: u32, generation: u64, app_handle: &AppHandle) -> Result<(), String> {
@@ -285,31 +261,18 @@ fn read_pty_output(app_handle: AppHandle, id: u32, mut reader: Box<dyn Read + Se
     on_shell_exited(&app_handle, id);
 }
 
-// セッションを一覧から取り除く。戻り値は取り除いたセッションと、それが最後 (起動中も含めて 0 になった) かどうか。
-// 「最後のシェルが無くなったらアプリを終了」の判定は、取り除く経路 (自然終了 / close_shell) が
-// 同時に走っても取りこぼさないよう、ここで一元的に行う
-fn remove_session(app_handle: &AppHandle, id: u32) -> (Option<PtySession>, bool) {
+fn remove_session(app_handle: &AppHandle, id: u32) -> Option<PtySession> {
     let state = app_handle.state::<AppState>();
     let mut sessions = state.sessions.lock().unwrap();
-    let removed = sessions.map.remove(&id);
-    let was_last = removed.is_some() && sessions.map.len() + sessions.starting == 0;
-    (removed, was_last)
+    sessions.map.remove(&id)
 }
 
 // シェルが終了した時の後始末
 fn on_shell_exited(app_handle: &AppHandle, id: u32) {
-    let (removed, was_last) = remove_session(app_handle, id);
-
     // close_shell で取り除き済みなら、フロントは既にタブを閉じている
-    let Some(mut session) = removed else {
+    let Some(mut session) = remove_session(app_handle, id) else {
         return;
     };
-
-    if was_last {
-        // 最後のタブのシェルが終了した場合、アプリを正規手順で終了
-        app_handle.exit(0);
-        return;
-    }
 
     let _ = app_handle.emit("terminal_exit", TerminalExit { id });
     let _ = session.child.wait();
@@ -324,19 +287,18 @@ fn terminate_session(mut session: PtySession) {
 }
 
 // タブを閉じる (シェルを終了させる)
-// フロントは最後の 1 つを閉じさせないが、別のシェルの自然終了と同時だと最後になり得るので、その時はアプリを終了する
 #[tauri::command]
 async fn close_shell(id: u32, app_handle: AppHandle) -> Result<(), String> {
-    let (removed, was_last) = remove_session(&app_handle, id);
-
-    if let Some(session) = removed {
+    if let Some(session) = remove_session(&app_handle, id) {
         terminate_session(session);
     }
-    if was_last {
-        app_handle.exit(0);
-    }
-
     Ok(())
+}
+
+// タブが 1 つも無い時の Cmd+W で呼ばれる
+#[tauri::command]
+async fn hide_app(app_handle: AppHandle) -> Result<(), String> {
+    app_handle.hide().map_err(|e| e.to_string())
 }
 
 // フロントの初期化時に呼ぶ。ページの再読み込み (dev の依存最適化や HMR) をまたぐと、
@@ -349,8 +311,6 @@ async fn reset_shells(app_handle: AppHandle) -> Result<ResetResult, String> {
     let (orphans, result) = {
         let mut sessions = state.sessions.lock().unwrap();
         sessions.generation += 1;
-        // 前の世代の起動予約はこのページには関係ないので数えない
-        sessions.starting = 0;
         let orphans: Vec<PtySession> = sessions.map.drain().map(|(_, session)| session).collect();
         let result = ResetResult {
             next_tab_id: sessions.highest_tab_id + 1,
@@ -412,8 +372,11 @@ async fn terminal_resize(id: u32, cols: u16, rows: u16, app_handle: AppHandle) -
 // Tauri 標準メニューの Cmd+W は「ウィンドウを閉じる」で、WebView より先に処理されてしまうため、
 // タブ操作のショートカットはメニューのアクセラレータとして定義する
 fn build_menu(app: &tauri::App) -> tauri::Result<tauri::menu::Menu<tauri::Wry>> {
-    let new_tab = MenuItemBuilder::with_id("new_tab", "New Tab")
+    let new_chat_tab = MenuItemBuilder::with_id("new_chat_tab", "New Chat Tab")
         .accelerator("CmdOrCtrl+T")
+        .build(app)?;
+    let new_terminal_tab = MenuItemBuilder::with_id("new_terminal_tab", "New Terminal Tab")
+        .accelerator("CmdOrCtrl+Shift+T")
         .build(app)?;
     let close_tab = MenuItemBuilder::with_id("close_tab", "Close Tab")
         .accelerator("CmdOrCtrl+W")
@@ -423,9 +386,6 @@ fn build_menu(app: &tauri::App) -> tauri::Result<tauri::menu::Menu<tauri::Wry>> 
         .build(app)?;
     let prev_tab = MenuItemBuilder::with_id("prev_tab", "Show Previous Tab")
         .accelerator("CmdOrCtrl+Shift+[")
-        .build(app)?;
-    let json_client = MenuItemBuilder::with_id("json_client", "Claude Client (GUI)")
-        .accelerator("CmdOrCtrl+J")
         .build(app)?;
 
     let app_menu = SubmenuBuilder::new(app, "cli-agent-chat")
@@ -440,10 +400,10 @@ fn build_menu(app: &tauri::App) -> tauri::Result<tauri::menu::Menu<tauri::Wry>> 
         .quit()
         .build()?;
     let shell_menu = SubmenuBuilder::new(app, "Shell")
-        .item(&new_tab)
-        .item(&close_tab)
+        .item(&new_chat_tab)
+        .item(&new_terminal_tab)
         .separator()
-        .item(&json_client)
+        .item(&close_tab)
         .build()?;
     let edit_menu = SubmenuBuilder::new(app, "Edit")
         .undo()
@@ -467,48 +427,14 @@ fn build_menu(app: &tauri::App) -> tauri::Result<tauri::menu::Menu<tauri::Wry>> 
         .build()
 }
 
-// フォーカス中の、メインウィンドウ以外のウィンドウ (JSON クライアント)
-fn focused_sub_window(app_handle: &AppHandle) -> Option<tauri::WebviewWindow> {
-    app_handle
-        .webview_windows()
-        .into_iter()
-        .find(|(label, w)| label != "main" && w.is_focused().unwrap_or(false))
-        .map(|(_, window)| window)
-}
-
+// タブの操作は全てフロントが行う (タブの一覧を持っているのはフロントなので)
 fn handle_menu_event(app_handle: &AppHandle, event: tauri::menu::MenuEvent) {
     let action = event.id().as_ref();
-    match action {
-        "json_client" => {
-            if let Err(e) = claude_json::open_json_window(app_handle) {
-                eprintln!("Failed to open JSON client window: {}", e);
-            }
-        }
-        "close_tab" => {
-            if let Some(window) = focused_sub_window(app_handle) {
-                let _ = window.close();
-                return;
-            }
-
-            let tab_count = {
-                let state = app_handle.state::<AppState>();
-                let sessions = state.sessions.lock().unwrap();
-                sessions.map.len() + sessions.starting
-            };
-            if tab_count <= 1 {
-                // 最後のタブは閉じずに、従来の Cmd+W と同じくアプリを隠す
-                let _ = app_handle.hide();
-            } else {
-                let _ = app_handle.emit("menu_action", action);
-            }
-        }
-        "new_tab" | "next_tab" | "prev_tab" => {
-            // JSON クライアントの操作中に、背後のメインウィンドウのタブが変わらないようにする
-            if focused_sub_window(app_handle).is_none() {
-                let _ = app_handle.emit("menu_action", action);
-            }
-        }
-        _ => {}
+    if matches!(
+        action,
+        "new_chat_tab" | "new_terminal_tab" | "close_tab" | "next_tab" | "prev_tab"
+    ) {
+        let _ = app_handle.emit("menu_action", action);
     }
 }
 
@@ -583,6 +509,7 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             start_shell,
             close_shell,
+            hide_app,
             reset_shells,
             claude_json::claude_reset,
             claude_json::claude_start,

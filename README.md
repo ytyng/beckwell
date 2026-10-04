@@ -4,15 +4,13 @@ Claude Code などの CLI エージェントを使いやすくするための Ta
 
 ## 概要
 
-このアプリは、Claude Desktop のような使い勝手を目指し、Claude Code などの CLI エージェントとのチャットを快適に行えるようにするためのターミナルアプリケーションです。
+このアプリは、Claude Desktop のような使い勝手を目指し、Claude Code などの CLI エージェントとのチャットを快適に行えるようにするためのアプリケーションです。ウィンドウは 1 つで、タブごとに「チャット」か「ターミナル」を選べます。
 
 ## 特徴
 
-- **xterm.js によるターミナル表示**: WebGL レンダリングによる高速な描画と NerdFont のアイコン表示に対応
-- **ACE エディタによる入力エリア**: シンタックスハイライトと VSCode 風のキーバインドをサポート
-- **Command + Enter で送信**: 入力内容をターミナルに送信
-- **複数タブ**: タブごとに独立したシェルと入力エリアの下書き
-- **Claude Client (GUI)**: ターミナルを介さず、Claude Code と JSON (stream-json) でやりとりするチャットウィンドウ
+- **チャットタブ**: ターミナルを介さず、Claude Code と JSON (stream-json) でやりとりするチャット画面。起動時に開くタブ
+- **ターミナルタブ**: xterm.js (WebGL レンダリング、NerdFont 対応) のターミナルと、ACE エディタの入力エリア。Command + Enter で入力内容をターミナルに送信
+- **複数タブ**: チャットとターミナルを同じタブバーに並べて使える
 - **Cmd + クリックでリンクを開く**: ターミナル上の URL を既定のブラウザで開く
 - **ダークテーマ**: 起動時の白フラッシュなし
 - **Tailwind CSS 4 によるモダンな UI**
@@ -68,17 +66,17 @@ pnpm tauri build
 cli-agent-chat/
 ├── src/                      # フロントエンドのソースコード
 │   ├── routes/              # SvelteKit のルート
-│   │   ├── +page.svelte    # メインページ (タブ・入力エリア)
-│   │   ├── json/+page.svelte  # Claude Client (GUI)
+│   │   ├── +page.svelte    # メインページ (タブ・ターミナル用の入力エリア)
 │   │   └── +layout.svelte  # レイアウト
 │   ├── lib/
-│   │   ├── terminal-session.ts  # タブ 1 つぶんの xterm
+│   │   ├── ChatTab.svelte       # チャットタブ 1 つぶんの画面
+│   │   ├── terminal-session.ts  # ターミナルタブ 1 つぶんの xterm
 │   │   └── show-window.ts       # 初回描画後のウィンドウ表示
 │   └── app.css             # グローバルスタイル
 ├── src-tauri/               # Tauri (Rust) のソースコード
 │   ├── src/
 │   │   ├── lib.rs          # PTY セッション管理・メニュー・設定
-│   │   └── claude_json.rs  # Claude Client (GUI) の子プロセス管理
+│   │   └── claude_json.rs  # チャットタブの claude 子プロセス管理
 │   ├── Cargo.toml          # Rust の依存関係
 │   └── tauri.conf.json     # Tauri の設定
 ├── static/                  # 静的ファイル
@@ -88,34 +86,40 @@ cli-agent-chat/
 
 ## 使い方
 
-1. アプリを起動すると、上部にターミナルが表示されます
-2. 下部の入力エリアにテキストを入力します
-3. Command + Enter (macOS) または Ctrl + Enter (Windows/Linux) で送信
-4. 送信内容はターミナルに送られ、入力エリアはクリアされます
-5. ターミナル上の URL は Cmd + クリックでブラウザで開きます
+アプリを起動すると、チャットタブが 1 つ開きます。タブバー右端の `+` でチャットタブ、`>_` でターミナルタブを追加できます。
 
 ### タブ
 
 | キー | 動作 |
 |---|---|
-| ⌘T | 新規タブ |
-| ⌘W | タブを閉じる (最後の 1 つならアプリを隠す) |
+| ⌘T | 新規チャットタブ |
+| ⌘⇧T | 新規ターミナルタブ |
+| ⌘W | タブを閉じる (タブが無い時はアプリを隠す) |
 | ⌘⇧] / ⌘⇧[ | 次 / 前のタブ |
 | ⌘1〜8 | N 番目のタブ |
 | ⌘9 | 最後のタブ |
 
-新規タブでも `startupCommand` が実行されます。シェルを終了 (`exit`) するとそのタブが閉じ、最後のタブならアプリが終了します。
+最後のタブを閉じてもアプリは終了せず、タブが無い画面になります。終了は ⌘Q です。
 
-### Claude Client (GUI)
+### チャットタブ
 
-メニューの Shell > Claude Client (GUI) (⌘J) で、チャット形式のウィンドウが開きます。Claude Code (`claude` コマンド) を stream-json モードで起動し、応答・思考・ツール実行をブロックごとに表示します。
+Claude Code (`claude` コマンド) を stream-json モードで起動し、応答・思考・ツール実行をブロックごとに表示します。
 
 - 上部の `cwd` 欄で作業ディレクトリ、セレクトでモデルを指定し、Start / Restart でセッションを開始し直します
 - 下部の入力欄に書いて ⌘Enter (または Send) で送信します
 - ツールの実行に許可が必要な時は、Allow / Deny のボタンが表示されます
-- ウィンドウを閉じる (⌘W) とセッションは終了します
+- タブを閉じるとセッションは終了します
 
 `claude` コマンドがログインシェルの PATH から見つかる必要があります。
+
+### ターミナルタブ
+
+1. 上部にターミナル、下部に入力エリアが表示されます
+2. 入力エリアにテキストを入力し、Command + Enter (macOS) または Ctrl + Enter (Windows/Linux) で送信します
+3. 送信内容はターミナルに送られ、入力エリアはクリアされます
+4. ターミナル上の URL は Cmd + クリックでブラウザで開きます
+
+ターミナルタブを開くたびに `startupCommand` が実行されます。シェルを終了 (`exit`) するとそのタブが閉じます。
 
 ## 設定
 
@@ -128,17 +132,17 @@ ${HOME}/.config/cli-agent-chat/config.yaml
 ### 設定例
 
 ```yaml
-# アプリ起動時に自動実行するコマンド
+# ターミナルタブを開いた時に自動実行するコマンド
 startupCommand: echo "Hello, CLI Agent Chat!"
 
-# Claude Client (GUI) で claude を起動するディレクトリ
+# チャットタブで claude を起動するディレクトリ
 workingDirectory: ~/workspace/my-project
 ```
 
 ### 利用可能な設定項目
 
-- `startupCommand`: アプリ起動時に自動的にシェルで実行されるコマンド (オプション)
-- `workingDirectory`: Claude Client (GUI) の `cwd` 欄が空の時に使う作業ディレクトリ (オプション)。未指定ならホームディレクトリ
+- `startupCommand`: ターミナルタブを開いた時に自動的にシェルで実行されるコマンド (オプション)
+- `workingDirectory`: チャットタブの `cwd` 欄が空の時に使う作業ディレクトリ (オプション)。未指定ならホームディレクトリ
 
 ## ライセンス
 
