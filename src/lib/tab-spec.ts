@@ -16,8 +16,9 @@ export function agentChoices(mode: TabMode): { agent: Agent; disabled: boolean }
   if (mode === 'chat') {
     return [
       { agent: 'claude', disabled: false },
-      // チャットタブは Claude Code の stream-json にしか対応していない
-      { agent: 'codex', disabled: true },
+      { agent: 'codex', disabled: false },
+      // チャットタブは JSON でやりとりするので、素のシェルは開けない
+      { agent: 'shell', disabled: true },
     ];
   }
   return [

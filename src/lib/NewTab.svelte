@@ -152,7 +152,7 @@
                 choice.agent,
                 AGENT_LABELS[choice.agent],
                 choice.disabled,
-                choice.disabled ? 'Not available in Chat mode yet' : '',
+                choice.disabled ? 'Terminal mode only' : '',
               )}
             {/each}
           {/if}

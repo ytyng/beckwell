@@ -7,11 +7,13 @@
   import { showWindowAfterFirstPaint } from '$lib/show-window';
   import ChatTab from '$lib/ChatTab.svelte';
   import NewTab from '$lib/NewTab.svelte';
-  import { DEFAULT_TAB_SPEC, LOCAL_TARGET, type Agent, type TabSpec } from '$lib/tab-spec';
+  import { DEFAULT_TAB_SPEC, LOCAL_TARGET, normalizeTabSpec, type Agent, type TabSpec, type TargetInfo } from '$lib/tab-spec';
+  import type { ChatAgent } from '$lib/chat';
 
   // launcher: 何を開くかを選ぶ画面 / chat: Claude Code と JSON でやりとりするチャット / terminal: xterm のシェル
   type TabKind = 'launcher' | 'chat' | 'terminal';
-  type TabInfo = { id: number; title: string; kind: TabKind; target: string };
+  // agent はチャットタブで起動するエージェント (ほかの種類のタブでは使わない)
+  type TabInfo = { id: number; title: string; kind: TabKind; target: string; agent: ChatAgent };
   // startPromise: start_shell が登録を終える前に close_shell を送ると空振りして孤児 PTY が残るため、閉じる時に待つ
   type TerminalResources = { terminal: TerminalSession; editorSession: any; startPromise: Promise<void> };
 
@@ -24,15 +26,15 @@
 
   let tabs = $state<TabInfo[]>([]);
   let activeTabId = $state<number | null>(null);
-  // ACE・イベント購読・reset_shells / claude_reset が終わるまでタブを作らせない
+  // ACE・イベント購読・reset_shells / agent_reset が終わるまでタブを作らせない
   let ready = $state(false);
   let destroyed = false;
   // reset_shells の戻り値で初期化する
   let nextTabId = 1;
   let shellGeneration = 0;
-  // claude_reset の戻り値で初期化する
-  let nextClaudeProcessId = 1;
-  let claudeGeneration = $state(0);
+  // agent_reset の戻り値で初期化する
+  let nextAgentProcessId = 1;
+  let agentGeneration = $state(0);
   // xterm や ACE のインスタンスは Svelte のプロキシに入れないよう、状態とは別に持つ
   const terminalResources = new Map<number, TerminalResources>();
   // チャットタブのコンポーネント (ファイルのドロップを渡す先)
@@ -57,18 +59,18 @@
   function createLauncherTab() {
     if (!ready) return;
     const id = nextTabId++;
-    addTab({ id, title: 'New Tab', kind: 'launcher', target: LOCAL_TARGET });
+    addTab({ id, title: 'New Tab', kind: 'launcher', target: LOCAL_TARGET, agent: 'claude' });
   }
 
   function openTab(spec: TabSpec, replaceId?: number) {
-    if (spec.mode === 'chat') createChatTab(spec.target, replaceId);
+    if (spec.mode === 'chat') createChatTab(spec.target, spec.agent === 'codex' ? 'codex' : 'claude', replaceId);
     else createTerminalTab(spec.target, spec.agent, replaceId);
   }
 
-  function createChatTab(target: string, replaceId?: number) {
+  function createChatTab(target: string, agent: ChatAgent, replaceId?: number) {
     if (!ready) return;
     const id = nextTabId++;
-    addTab({ id, title: target === LOCAL_TARGET ? `Chat ${id}` : target, kind: 'chat', target }, replaceId);
+    addTab({ id, title: target === LOCAL_TARGET ? `Chat ${id}` : target, kind: 'chat', target, agent }, replaceId);
   }
 
   async function createTerminalTab(target: string = LOCAL_TARGET, agent: Agent = 'shell', replaceId?: number) {
@@ -85,7 +87,7 @@
     const startPromise = terminal.start(shellGeneration, target, agent);
     terminalResources.set(id, { terminal, editorSession, startPromise });
     // ID は単調増加なので、閉じたタブの番号が再利用されず表示名が重複しない
-    addTab({ id, title: target === LOCAL_TARGET ? `Tab ${id}` : target, kind: 'terminal', target }, replaceId);
+    addTab({ id, title: target === LOCAL_TARGET ? `Tab ${id}` : target, kind: 'terminal', target, agent: 'claude' }, replaceId);
 
     try {
       await terminal.open({
@@ -292,14 +294,20 @@
     if (destroyed) return;
 
     const reset = await invoke<{ nextTabId: number; generation: number }>('reset_shells');
-    const claudeReset = await invoke<{ highestId: number; generation: number }>('claude_reset');
+    const agentReset = await invoke<{ highestId: number; generation: number }>('agent_reset');
     if (destroyed) return;
     nextTabId = reset.nextTabId;
     shellGeneration = reset.generation;
-    nextClaudeProcessId = claudeReset.highestId + 1;
-    claudeGeneration = claudeReset.generation;
+    nextAgentProcessId = agentReset.highestId + 1;
+    agentGeneration = agentReset.generation;
+    // 設定の startupTab。設定に無い接続先や、チャットで Shell のような開けない組み合わせは、開けるものに寄せる
+    const startupTab = await invoke<TabSpec | null>('get_startup_tab').catch(() => null);
+    const targetList = startupTab
+      ? await invoke<{ targets: TargetInfo[] }>('get_targets').catch(() => ({ targets: [] as TargetInfo[] }))
+      : { targets: [] as TargetInfo[] };
+    if (destroyed) return;
     ready = true;
-    openTab(DEFAULT_TAB_SPEC);
+    openTab(startupTab ? normalizeTabSpec(startupTab, targetList.targets) : DEFAULT_TAB_SPEC);
 
     // ファイルドロップイベントのリスナーを設定
     await subscribe(
@@ -421,8 +429,9 @@
           bind:this={chatTabs[tab.id]}
           active={tab.id === activeTabId}
           target={tab.target}
-          generation={claudeGeneration}
-          allocateProcessId={() => nextClaudeProcessId++}
+          agent={tab.agent}
+          generation={agentGeneration}
+          allocateProcessId={() => nextAgentProcessId++}
           onTitleChange={(title) => setTabTitle(tab.id, title)}
         />
       {/if}

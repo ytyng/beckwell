@@ -1,0 +1,171 @@
+// Claude Code の stream-json (`claude -p --input-format stream-json --output-format stream-json`) の解釈
+import { stringifyContent, type ChatHost, type ChatProtocol, type PermissionDecision, type PermissionItem } from './types';
+
+export function createClaudeProtocol(host: ChatHost): ChatProtocol {
+  // 現在のターンのストリーミング中の項目。差分は最後のブロックに足し、
+  // 最終的な assistant メッセージは最初の未確定ブロックから順に確定させる
+  function streamingItem(kind: 'text' | 'thinking', which: 'first' | 'last') {
+    let found = null;
+    for (let i = host.items.length - 1; i >= 0; i--) {
+      const item = host.items[i];
+      if (item.kind === 'user') break;
+      if (item.kind === kind && item.streaming) {
+        found = item;
+        if (which === 'last') break;
+      }
+    }
+    return found;
+  }
+
+  function handleStreamEvent(event: any) {
+    if (event.type === 'content_block_start') {
+      const type = event.content_block?.type;
+      if (type === 'text' || type === 'thinking') {
+        host.push({ kind: type, text: '', streaming: true });
+      }
+    } else if (event.type === 'content_block_delta') {
+      const delta = event.delta;
+      if (delta?.type === 'text_delta') {
+        const target = streamingItem('text', 'last');
+        if (target) target.text += delta.text;
+        else host.push({ kind: 'text', text: delta.text, streaming: true });
+        host.scrollToBottom();
+      } else if (delta?.type === 'thinking_delta') {
+        const target = streamingItem('thinking', 'last');
+        if (target) target.text += delta.thinking;
+      }
+    }
+  }
+
+  function handleAssistant(message: any) {
+    for (const block of message.content ?? []) {
+      if (block.type === 'text' || block.type === 'thinking') {
+        const text = block.type === 'text' ? block.text : block.thinking;
+        const target = streamingItem(block.type, 'first');
+        if (target) {
+          target.text = text;
+          target.streaming = false;
+        } else if (text) {
+          host.push({ kind: block.type, text, streaming: false });
+        }
+      } else if (block.type === 'tool_use') {
+        host.push({
+          kind: 'tool_use',
+          toolUseId: block.id,
+          name: block.name,
+          input: block.input ?? {},
+          result: null,
+          isError: false,
+        });
+      }
+    }
+  }
+
+  function handleUser(message: any) {
+    const content = message.content;
+    if (!Array.isArray(content)) return;
+    for (const block of content) {
+      if (block.type !== 'tool_result') continue;
+      const target = host.items.find((i) => i.kind === 'tool_use' && i.toolUseId === block.tool_use_id);
+      if (target && target.kind === 'tool_use') {
+        target.result = stringifyContent(block.content);
+        target.isError = Boolean(block.is_error);
+      }
+    }
+  }
+
+  function handleControlRequest(event: any) {
+    const request = event.request;
+    if (request?.subtype === 'can_use_tool') {
+      host.push({
+        kind: 'permission',
+        requestId: event.request_id,
+        toolName: request.tool_name,
+        description: request.description ?? '',
+        input: request.input ?? {},
+        decision: null,
+      });
+      return;
+    }
+    // 未対応のリクエストは応答しないと Claude Code が待ち続けるので、エラーで返す
+    host.write({
+      type: 'control_response',
+      response: { subtype: 'error', request_id: event.request_id, error: `Unsupported request: ${request?.subtype}` },
+    });
+    host.note(`Unsupported control_request: ${request?.subtype}`, 'error');
+  }
+
+  return {
+    // stream-json は起動直後からメッセージを受け付ける (init イベントは最初のメッセージの後に届く)
+    start() {
+      host.setReady(true);
+    },
+
+    handleMessage(event: any) {
+      switch (event.type) {
+        case 'system':
+          if (event.subtype === 'init') {
+            host.setSession({
+              sessionId: event.session_id,
+              model: event.model ?? '',
+              detail: `${event.tools?.length ?? 0} tools`,
+            });
+            if (event.cwd) host.setWorkingDirectory(event.cwd);
+          }
+          break;
+        case 'stream_event':
+          handleStreamEvent(event.event);
+          break;
+        case 'assistant':
+          handleAssistant(event.message);
+          break;
+        case 'user':
+          handleUser(event.message);
+          break;
+        case 'control_request':
+          handleControlRequest(event);
+          break;
+        case 'rate_limit_event': {
+          const windows = event.rate_limit_info?.unifiedWindows;
+          if (windows) {
+            const percent = (value: number | undefined) => Math.round((value ?? 0) * 100);
+            host.setUsage(`5h ${percent(windows.five_hour?.utilization)}% · 7d ${percent(windows.seven_day?.utilization)}%`);
+          }
+          break;
+        }
+        case 'result': {
+          host.setBusy(false);
+          const seconds = ((event.duration_ms ?? event.duration_api_ms ?? 0) / 1000).toFixed(1);
+          const cost = (event.total_cost_usd ?? 0).toFixed(4);
+          host.push({
+            kind: 'result',
+            summary: `${event.subtype} · ${event.num_turns ?? 0} turns · ${seconds}s · $${cost}`,
+          });
+          if (event.is_error) {
+            host.note(stringifyContent(event.result ?? event.errors ?? 'error'), 'error');
+          }
+          break;
+        }
+      }
+    },
+
+    async send(text: string) {
+      const written = await host.write({ type: 'user', message: { role: 'user', content: text } });
+      // 届かなかったメッセージには result が返らないので、ここで戻さないと以後送信できなくなる
+      if (!written) host.setBusy(false);
+    },
+
+    async respondPermission(item: PermissionItem, decision: PermissionDecision) {
+      const response =
+        decision === 'allow'
+          ? { behavior: 'allow', updatedInput: item.input }
+          : { behavior: 'deny', message: 'The user denied this tool call.' };
+      const written = await host.write({
+        type: 'control_response',
+        response: { subtype: 'success', request_id: item.requestId, response },
+      });
+      // 応答が届かないと Claude Code は待ち続けるので、もう一度押せるように戻す
+      if (!written) item.decision = null;
+    },
+  };
+}

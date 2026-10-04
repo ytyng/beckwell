@@ -1,0 +1,58 @@
+// チャットタブの画面に並べる項目。エージェントごとのイベントをこの形に正規化する
+export type Item =
+  | { kind: 'user'; text: string }
+  // id はエージェントが項目に付けた ID (差分を足す先を探すのに使う。無いエージェントもある)
+  | { kind: 'text'; id?: string; text: string; streaming: boolean }
+  | { kind: 'thinking'; id?: string; text: string; streaming: boolean }
+  | { kind: 'tool_use'; toolUseId: string; name: string; input: Record<string, unknown>; result: string | null; isError: boolean }
+  | { kind: 'permission'; requestId: string | number; toolName: string; description: string; input: Record<string, unknown>; decision: PermissionDecision | null }
+  | { kind: 'result'; summary: string }
+  | { kind: 'note'; text: string; level: NoteLevel };
+
+export type PermissionDecision = 'allow' | 'deny';
+export type PermissionItem = Extract<Item, { kind: 'permission' }>;
+export type NoteLevel = 'info' | 'error';
+
+// ヘッダーの下に出す、セッションの情報
+export type SessionInfo = { sessionId: string; model: string; detail: string };
+
+export type ModelChoice = { value: string; label: string };
+
+// ChatTab がプロトコルに渡す、画面と子プロセスへの口
+export type ChatHost = {
+  // 現在のセッションの項目 (Svelte の $state。見つけた項目を書き換えれば画面に反映される)
+  readonly items: Item[];
+  push(item: Item): void;
+  note(text: string, level?: NoteLevel): void;
+  scrollToBottom(): void;
+  // JSON 1 行を子プロセスの stdin に書く。届かなければ false (理由は note 済み)
+  write(payload: unknown): Promise<boolean>;
+  // 応答待ちの間は送信できない
+  setBusy(busy: boolean): void;
+  // メッセージを受け付けられる状態になったか
+  setReady(ready: boolean): void;
+  setSession(session: SessionInfo | null): void;
+  // 利用枠の表示 (例: "5h 25% · 7d 43%")
+  setUsage(usage: string | null): void;
+  // エージェントが報告した作業ディレクトリ
+  setWorkingDirectory(cwd: string): void;
+};
+
+// エージェントごとの通信の解釈
+export type ChatProtocol = {
+  // 子プロセスが起動した直後に呼ばれる
+  start(): void;
+  // 子プロセスが stdout に書いた JSON 1 行ぶん
+  handleMessage(message: any): void;
+  // 利用者のメッセージを送る (画面への追加と busy の設定は ChatTab が済ませている)
+  send(text: string): Promise<void>;
+  respondPermission(item: PermissionItem, decision: PermissionDecision): Promise<void>;
+};
+
+export function stringifyContent(content: unknown): string {
+  if (typeof content === 'string') return content;
+  if (Array.isArray(content)) {
+    return content.map((c) => (c?.type === 'text' ? c.text : `[${c?.type ?? 'unknown'}]`)).join('\n');
+  }
+  return JSON.stringify(content, null, 2);
+}

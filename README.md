@@ -8,7 +8,7 @@ Claude Code などの CLI エージェントを使いやすくするための Ta
 
 ## 特徴
 
-- **チャットタブ**: ターミナルを介さず、Claude Code と JSON (stream-json) でやりとりするチャット画面。起動時に開くタブ
+- **チャットタブ**: ターミナルを介さず、Claude Code や Codex と JSON でやりとりするチャット画面
 - **ターミナルタブ**: xterm.js (WebGL レンダリング、NerdFont 対応) のターミナルと、ACE エディタの入力エリア。Command + Enter で入力内容をターミナルに送信
 - **複数タブ**: チャットとターミナルを同じタブバーに並べて使える
 - **リモートの接続先**: SSH のサーバーや Kubernetes の deployment の中で、チャットやターミナルを開ける
@@ -71,13 +71,17 @@ cli-agent-chat/
 │   │   └── +layout.svelte  # レイアウト
 │   ├── lib/
 │   │   ├── ChatTab.svelte       # チャットタブ 1 つぶんの画面
+│   │   ├── chat/                # エージェントごとの通信の解釈 (Claude / Codex)
+│   │   ├── NewTab.svelte        # 新規タブの画面
+│   │   ├── tab-spec.ts          # 新規タブで選ぶ内容
 │   │   ├── terminal-session.ts  # ターミナルタブ 1 つぶんの xterm
 │   │   └── show-window.ts       # 初回描画後のウィンドウ表示
 │   └── app.css             # グローバルスタイル
 ├── src-tauri/               # Tauri (Rust) のソースコード
 │   ├── src/
 │   │   ├── lib.rs          # PTY セッション管理・メニュー・設定
-│   │   └── claude_json.rs  # チャットタブの claude 子プロセス管理
+│   │   ├── agent_process.rs  # チャットタブのエージェントの子プロセス管理
+│   │   └── target.rs         # 接続先 (SSH / Kubernetes) のコマンドの組み立て
 │   ├── Cargo.toml          # Rust の依存関係
 │   └── tauri.conf.json     # Tauri の設定
 ├── static/                  # 静的ファイル
@@ -87,7 +91,7 @@ cli-agent-chat/
 
 ## 使い方
 
-アプリを起動すると、ローカルのチャットタブが 1 つ開きます。
+アプリを起動すると、ローカルの Claude のチャットタブが 1 つ開きます (設定の `startupTab` で変えられます)。
 
 ### 新規タブ
 
@@ -97,7 +101,7 @@ cli-agent-chat/
 |---|---|
 | Target | `local` と、設定ファイルの `targets` に書いた接続先 |
 | Mode | Chat (チャット) / Terminal (ターミナル) |
-| Agent | Claude / Codex / Shell (Shell は Terminal のみ。Chat の Codex は未対応) |
+| Agent | Claude / Codex / Shell (Shell は Terminal のみ) |
 
 ↑↓ で項目、←→ で選択肢を選び、Enter で開きます。前回の選択が初期値になります。
 
@@ -118,16 +122,16 @@ cli-agent-chat/
 
 ### チャットタブ
 
-Claude Code (`claude` コマンド) を stream-json モードで起動し、応答・思考・ツール実行をブロックごとに表示します。
+Claude Code (`claude` コマンドの stream-json モード) か Codex (`codex app-server`) を起動し、応答・思考・ツール実行をブロックごとに表示します。
 
-- 上部の `cwd` 欄で作業ディレクトリ、セレクトでモデルを指定し、Start / Restart でセッションを開始し直します
+- 上部の `cwd` 欄で作業ディレクトリ、セレクトでモデルを指定し (Claude のみ。Codex は `~/.codex/config.toml` の設定に従います)、Start / Restart でセッションを開始し直します
 - 下部の入力欄に書いて ⌘Enter (または Send) で送信します
 - ツールの実行に許可が必要な時は、Allow / Deny のボタンが表示されます
 - タブを閉じるとセッションは終了します
 
-リモートの接続先では、相手のサーバーに `claude` コマンドが入っていて、ログイン済みである必要があります。macOS の接続先に ssh で繋ぐと、認証情報 (Keychain) を読めずに `Not logged in` になることがあります。
+リモートの接続先では、相手のサーバーに `claude` / `codex` コマンドが入っていて、ログイン済みである必要があります。macOS の接続先に ssh で繋ぐと、認証情報 (Keychain) を読めずに `Not logged in` になることがあります。
 
-ローカルでは、`claude` コマンドがログインシェル (`$SHELL`) の PATH から見つかる必要があります。
+ローカルでは、`claude` / `codex` コマンドがログインシェル (`$SHELL`) の PATH から見つかる必要があります。
 
 手元の `$SHELL` と、リモートの接続先のログインシェルは、sh 互換 (zsh / bash など) を前提にしています。fish や tcsh では、チャットタブとリモートのターミナルタブを起動できません (ローカルのターミナルタブは使えます)。
 
@@ -159,6 +163,12 @@ startupCommand: echo "Hello, CLI Agent Chat!"
 # ローカルのチャットタブで claude を起動するディレクトリ
 workingDirectory: ~/workspace/my-project
 
+# 起動時に開くタブ (省略時はローカルの Claude のチャット)
+startupTab:
+  target: local    # 省略時は local
+  mode: chat       # chat / terminal
+  agent: claude    # claude / codex / shell (shell は terminal のみ)
+
 # ローカル以外の接続先
 targets:
   # SSH のサーバー
@@ -181,6 +191,7 @@ targets:
 
 - `startupCommand`: ローカルのシェルのターミナルタブを開いた時に、自動的にシェルで実行されるコマンド (オプション)
 - `workingDirectory`: ローカルのチャットタブの `cwd` 欄が空の時に使う作業ディレクトリ (オプション)。未指定ならホームディレクトリ
+- `startupTab`: 起動時に開くタブ (オプション)。`targets` に無い接続先を書いた時は `local` で開きます
 - `targets`: ローカル以外の接続先の一覧 (オプション)
   - `name`: 新規タブの画面に出る名前。`local` は使えません
   - `ssh` か `kubernetes` のどちらか一方を書きます
