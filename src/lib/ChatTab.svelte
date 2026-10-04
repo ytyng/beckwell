@@ -502,11 +502,11 @@
     {/each}
   </div>
 
-  <div class="flex gap-2 p-3 shrink-0 border-t border-[#444] bg-[#1a1208]">
-    <div class="flex-1 h-[100px] rounded overflow-hidden border border-[#333]" bind:this={editorElement}></div>
+  <div class="flex shrink-0 border-t border-[#444]">
+    <div class="flex-1 min-w-0 h-[100px]" bind:this={editorElement}></div>
     <button
       type="button"
-      class="px-4 rounded bg-[#5a3d14] hover:bg-[#6d4a19] text-white disabled:opacity-40"
+      class="shrink-0 px-4 bg-[#5a3d14] hover:bg-[#6d4a19] text-white disabled:opacity-40"
       disabled={!running || busy || !input.trim()}
       onclick={send}
     >Send</button>
