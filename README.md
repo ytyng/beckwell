@@ -11,6 +11,7 @@ Claude Code などの CLI エージェントを使いやすくするための Ta
 - **チャットタブ**: ターミナルを介さず、Claude Code と JSON (stream-json) でやりとりするチャット画面。起動時に開くタブ
 - **ターミナルタブ**: xterm.js (WebGL レンダリング、NerdFont 対応) のターミナルと、ACE エディタの入力エリア。Command + Enter で入力内容をターミナルに送信
 - **複数タブ**: チャットとターミナルを同じタブバーに並べて使える
+- **リモートの接続先**: SSH のサーバーや Kubernetes の deployment の中で、チャットやターミナルを開ける
 - **Cmd + クリックでリンクを開く**: ターミナル上の URL を既定のブラウザで開く
 - **ダークテーマ**: 起動時の白フラッシュなし
 - **Tailwind CSS 4 によるモダンな UI**
@@ -86,14 +87,28 @@ cli-agent-chat/
 
 ## 使い方
 
-アプリを起動すると、チャットタブが 1 つ開きます。タブバー右端の `+` でチャットタブ、`>_` でターミナルタブを追加できます。
+アプリを起動すると、ローカルのチャットタブが 1 つ開きます。
+
+### 新規タブ
+
+⌘T (またはタブバー右端の `+`) で、何を開くかを選ぶ画面が出ます。
+
+| 項目 | 選択肢 |
+|---|---|
+| Target | `local` と、設定ファイルの `targets` に書いた接続先 |
+| Mode | Chat (チャット) / Terminal (ターミナル) |
+| Agent | Claude / Codex / Shell (Shell は Terminal のみ。Chat の Codex は未対応) |
+
+↑↓ で項目、←→ で選択肢を選び、Enter で開きます。前回の選択が初期値になります。
+
+タブバー右端の `>_` (⌘⇧T) は、ローカルのシェルのターミナルタブをすぐに開きます。
 
 ### タブ
 
 | キー | 動作 |
 |---|---|
-| ⌘T | 新規チャットタブ |
-| ⌘⇧T | 新規ターミナルタブ |
+| ⌘T | 新規タブ (選ぶ画面) |
+| ⌘⇧T | 新規ターミナルタブ (ローカルのシェル) |
 | ⌘W | タブを閉じる (タブが無い時はアプリを隠す) |
 | ⌘⇧] / ⌘⇧[ | 次 / 前のタブ |
 | ⌘1〜8 | N 番目のタブ |
@@ -110,7 +125,9 @@ Claude Code (`claude` コマンド) を stream-json モードで起動し、応�
 - ツールの実行に許可が必要な時は、Allow / Deny のボタンが表示されます
 - タブを閉じるとセッションは終了します
 
-`claude` コマンドがログインシェル (`$SHELL`) の PATH から見つかる必要があります。`$SHELL` は sh 互換 (zsh / bash など) を前提にしており、fish や tcsh では起動できません。
+リモートの接続先では、相手のサーバーに `claude` コマンドが入っていて、ログイン済みである必要があります。macOS の接続先に ssh で繋ぐと、認証情報 (Keychain) を読めずに `Not logged in` になることがあります。
+
+ローカルでは、`claude` コマンドがログインシェル (`$SHELL`) の PATH から見つかる必要があります。`$SHELL` は sh 互換 (zsh / bash など) を前提にしており、fish や tcsh では起動できません。
 
 ### ターミナルタブ
 
@@ -119,7 +136,9 @@ Claude Code (`claude` コマンド) を stream-json モードで起動し、応�
 3. 送信内容はターミナルに送られ、入力エリアはクリアされます
 4. ターミナル上の URL は Cmd + クリックでブラウザで開きます
 
-ターミナルタブを開くたびに `startupCommand` が実行されます。シェルを終了 (`exit`) するとそのタブが閉じます。
+Agent に Claude / Codex を選ぶと、シェルが開いた後にそのコマンドを実行します。Shell を選ぶと素のシェルのままで、ローカルでは `startupCommand` を実行します。リモートでは、接続先の `workingDirectory` に移動します。
+
+シェルを終了 (`exit`) するとそのタブが閉じます。
 
 ## 設定
 
@@ -132,17 +151,42 @@ ${HOME}/.config/cli-agent-chat/config.yaml
 ### 設定例
 
 ```yaml
-# ターミナルタブを開いた時に自動実行するコマンド
+# ローカルのシェルのターミナルタブを開いた時に自動実行するコマンド
 startupCommand: echo "Hello, CLI Agent Chat!"
 
-# チャットタブで claude を起動するディレクトリ
+# ローカルのチャットタブで claude を起動するディレクトリ
 workingDirectory: ~/workspace/my-project
+
+# ローカル以外の接続先
+targets:
+  # SSH のサーバー
+  - name: my-server
+    ssh: user@my-server.example.com   # ssh に渡す接続先 (~/.ssh/config の Host でもよい)
+    workingDirectory: ~/workspace     # 任意
+
+  # Kubernetes の deployment (pod は kubectl が選ぶ)
+  - name: my-pod
+    kubernetes:
+      kubeconfig: ~/.kube/config-my-cluster   # 任意
+      context: my-context                     # 任意
+      namespace: my-namespace                 # 任意
+      deployment: my-deployment
+      container: main                         # 任意
+    workingDirectory: /workspace              # 任意
 ```
 
 ### 利用可能な設定項目
 
-- `startupCommand`: ターミナルタブを開いた時に自動的にシェルで実行されるコマンド (オプション)
-- `workingDirectory`: チャットタブの `cwd` 欄が空の時に使う作業ディレクトリ (オプション)。未指定ならホームディレクトリ
+- `startupCommand`: ローカルのシェルのターミナルタブを開いた時に、自動的にシェルで実行されるコマンド (オプション)
+- `workingDirectory`: ローカルのチャットタブの `cwd` 欄が空の時に使う作業ディレクトリ (オプション)。未指定ならホームディレクトリ
+- `targets`: ローカル以外の接続先の一覧 (オプション)
+  - `name`: 新規タブの画面に出る名前。`local` は使えません
+  - `ssh` か `kubernetes` のどちらか一方を書きます
+  - `workingDirectory`: その接続先での作業ディレクトリ (オプション)。未指定なら、接続した時のディレクトリ
+
+設定ファイルに誤りがある時は、新規タブの画面に理由が表示され、接続先は `local` だけになります。設定ファイルは新規タブの画面を開くたびに読み直します。
+
+SSH の接続先は、パスワードを尋ねられずに接続できる必要があります (鍵認証、または ssh-agent)。
 
 ## ライセンス
 

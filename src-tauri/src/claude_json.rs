@@ -3,7 +3,7 @@
 use serde::Serialize;
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Write};
-use std::process::{Child, ChildStdin, Command, ExitStatus, Stdio};
+use std::process::{Child, ChildStdin, ExitStatus, Stdio};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
@@ -49,7 +49,8 @@ struct ClaudeExit {
 
 #[derive(Clone, Serialize)]
 pub struct ClaudeStarted {
-    cwd: String,
+    // 起動したディレクトリ。リモートで指定が無い時は None (相手に接続した時のディレクトリで、手元からは分からない)
+    cwd: Option<String>,
 }
 
 #[derive(Clone, Serialize)]
@@ -158,26 +159,37 @@ fn for_each_line(reader: impl std::io::Read, mut on_line: impl FnMut(String)) {
     }
 }
 
-// Claude Code を起動する。cwd が空なら設定ファイルの workingDirectory、無ければホーム
+// Claude Code を起動する。target は接続先の名前 (省略時はローカル)。
+// cwd が空なら接続先の workingDirectory。それも無ければ、ローカルはホーム、リモートは接続した時のディレクトリ
 #[tauri::command]
 pub async fn claude_start(
     id: u32,
     generation: u64,
+    target: Option<String>,
     cwd: Option<String>,
     model: Option<String>,
     app_handle: AppHandle,
 ) -> Result<ClaudeStarted, String> {
+    let (target, _config) = super::resolve_target(target.as_deref())?;
     let cwd = cwd
         .filter(|s| !s.trim().is_empty())
-        .or_else(|| super::load_config().working_directory)
-        .or_else(|| dirs::home_dir().map(|p| p.to_string_lossy().into_owned()))
-        .ok_or("Could not determine the working directory")?;
-    let cwd = shellexpand_home(&cwd);
-    if !std::path::Path::new(&cwd).is_dir() {
-        return Err(format!("Working directory does not exist: {}", cwd));
-    }
+        .or_else(|| target.working_directory.clone());
+    let cwd = if target.is_local() {
+        let cwd = cwd
+            .or_else(|| dirs::home_dir().map(|p| p.to_string_lossy().into_owned()))
+            .ok_or("Could not determine the working directory")?;
+        let cwd = crate::target::expand_home(&cwd);
+        if !std::path::Path::new(&cwd).is_dir() {
+            return Err(format!("Working directory does not exist: {}", cwd));
+        }
+        Some(cwd)
+    } else {
+        // リモートのディレクトリは手元からは確かめられない。無ければ起動用のスクリプトの cd が失敗する
+        cwd
+    };
 
-    let mut args: Vec<String> = [
+    let mut argv: Vec<String> = [
+        "claude",
         "-p",
         "--input-format",
         "stream-json",
@@ -192,8 +204,8 @@ pub async fn claude_start(
     .map(|s| s.to_string())
     .collect();
     if let Some(model) = model.filter(|m| !m.trim().is_empty()) {
-        args.push("--model".into());
-        args.push(model);
+        argv.push("--model".into());
+        argv.push(model);
     }
 
     let state = app_handle.state::<ClaudeState>();
@@ -209,15 +221,9 @@ pub async fn claude_start(
         }
         processes.highest_id = processes.highest_id.max(id);
 
-        // GUI アプリはシェルの PATH を引き継がないので、ログインシェル経由で claude を探させる。
-        // exec で置き換えるので、子プロセスの PID は claude 自身を指す (SIGTERM が claude に届く)
-        let shell = std::env::var("SHELL").unwrap_or_else(|_| "/bin/zsh".to_string());
-        let mut child = Command::new(shell)
-            .arg("-lc")
-            .arg("exec claude \"$@\"")
-            .arg("claude")
-            .args(&args)
-            .current_dir(&cwd)
+        // リモートの接続先では、子プロセスは ssh / kubectl になる。それを止めると相手の claude は
+        // stdin の EOF を受け取り、実行中のツールを止めてから自分で終了する
+        let mut child = crate::target::pipe_command(&target, cwd.as_deref(), &argv)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
@@ -315,13 +321,4 @@ pub async fn claude_stop(id: u32, app_handle: AppHandle) -> Result<(), String> {
         terminate(&mut processes, process);
     }
     Ok(())
-}
-
-fn shellexpand_home(path: &str) -> String {
-    if let Some(rest) = path.strip_prefix("~") {
-        if let Some(home) = dirs::home_dir() {
-            return format!("{}{}", home.to_string_lossy(), rest);
-        }
-    }
-    path.to_string()
 }

@@ -6,10 +6,12 @@
   import { TerminalSession, TERMINAL_BG_COLOR } from '$lib/terminal-session';
   import { showWindowAfterFirstPaint } from '$lib/show-window';
   import ChatTab from '$lib/ChatTab.svelte';
+  import NewTab from '$lib/NewTab.svelte';
+  import { DEFAULT_TAB_SPEC, LOCAL_TARGET, type Agent, type TabSpec } from '$lib/tab-spec';
 
-  // chat: Claude Code と JSON でやりとりするチャット / terminal: xterm のシェル
-  type TabKind = 'chat' | 'terminal';
-  type TabInfo = { id: number; title: string; kind: TabKind };
+  // launcher: 何を開くかを選ぶ画面 / chat: Claude Code と JSON でやりとりするチャット / terminal: xterm のシェル
+  type TabKind = 'launcher' | 'chat' | 'terminal';
+  type TabInfo = { id: number; title: string; kind: TabKind; target: string };
   // startPromise: start_shell が登録を終える前に close_shell を送ると空振りして孤児 PTY が残るため、閉じる時に待つ
   type TerminalResources = { terminal: TerminalSession; editorSession: any; startPromise: Promise<void> };
 
@@ -44,14 +46,32 @@
     else unlisteners.push(unlisten);
   }
 
-  function createChatTab() {
-    if (!ready) return;
-    const id = nextTabId++;
-    tabs.push({ id, title: `Chat ${id}`, kind: 'chat' });
-    activateTab(id);
+  // タブを末尾に足す。replaceId があれば、そのタブ (選ぶ画面) があった位置に入れ替える
+  function addTab(tab: TabInfo, replaceId?: number) {
+    const index = replaceId === undefined ? -1 : tabs.findIndex((t) => t.id === replaceId);
+    if (index === -1) tabs.push(tab);
+    else tabs.splice(index, 1, tab);
+    activateTab(tab.id);
   }
 
-  async function createTerminalTab() {
+  function createLauncherTab() {
+    if (!ready) return;
+    const id = nextTabId++;
+    addTab({ id, title: 'New Tab', kind: 'launcher', target: LOCAL_TARGET });
+  }
+
+  function openTab(spec: TabSpec, replaceId?: number) {
+    if (spec.mode === 'chat') createChatTab(spec.target, replaceId);
+    else createTerminalTab(spec.target, spec.agent, replaceId);
+  }
+
+  function createChatTab(target: string, replaceId?: number) {
+    if (!ready) return;
+    const id = nextTabId++;
+    addTab({ id, title: target === LOCAL_TARGET ? `Chat ${id}` : target, kind: 'chat', target }, replaceId);
+  }
+
+  async function createTerminalTab(target: string = LOCAL_TARGET, agent: Agent = 'shell', replaceId?: number) {
     if (!ready) return;
     const id = nextTabId++;
     const terminal = new TerminalSession(id, terminalHost);
@@ -62,11 +82,10 @@
 
     // xterm の open (モジュール読み込み) を待たずに Rust へ起動を投げる。
     // open 前に届いた出力は TerminalSession が溜めておく
-    const startPromise = terminal.start(shellGeneration);
+    const startPromise = terminal.start(shellGeneration, target, agent);
     terminalResources.set(id, { terminal, editorSession, startPromise });
     // ID は単調増加なので、閉じたタブの番号が再利用されず表示名が重複しない
-    tabs.push({ id, title: `Tab ${id}`, kind: 'terminal' });
-    activateTab(id);
+    addTab({ id, title: target === LOCAL_TARGET ? `Tab ${id}` : target, kind: 'terminal', target }, replaceId);
 
     try {
       await terminal.open({
@@ -146,8 +165,8 @@
 
   function handleMenuAction(action: string) {
     switch (action) {
-      case 'new_chat_tab':
-        createChatTab();
+      case 'new_tab':
+        createLauncherTab();
         break;
       case 'new_terminal_tab':
         createTerminalTab();
@@ -253,8 +272,16 @@
       }),
     );
     await subscribe(
-      listen<{ id: number }>('terminal_exit', (event) => {
-        removeTab(event.payload.id);
+      listen<{ id: number; code: number | null }>('terminal_exit', (event) => {
+        const { id, code } = event.payload;
+        const tab = tabs.find((t) => t.id === id);
+        // リモートへの接続に失敗すると、ssh / kubectl は理由を出力してすぐ終了する。
+        // タブごと消すと読めないので、正常終了でない時は残して、閉じるのは利用者に任せる
+        if (tab && tab.target !== LOCAL_TARGET && code !== 0) {
+          terminalResources.get(id)?.terminal.write(`\r\n[process exited (code ${code ?? 'unknown'})]\r\n`);
+          return;
+        }
+        removeTab(id);
       }),
     );
     await subscribe(
@@ -272,7 +299,7 @@
     nextClaudeProcessId = claudeReset.highestId + 1;
     claudeGeneration = claudeReset.generation;
     ready = true;
-    createChatTab();
+    openTab(DEFAULT_TAB_SPEC);
 
     // ファイルドロップイベントのリスナーを設定
     await subscribe(
@@ -292,7 +319,8 @@
             chatTab.insertText(pathText);
             return;
           }
-          if (activeTabId === null) return;
+          // 入力エリアは、ターミナルタブが前面にある時だけそのタブの下書きを指している
+          if (activeTabId === null || !terminalResources.has(activeTabId)) return;
 
           // ターミナルタブの入力エリアにファイルパスを挿入
           const currentValue = editor.getValue();
@@ -365,10 +393,10 @@
     <button
       type="button"
       class="shrink-0 w-8 text-base text-[#8a8a8a] hover:text-[#e5e5e5] hover:bg-[#1d1d1d]"
-      aria-label="New chat tab"
-      title="New Chat Tab (⌘T)"
+      aria-label="New tab"
+      title="New Tab (⌘T)"
       disabled={!ready}
-      onclick={createChatTab}
+      onclick={createLauncherTab}
     >+</button>
     <button
       type="button"
@@ -376,7 +404,7 @@
       aria-label="New terminal tab"
       title="New Terminal Tab (⇧⌘T)"
       disabled={!ready}
-      onclick={createTerminalTab}
+      onclick={() => createTerminalTab()}
     >&gt;_</button>
   </div>
   <!-- ターミナルと入力エリアは常に同じ大きさで置いたままにし、チャットタブと空の画面はその上に重ねる。
@@ -386,10 +414,13 @@
     <div class="relative flex-1 overflow-hidden" style="background-color: {TERMINAL_BG_COLOR};" bind:this={terminalHost}></div>
     <div class="h-[100px] shrink-0 border-t border-[#444]" bind:this={editorElement}></div>
     {#each tabs as tab (tab.id)}
-      {#if tab.kind === 'chat'}
+      {#if tab.kind === 'launcher'}
+        <NewTab active={tab.id === activeTabId} onOpen={(spec) => openTab(spec, tab.id)} />
+      {:else if tab.kind === 'chat'}
         <ChatTab
           bind:this={chatTabs[tab.id]}
           active={tab.id === activeTabId}
+          target={tab.target}
           generation={claudeGeneration}
           allocateProcessId={() => nextClaudeProcessId++}
           onTitleChange={(title) => setTabTitle(tab.id, title)}
@@ -401,10 +432,10 @@
         class="absolute inset-0 z-10 flex flex-col items-center justify-center gap-3 text-sm text-[#8a8a8a]"
         style="background-color: {TERMINAL_BG_COLOR};"
       >
-        <button type="button" class="px-4 py-2 rounded bg-[#333] hover:bg-[#444] text-[#eee]" onclick={createChatTab}>
-          New Chat Tab <span class="ms-2 text-[#999]">⌘T</span>
+        <button type="button" class="px-4 py-2 rounded bg-[#333] hover:bg-[#444] text-[#eee]" onclick={createLauncherTab}>
+          New Tab <span class="ms-2 text-[#999]">⌘T</span>
         </button>
-        <button type="button" class="px-4 py-2 rounded bg-[#333] hover:bg-[#444] text-[#eee]" onclick={createTerminalTab}>
+        <button type="button" class="px-4 py-2 rounded bg-[#333] hover:bg-[#444] text-[#eee]" onclick={() => createTerminalTab()}>
           New Terminal Tab <span class="ms-2 text-[#999]">⇧⌘T</span>
         </button>
       </div>
