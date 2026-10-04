@@ -23,14 +23,19 @@
   let model = $state('');
   let busy = $state(false);
   let running = $state(false);
+  // claude_stop / claude_start の往復中。この間の再実行は、止める人のいないプロセスを作るので弾く
+  let starting = $state(false);
   let session = $state<SessionInfo | null>(null);
   let usage = $state<{ fiveHour: number; sevenDay: number } | null>(null);
   let logElement: HTMLDivElement;
   let editorElement: HTMLDivElement;
   let editor: any;
 
-  // プロセス ID。再起動のたびに増やし、古いプロセスの残りイベントを捨てる
+  // プロセス ID。再起動のたびに増やし、古いプロセスの残りイベントを捨てる。
+  // 初期値は claude_reset が返す「これまでに使われた最大の ID」(ウィンドウを開き直しても再利用しない)
   let processId = 0;
+  // claude_start の応答より先に claude_exit が届いた時に、running を true に戻さないための記録
+  let exitedId = 0;
   const unlisteners: UnlistenFn[] = [];
 
   function push(item: Item) {
@@ -48,65 +53,87 @@
   }
 
   async function startSession() {
-    if (running) {
-      await invoke('claude_stop', { id: processId });
-    }
-    processId += 1;
-    items = [];
-    session = null;
-    busy = false;
-
+    if (starting) return;
+    starting = true;
     try {
+      if (running) {
+        await invoke('claude_stop', { id: processId });
+        running = false;
+      }
+      processId += 1;
+      const id = processId;
+      items = [];
+      session = null;
+      busy = false;
+
       const started = await invoke<{ cwd: string }>('claude_start', {
-        id: processId,
+        id,
         cwd: cwdInput || null,
         model: model || null,
       });
       cwdInput = started.cwd;
-      running = true;
       note(`claude started in ${started.cwd}`);
-      editor?.focus();
+      if (exitedId !== id) {
+        running = true;
+        editor?.focus();
+      }
     } catch (e) {
       note(String(e), 'error');
+    } finally {
+      starting = false;
     }
   }
 
-  function write(payload: unknown) {
-    return invoke('claude_write', { id: processId, line: JSON.stringify(payload) }).catch((e) => {
+  async function write(payload: unknown): Promise<boolean> {
+    try {
+      await invoke('claude_write', { id: processId, line: JSON.stringify(payload) });
+      return true;
+    } catch (e) {
       note(String(e), 'error');
-    });
+      return false;
+    }
   }
 
-  function send() {
+  async function send() {
     const text = (editor?.getValue() ?? '').trim();
     if (!text || !running || busy) return;
     editor.setValue('', -1);
     busy = true;
     push({ kind: 'user', text });
-    write({ type: 'user', message: { role: 'user', content: text } });
+    const id = processId;
+    const written = await write({ type: 'user', message: { role: 'user', content: text } });
+    // 届かなかったメッセージには result が返らないので、ここで戻さないと以後送信できなくなる
+    if (!written && id === processId) busy = false;
   }
 
-  function respondPermission(item: Extract<Item, { kind: 'permission' }>, decision: 'allow' | 'deny') {
+  async function respondPermission(item: Extract<Item, { kind: 'permission' }>, decision: 'allow' | 'deny') {
     if (item.decision) return;
     item.decision = decision;
     const response =
       decision === 'allow'
         ? { behavior: 'allow', updatedInput: item.input }
         : { behavior: 'deny', message: 'The user denied this tool call.' };
-    write({
+    const written = await write({
       type: 'control_response',
       response: { subtype: 'success', request_id: item.requestId, response },
     });
+    // 応答が届かないと Claude Code は待ち続けるので、もう一度押せるように戻す
+    if (!written) item.decision = null;
   }
 
-  // 直前のストリーミング中の項目 (最終的な assistant メッセージで置き換える対象)
-  function lastStreaming(kind: 'text' | 'thinking') {
+  // 現在のターンのストリーミング中の項目。差分は最後のブロックに足し、
+  // 最終的な assistant メッセージは最初の未確定ブロックから順に確定させる
+  function streamingItem(kind: 'text' | 'thinking', which: 'first' | 'last') {
+    let found = null;
     for (let i = items.length - 1; i >= 0; i--) {
       const item = items[i];
-      if (item.kind === 'user') return null;
-      if (item.kind === kind && item.streaming) return item;
+      if (item.kind === 'user') break;
+      if (item.kind === kind && item.streaming) {
+        found = item;
+        if (which === 'last') break;
+      }
     }
-    return null;
+    return found;
   }
 
   function handleStreamEvent(event: any) {
@@ -118,12 +145,12 @@
     } else if (event.type === 'content_block_delta') {
       const delta = event.delta;
       if (delta?.type === 'text_delta') {
-        const target = lastStreaming('text');
+        const target = streamingItem('text', 'last');
         if (target) target.text += delta.text;
         else push({ kind: 'text', text: delta.text, streaming: true });
         scrollToBottom();
       } else if (delta?.type === 'thinking_delta') {
-        const target = lastStreaming('thinking');
+        const target = streamingItem('thinking', 'last');
         if (target) target.text += delta.thinking;
       }
     }
@@ -133,7 +160,7 @@
     for (const block of message.content ?? []) {
       if (block.type === 'text' || block.type === 'thinking') {
         const text = block.type === 'text' ? block.text : block.thinking;
-        const target = lastStreaming(block.type);
+        const target = streamingItem(block.type, 'first');
         if (target) {
           target.text = text;
           target.streaming = false;
@@ -314,12 +341,15 @@
       }),
       await listen<{ id: number; code: number | null }>('claude_exit', (event) => {
         if (event.payload.id !== processId) return;
+        exitedId = event.payload.id;
         running = false;
         busy = false;
         note(`claude exited (code ${event.payload.code ?? 'unknown'})`, event.payload.code === 0 ? 'info' : 'error');
       }),
     );
 
+    // listen の登録後に呼ぶ (前のページが残したプロセスの終了と、新しいプロセスの出力を取りこぼさない順)
+    processId = await invoke<number>('claude_reset');
     await startSession();
   });
 
@@ -349,7 +379,8 @@
     </select>
     <button
       type="button"
-      class="px-3 py-1 rounded bg-[#333] hover:bg-[#444] text-[#eee]"
+      class="px-3 py-1 rounded bg-[#333] hover:bg-[#444] text-[#eee] disabled:opacity-40"
+      disabled={starting}
       onclick={startSession}
     >{running ? 'Restart' : 'Start'}</button>
     <span class="shrink-0 w-2 h-2 rounded-full {busy ? 'bg-amber-400 animate-pulse' : running ? 'bg-emerald-500' : 'bg-[#555]'}"></span>

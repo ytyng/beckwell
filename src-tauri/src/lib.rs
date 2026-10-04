@@ -467,6 +467,15 @@ fn build_menu(app: &tauri::App) -> tauri::Result<tauri::menu::Menu<tauri::Wry>> 
         .build()
 }
 
+// フォーカス中の、メインウィンドウ以外のウィンドウ (JSON クライアント)
+fn focused_sub_window(app_handle: &AppHandle) -> Option<tauri::WebviewWindow> {
+    app_handle
+        .webview_windows()
+        .into_iter()
+        .find(|(label, w)| label != "main" && w.is_focused().unwrap_or(false))
+        .map(|(_, window)| window)
+}
+
 fn handle_menu_event(app_handle: &AppHandle, event: tauri::menu::MenuEvent) {
     let action = event.id().as_ref();
     match action {
@@ -476,12 +485,7 @@ fn handle_menu_event(app_handle: &AppHandle, event: tauri::menu::MenuEvent) {
             }
         }
         "close_tab" => {
-            // メインウィンドウ以外 (JSON クライアント) がフォーカス中なら、そのウィンドウを閉じる
-            let focused_other = app_handle
-                .webview_windows()
-                .into_iter()
-                .find(|(label, w)| label != "main" && w.is_focused().unwrap_or(false));
-            if let Some((_, window)) = focused_other {
+            if let Some(window) = focused_sub_window(app_handle) {
                 let _ = window.close();
                 return;
             }
@@ -499,7 +503,10 @@ fn handle_menu_event(app_handle: &AppHandle, event: tauri::menu::MenuEvent) {
             }
         }
         "new_tab" | "next_tab" | "prev_tab" => {
-            let _ = app_handle.emit("menu_action", action);
+            // JSON クライアントの操作中に、背後のメインウィンドウのタブが変わらないようにする
+            if focused_sub_window(app_handle).is_none() {
+                let _ = app_handle.emit("menu_action", action);
+            }
         }
         _ => {}
     }
@@ -577,6 +584,7 @@ pub fn run() {
             start_shell,
             close_shell,
             reset_shells,
+            claude_json::claude_reset,
             claude_json::claude_start,
             claude_json::claude_write,
             claude_json::claude_stop,
@@ -598,6 +606,9 @@ pub fn run() {
                         let _ = webview_window.show();
                         let _ = webview_window.set_focus();
                     }
+                }
+                tauri::RunEvent::Exit => {
+                    claude_json::stop_all_and_wait(app_handle);
                 }
                 _ => {}
             }
