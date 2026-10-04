@@ -110,7 +110,7 @@ Claude Code (`claude` コマンド) を stream-json モードで起動し、応�
 - ツールの実行に許可が必要な時は、Allow / Deny のボタンが表示されます
 - タブを閉じるとセッションは終了します
 
-`claude` コマンドがログインシェルの PATH から見つかる必要があります。
+`claude` コマンドがログインシェル (`$SHELL`) の PATH から見つかる必要があります。`$SHELL` は sh 互換 (zsh / bash など) を前提にしており、fish や tcsh では起動できません。
 
 ### ターミナルタブ
 

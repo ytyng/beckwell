@@ -62,7 +62,7 @@ cd src-tauri && cargo check
 - 終了は SIGTERM を送り、2 秒待って終わらなければ SIGKILL。SIGKILL だと claude が実行中のツールのコマンドを止められず、そのコマンドが残る。`claude_stop` / 全終了が作る終了待ちのスレッドは、アプリの終了時に全て join する
 - stdout が閉じてもプロセスが終了しているとは限らないので、stdout を読むスレッドは終了を確認できるまでプロセスを一覧に残す (その間もタブを閉じる・アプリを終了する、のどちらからも止められる)。2 秒待っても終わらなければ、そのスレッドが終了させる
 - `claude_exit` は、stdout を読むスレッドが自分でプロセスを一覧から取り除けた時だけ送る。`claude_stop` や全終了で止めたプロセスには送らないので、止めた側のフロントは自分で状態を更新する
-- `claude` はログインシェル (`$SHELL -lc 'exec claude "$@"'`) 経由で探す。PATH を `.zshrc` でしか通していない環境では見つからない
+- `claude` はログインシェル (`$SHELL -lc 'exec claude "$@"'`) 経由で探す。PATH を `.zshrc` でしか通していない環境では見つからない。`-lc` と `"$@"` は sh 互換のシェル (zsh / bash など) 前提で、fish や tcsh では起動できない
 
 ### ネイティブメニュー
 
@@ -96,6 +96,7 @@ macOS の WKWebView は初回描画まで白く、wry は `backgroundColor` を 
 - SIGHUP を無視して端末を握るプロセス (nohup 等) は残り、その場合 PTY の読み書きスレッドが残る
 - ターミナルタブを開くたびに `startupCommand` が実行される
 - チャットタブの Restart は、前のプロセスの終了を待たずに次を起動する (SIGTERM は送信済み)
+- チャットタブは `$SHELL` が sh 互換 (zsh / bash など) でないと claude を起動できない
 - チャットタブは、応答の中断と、権限確認の取り消し (`control_cancel_request`) に未対応
 - ターミナルタブごとに WebGL コンテキストを使うので、16 枚程度を超えると古いタブの描画が消えることがある
 
