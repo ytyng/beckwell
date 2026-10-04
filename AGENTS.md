@@ -97,9 +97,9 @@ targets:
 - 検証は `target::build_targets`。`ssh` と `kubernetes` はどちらか一方だけ。`-` で始まる値は拒否する (ssh / kubectl のオプションとして解釈され、`-oProxyCommand=...` なら任意のコマンドを実行できるため)
 - `agents` に無いエージェントは、新規タブの画面で選べない (`get_targets` が接続先ごとの `agents` を返し、`tab-spec.ts` の `agentChoices` が判定する)。`start_shell` / `agent_start` も `Target::check_agent` で断る。素のシェルは常に開ける
 - 設定を読めない時、新規タブの画面は理由を表示し、接続先はローカルだけになる。ローカルは既定値で使える
-- 手元で起動する `claude` / `ssh` / `kubectl` は、ログインシェル (`$SHELL -lc 'exec "$@"'`) 経由で探す。GUI アプリはシェルの PATH を引き継がないため
+- 手元で起動する `claude` / `codex` / `ssh` / `kubectl` も、対話ログインシェル (`-lic`) 経由にして探す (チャットタブは `target::launch_script`、リモートのターミナルタブは `pty_command` の `$SHELL -lic 'exec "$@"'`)。GUI から起動したアプリはシェルの PATH を引き継がず、PATH を `.zshrc` で通しているコマンドは非対話のログインシェル (`-lc`) では見つからないため。`pnpm tauri dev` はターミナルの PATH を引き継ぐので、この種の不具合は dev では再現しない。確かめる時は `env -i HOME=$HOME SHELL=$SHELL PATH=/usr/bin:/bin` のように PATH を落として実行する
 - Kubernetes の pod は `kubectl exec deploy/<名前>` に選ばせる
-- チャット (リモート): `ssh -T -o BatchMode=yes` / `kubectl exec -i` で、`target::remote_script` が作る sh スクリプトを実行する。スクリプトは作業ディレクトリへ移動し、対話ログインシェル (`-lic`) 経由でコマンドを exec する。PATH を `.zshrc` でしか通していないサーバーがあるため。rc ファイルの出力が JSON 行に混ざらないよう、rc の実行中は標準出力と標準エラーを捨て、exec の時に fd 3 / 4 から戻す
+- チャット (リモート): `ssh -T -o BatchMode=yes` / `kubectl exec -i` で、`target::launch_script` が作る sh スクリプトを実行する。スクリプトは作業ディレクトリへ移動し、対話ログインシェル (`-lic`) 経由でコマンドを exec する。PATH を `.zshrc` でしか通していないサーバーがあるため。rc ファイルの出力が JSON 行に混ざらないよう、rc の実行中は標準出力と標準エラーを捨て、exec の時に fd 3 / 4 から戻す。rc には標準入力も見せず (fd 5 に退避)、rc が `cd` しても exec の前に元のディレクトリへ戻る。途中は全て exec なので、起動したプロセスの PID が最後のプログラムの PID になる
 - bash 3.2 (macOS の `/bin/bash`) は対話ログインシェルの起動時に fd 3 以降を閉じる。スクリプトは先に fd 3 へ書けるかを試し、書けなければ非対話のログインシェル (`-lc`) で起動する。このため rc ファイルは 2 回実行される
 - リモートで作業ディレクトリの指定が無い時、`agent_start` は `cwd: null` を返す (相手に接続した時のディレクトリで、手元からは分からない)。チャットタブは cwd 欄を空のままにし、タイトルはエージェントが報告する作業ディレクトリ (Claude は init イベントの `cwd`、Codex は `thread/start` の応答の `cwd`) から付ける
 - ターミナル (リモート): PTY で `ssh -t` / `kubectl exec -it` を起動し、`target::remote_pty_script` が作る sh スクリプトを相手で実行する。スクリプトは作業ディレクトリへ移動し、選んだエージェント (`claude` / `codex`) を対話ログインシェル経由で実行し、それが終わるとログインシェルに移る。シェルが開いてからコマンドを打ち込む方法は取らない (ssh がパスワードやホスト鍵の確認を尋ねた時、先に送った入力がその応答として読まれるため)
@@ -148,7 +148,7 @@ Codex (`codex.ts`):
 - 終了は SIGTERM を送り、2 秒待って終わらなければ SIGKILL。SIGKILL だと claude が実行中のツールのコマンドを止められず、そのコマンドが残る。`agent_stop` / 全終了が作る終了待ちのスレッドは、アプリの終了時に全て join する
 - stdout が閉じてもプロセスが終了しているとは限らないので、stdout を読むスレッドは終了を確認できるまでプロセスを一覧に残す (その間もタブを閉じる・アプリを終了する、のどちらからも止められる)。2 秒待っても終わらなければ、そのスレッドが終了させる
 - `agent_exit` は、stdout を読むスレッドが自分でプロセスを一覧から取り除けた時だけ送る。`agent_stop` や全終了で止めたプロセスには送らないので、止めた側のフロントは自分で状態を更新する
-- ローカルの `claude` はログインシェル (`$SHELL -lc 'exec "$@"'`) 経由で探す。PATH を `.zshrc` でしか通していない環境では見つからない。`-lc` と `"$@"` は sh 互換のシェル (zsh / bash など) 前提で、fish や tcsh では起動できない
+- ローカルのエージェントも、接続先と同じ `target::launch_script` で起動する (「接続先」の節を参照)。sh 互換のシェル (zsh / bash など) 前提で、fish や tcsh では起動できない
 
 ### ネイティブメニュー
 
@@ -188,7 +188,7 @@ macOS の WKWebView は初回描画まで白く、wry は `backgroundColor` を 
 - チャットタブの Codex は、モデルの選択と、コマンド・ファイル変更以外の要求 (権限の追加、利用者への質問、MCP の入力要求) に未対応
 - macOS の接続先に ssh でチャットを開くと、claude が `Not logged in` になることがある。認証情報が Keychain にあり、ssh のセッションからは読めないため (ターミナルタブで `security unlock-keychain` してから claude を使うことはできる)
 - チャットタブの Restart は、前のプロセスの終了を待たずに次を起動する (SIGTERM は送信済み)
-- 手元の `$SHELL` が sh 互換 (zsh / bash など) でないと、チャットタブとリモートのターミナルタブを起動できない (`claude` / `ssh` / `kubectl` を `$SHELL -lc 'exec "$@"'` で起動するため)。ローカルのターミナルタブは `$SHELL -l -i` を直接起動するので動く。リモートのログインシェルも sh 互換が前提
+- 手元の `$SHELL` が sh 互換 (zsh / bash など) でないと、チャットタブとリモートのターミナルタブを起動できない (`claude` / `codex` / `ssh` / `kubectl` を、sh の構文を使うスクリプトで `$SHELL` 経由で起動するため)。ローカルのターミナルタブは `$SHELL -l -i` を直接起動するので動く。リモートのログインシェルも sh 互換が前提
 - チャットタブは、応答の中断と、権限確認の取り消し (`control_cancel_request`) に未対応
 - ターミナルタブごとに WebGL コンテキストを使うので、16 枚程度を超えると古いタブの描画が消えることがある
 

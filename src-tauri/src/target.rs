@@ -207,25 +207,28 @@ macro_rules! login_shell {
     };
 }
 
-// 接続先の側で argv を起動する sh スクリプト。
+// argv を起動する sh スクリプト (手元でも、接続先の側でも使う)。
 // PATH を .zshrc などの対話シェル用の rc ファイルでしか通していない環境があるので、対話ログインシェル (-lic) を経由する。
 // rc ファイルが出力するもの (バナーや「no job control」の警告) が JSON 行の中継に混ざらないよう、
 // rc の実行中は標準出力と標準エラーを捨て、コマンドを exec する時に fd 3 / 4 から元へ戻す。
+// 途中は全て exec で置き換えるので、このスクリプトを起動したプロセスの PID が、最後に起動するプログラムの PID になる
+// (アプリはその PID に SIGTERM を送る)。
 // ただし bash 3.2 (macOS の /bin/bash) は対話ログインシェルの起動時に fd 3 以降を閉じるので、
 // 先に fd 3 へ書けるかを試し、書けなければ非対話のログインシェル (-lc) にする
-fn remote_script(working_directory: Option<&str>, argv: &[String]) -> String {
+fn launch_script(working_directory: Option<&str>, argv: &[String]) -> String {
     let mut script = String::new();
     if let Some(directory) = working_directory {
         script.push_str(&format!("cd -- {} || exit 1\n", cd_argument(directory)));
     }
+    // rc には標準入力も見せない (rc が読むと、最初の JSON 行が失われる)。rc が cd しても、exec の前に元のディレクトリへ戻る
     script.push_str(concat!(
-        "exec 3>&1 4>&2 1>/dev/null 2>/dev/null\n",
+        "exec 3>&1 4>&2 5<&0 1>/dev/null 2>/dev/null </dev/null\n",
         "s=\"", login_shell!(), "\"\n",
         "if \"$s\" -lic ': >&3' </dev/null; then f=-lic\n",
         "elif \"$s\" -lc ': >&3' </dev/null; then f=-lc\n",
         "else echo \"cli-agent-chat: the login shell $s cannot start the command\" >&4; exit 1\n",
         "fi\n",
-        "exec \"$s\" \"$f\" 'exec \"$@\" 1>&3 2>&4 3>&- 4>&-' sh",
+        "exec \"$s\" \"$f\" 'cd -- \"$1\" 2>&4 || exit 1; shift; exec \"$@\" 0<&5 1>&3 2>&4 3>&- 4>&- 5<&-' sh \"$PWD\"",
     ));
     for arg in argv {
         script.push(' ');
@@ -280,27 +283,21 @@ fn local_shell() -> String {
 }
 
 // stdin / stdout をパイプで繋いで argv を起動するコマンド (チャットタブ用)。
-// GUI アプリはシェルの PATH を引き継がないので、手元で起動するもの (claude / ssh / kubectl) は
-// ログインシェル経由で探させる。exec で置き換えるので、子プロセスの PID は起動したプログラム自身を指す
+// GUI アプリはシェルの PATH を引き継がないので、手元で起動するもの (claude / codex / ssh / kubectl) も
+// launch_script で対話ログインシェル経由にする (開発時はターミナルの PATH を引き継ぐので、-lc でも見つかってしまう)。
+// スクリプトは最後まで exec で置き換えるので、子プロセスの PID は起動したプログラム自身を指す
 pub fn pipe_command(target: &Target, working_directory: Option<&str>, argv: &[String]) -> Command {
-    let mut command = Command::new(local_shell());
-    command.arg("-lc").arg("exec \"$@\"").arg("sh");
     let remote_command = vec![
         "sh".to_string(),
         "-c".to_string(),
-        remote_script(working_directory, argv),
+        launch_script(working_directory, argv),
     ];
-    match connector(target, false, &remote_command) {
-        Some(args) => {
-            command.args(args);
-        }
-        None => {
-            command.args(argv);
-            if let Some(directory) = working_directory {
-                command.current_dir(directory);
-            }
-        }
-    }
+    let script = match connector(target, false, &remote_command) {
+        Some(args) => launch_script(None, &args),
+        None => launch_script(working_directory, argv),
+    };
+    let mut command = Command::new("/bin/sh");
+    command.arg("-c").arg(script).env("SHELL", local_shell());
     command
 }
 
@@ -331,7 +328,8 @@ pub fn pty_command(target: &Target, agent: Agent) -> CommandBuilder {
     ];
     match connector(target, true, &remote_command) {
         Some(args) => {
-            command.args(["-lc", "exec \"$@\"", "sh"]);
+            // ssh / kubectl も対話ログインシェルの PATH で探す。端末に繋がっているので、rc の出力はそのまま見せる
+            command.args(["-lic", "exec \"$@\"", "sh"]);
             command.args(args);
         }
         None => {
@@ -421,7 +419,7 @@ mod tests {
     }
 
     #[test]
-    fn remote_script_runs_argv_and_hides_rc_output() {
+    fn launch_script_runs_argv_and_hides_rc_output() {
         // Arrange: rc ファイルの代わりに、標準出力と標準エラーへ書いてから argv を exec する偽のシェルを使う
         let dir = std::env::temp_dir().join(format!("cli-agent-chat-test-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
@@ -439,7 +437,7 @@ mod tests {
             std::fs::set_permissions(&fake_shell, std::fs::Permissions::from_mode(0o755)).unwrap();
         }
         let argv = strings(&["sh", "-c", "pwd -P; printf '%s|' \"$@\"; echo err >&2", "sh", "a b", "c'd"]);
-        let script = remote_script(Some(dir.to_str().unwrap()), &argv);
+        let script = launch_script(Some(dir.to_str().unwrap()), &argv);
 
         // Act
         let output = Command::new("sh")
@@ -459,7 +457,7 @@ mod tests {
 
     // 偽のシェルでは分からない、実際のシェルごとの差 (bash 3.2 は対話ログインシェルで fd 3 以降を閉じる) を確かめる
     #[test]
-    fn remote_script_works_with_real_login_shells() {
+    fn launch_script_works_with_real_login_shells() {
         // Arrange: rc ファイルの無い HOME を使い、利用者の rc に左右されないようにする
         let home = std::env::temp_dir().join(format!("cli-agent-chat-home-{}", std::process::id()));
         std::fs::create_dir_all(&home).unwrap();
@@ -471,7 +469,7 @@ mod tests {
         let run = |shell: &str, argv: &[&str]| {
             Command::new("sh")
                 .arg("-c")
-                .arg(remote_script(None, &strings(argv)))
+                .arg(launch_script(None, &strings(argv)))
                 .env("SHELL", shell)
                 .env("HOME", &home)
                 .env_remove("ZDOTDIR")
@@ -496,7 +494,7 @@ mod tests {
         // Act: SHELL が無い環境 (コンテナ) でも起動できる
         let without_shell = Command::new("sh")
             .arg("-c")
-            .arg(remote_script(None, &strings(&["sh", "-c", "printf out"])))
+            .arg(launch_script(None, &strings(&["sh", "-c", "printf out"])))
             .env_remove("SHELL")
             .env("HOME", &home)
             .output()
@@ -508,9 +506,9 @@ mod tests {
     }
 
     #[test]
-    fn remote_script_fails_when_working_directory_is_missing() {
+    fn launch_script_fails_when_working_directory_is_missing() {
         // Arrange
-        let script = remote_script(Some("/nonexistent/cli-agent-chat"), &strings(&["echo", "started"]));
+        let script = launch_script(Some("/nonexistent/cli-agent-chat"), &strings(&["echo", "started"]));
 
         // Act
         let output = Command::new("sh").arg("-c").arg(&script).output().unwrap();
@@ -518,6 +516,138 @@ mod tests {
         // Assert: 別のディレクトリで起動してしまわない
         assert!(!output.status.success());
         assert_eq!(String::from_utf8(output.stdout).unwrap(), "");
+    }
+
+    // GUI から起動したアプリと同じく、PATH に何も通っていない状態から、ログインシェルの rc が通す PATH でコマンドを見つける
+    #[test]
+    fn pipe_command_finds_local_command_through_interactive_login_shell() {
+        // Arrange: 対話シェルの rc (.zshrc) でだけ PATH を通す HOME を作る
+        let home = std::env::temp_dir().join(format!("cli-agent-chat-pipe-{}", std::process::id()));
+        let bin = home.join("bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        let tool = bin.join("cli-agent-chat-test-tool");
+        std::fs::write(&tool, "#!/bin/sh\nprintf 'tool:%s' \"$1\"\n").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&tool, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        std::fs::write(home.join(".zshrc"), "echo rc-banner\nexport PATH=\"$HOME/bin:$PATH\"\n").unwrap();
+        if !std::path::Path::new("/bin/zsh").exists() {
+            return;
+        }
+
+        // Act
+        let output = pipe_command(&Target::local(None), None, &strings(&["cli-agent-chat-test-tool", "a b"]))
+            .env_clear()
+            .env("HOME", &home)
+            .env("SHELL", "/bin/zsh")
+            .env("PATH", "/usr/bin:/bin")
+            .output()
+            .unwrap();
+
+        // Assert: rc の出力は混ざらず、コマンドの出力だけが届く
+        assert_eq!(String::from_utf8_lossy(&output.stdout), "tool:a b");
+        assert!(output.status.success());
+        std::fs::remove_dir_all(&home).unwrap();
+    }
+
+    // .zshrc でだけ PATH を通し、cd と標準入力の読み取りも行う HOME。bin に置いたコマンドが PATH から見つかる
+    fn home_with_interfering_rc(name: &str, commands: &[(&str, &str)]) -> std::path::PathBuf {
+        let home = std::env::temp_dir().join(format!("cli-agent-chat-{}-{}", name, std::process::id()));
+        let bin = home.join("bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        for (command, body) in commands {
+            let path = bin.join(command);
+            std::fs::write(&path, body).unwrap();
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+            }
+        }
+        std::fs::write(
+            home.join(".zshrc"),
+            "echo rc-banner\nexport PATH=\"$HOME/bin:$PATH\"\ncd /\nread -t 1 swallowed\n",
+        )
+        .unwrap();
+        std::fs::canonicalize(&home).unwrap()
+    }
+
+    fn run_with_stdin(mut command: Command, home: &std::path::Path, input: &str) -> (u32, std::process::Output) {
+        let mut child = command
+            .env_clear()
+            .env("HOME", home)
+            .env("SHELL", "/bin/zsh")
+            .env("PATH", "/usr/bin:/bin")
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        let pid = child.id();
+        {
+            use std::io::Write;
+            child.stdin.take().unwrap().write_all(input.as_bytes()).unwrap();
+        }
+        (pid, child.wait_with_output().unwrap())
+    }
+
+    // アプリは起動した子プロセスの PID に SIGTERM を送るので、最後に動くプログラムがその PID でなければならない。
+    // rc が cd や標準入力の読み取りをしても、作業ディレクトリと最初の入力行は保たれる
+    #[test]
+    fn pipe_command_keeps_pid_directory_and_stdin_for_local_target() {
+        if !std::path::Path::new("/bin/zsh").exists() {
+            return;
+        }
+        // Arrange
+        let home = home_with_interfering_rc("local", &[("report", "#!/bin/sh\necho \"$$|$(pwd -P)|$(cat)\"\n")]);
+        let command = pipe_command(&Target::local(None), Some(home.to_str().unwrap()), &strings(&["report"]));
+
+        // Act
+        let (pid, output) = run_with_stdin(command, &home, "first line\n");
+
+        // Assert
+        assert_eq!(
+            String::from_utf8_lossy(&output.stdout),
+            format!("{}|{}|first line\n", pid, home.to_string_lossy())
+        );
+        std::fs::remove_dir_all(&home).unwrap();
+    }
+
+    // リモートの経路では、手元のスクリプトの中に、接続先で実行するスクリプトが入れ子になる。
+    // 偽の ssh (引数を連結して sh に解釈させる。接続先のログインシェルの代わり) で、引用が 2 段を通って元に戻ることを確かめる
+    #[test]
+    fn pipe_command_passes_nested_script_through_ssh() {
+        if !std::path::Path::new("/bin/zsh").exists() {
+            return;
+        }
+        // Arrange
+        let home = home_with_interfering_rc(
+            "ssh",
+            &[
+                ("ssh", "#!/bin/sh\n[ \"$5\" = user@host ] || exit 9\nshift 5\nexec sh -c \"$*\"\n"),
+                ("report", "#!/bin/sh\necho \"$(pwd -P)|$1|$(cat)\"\n"),
+            ],
+        );
+        let target = Target {
+            name: "remote".to_string(),
+            connection: Connection::Ssh("user@host".to_string()),
+            working_directory: None,
+            agents: ALL_AGENTS.to_vec(),
+        };
+        let argument = "it's \"a\" $HOME `id` ; b";
+        let command = pipe_command(&target, Some(home.to_str().unwrap()), &strings(&["report", argument]));
+
+        // Act
+        let (_, output) = run_with_stdin(command, &home, "first line\n");
+
+        // Assert
+        assert_eq!(
+            String::from_utf8_lossy(&output.stdout),
+            format!("{}|{}|first line\n", home.to_string_lossy(), argument)
+        );
+        std::fs::remove_dir_all(&home).unwrap();
     }
 
     #[test]
