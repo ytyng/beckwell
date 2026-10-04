@@ -123,7 +123,7 @@ targets:
 - 終了は SIGTERM を送り、2 秒待って終わらなければ SIGKILL。SIGKILL だと claude が実行中のツールのコマンドを止められず、そのコマンドが残る。`claude_stop` / 全終了が作る終了待ちのスレッドは、アプリの終了時に全て join する
 - stdout が閉じてもプロセスが終了しているとは限らないので、stdout を読むスレッドは終了を確認できるまでプロセスを一覧に残す (その間もタブを閉じる・アプリを終了する、のどちらからも止められる)。2 秒待っても終わらなければ、そのスレッドが終了させる
 - `claude_exit` は、stdout を読むスレッドが自分でプロセスを一覧から取り除けた時だけ送る。`claude_stop` や全終了で止めたプロセスには送らないので、止めた側のフロントは自分で状態を更新する
-- `claude` はログインシェル (`$SHELL -lc 'exec claude "$@"'`) 経由で探す。PATH を `.zshrc` でしか通していない環境では見つからない。`-lc` と `"$@"` は sh 互換のシェル (zsh / bash など) 前提で、fish や tcsh では起動できない
+- ローカルの `claude` はログインシェル (`$SHELL -lc 'exec "$@"'`) 経由で探す。PATH を `.zshrc` でしか通していない環境では見つからない。`-lc` と `"$@"` は sh 互換のシェル (zsh / bash など) 前提で、fish や tcsh では起動できない
 
 ### ネイティブメニュー
 
@@ -159,7 +159,7 @@ macOS の WKWebView は初回描画まで白く、wry は `backgroundColor` を 
 - チャットタブの Codex には未対応 (新規タブの画面では選べない)
 - macOS の接続先に ssh でチャットを開くと、claude が `Not logged in` になることがある。認証情報が Keychain にあり、ssh のセッションからは読めないため (ターミナルタブで `security unlock-keychain` してから claude を使うことはできる)
 - チャットタブの Restart は、前のプロセスの終了を待たずに次を起動する (SIGTERM は送信済み)
-- チャットタブは `$SHELL` が sh 互換 (zsh / bash など) でないと claude を起動できない
+- 手元の `$SHELL` が sh 互換 (zsh / bash など) でないと、チャットタブとリモートのターミナルタブを起動できない (`claude` / `ssh` / `kubectl` を `$SHELL -lc 'exec "$@"'` で起動するため)。ローカルのターミナルタブは `$SHELL -l -i` を直接起動するので動く。リモートのログインシェルも sh 互換が前提
 - チャットタブは、応答の中断と、権限確認の取り消し (`control_cancel_request`) に未対応
 - ターミナルタブごとに WebGL コンテキストを使うので、16 枚程度を超えると古いタブの描画が消えることがある
 
