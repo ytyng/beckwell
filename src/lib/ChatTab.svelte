@@ -259,11 +259,16 @@
     startSession(sessionId);
   }
 
+  // /resume の一覧を待っている要求の番号。待つ間に別のメッセージを送ったら進めて、古い要求を無効にする
+  let sessionPickerRequest = 0;
+
   // /resume: 過去のセッションの一覧を、会話の途中でも出す
   async function openSessionPicker() {
     const id = processId;
+    const request = ++sessionPickerRequest;
     await loadPastSessions(id);
-    if (id !== processId) return;
+    // 一覧を待つ間に起動し直したか、別のメッセージを送っていたら、後から一覧を開かない
+    if (id !== processId || request !== sessionPickerRequest) return;
     if (pastSessions.length === 0) {
       note('No previous sessions in this directory');
       return;
@@ -273,9 +278,10 @@
   }
 
   // モデルの選択欄を変えた時。起動中に切り替えられるエージェントでは、その場で切り替える
-  // (切り替えられないエージェントと起動前は、次の起動で使う)
+  // (切り替えられないエージェントと起動前は、次の起動で使う)。
+  // ready を待たない。書き込みは直列なので、過去の会話を並べている間に変えても、次のメッセージより先に届く
   function changeModel() {
-    if (running && ready) protocol?.setModel?.(model);
+    if (running) protocol?.setModel?.(model);
   }
 
   async function send() {
@@ -289,6 +295,7 @@
       return;
     }
     sessionPickerOpen = false;
+    sessionPickerRequest++;
     busy = true;
     push({ kind: 'user', text });
     await protocol.send(text);
