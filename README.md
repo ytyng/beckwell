@@ -40,7 +40,7 @@ Claude Code などの CLI エージェントを使いやすくするための Ta
 ## 開発環境のセットアップ
 
 ### 必要な環境
-- Node.js (v18 以降)
+- Node.js (v22.12 以降)
 - Rust (最新版)
 - RobotoMono Nerd Font (フォントファイルが static/fonts/ に含まれています)
 
