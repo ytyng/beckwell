@@ -57,11 +57,12 @@ pgrep -P "$(pgrep -f target/debug/cli-agent-chat | head -1)"  # アプリの子�
 - `src/lib/NewTab.svelte`: 新規タブの画面。接続先・画面・起動するものを選ぶ (矢印キーと Enter で操作できる)
 - `src/lib/tab-spec.ts`: 新規タブで選ぶ内容 (`TabSpec`) の型、選べる組み合わせ、前回の選択の保存
 - `src/lib/ChatTab.svelte`: チャットタブ 1 つぶんの画面。自分の入力欄とエージェントのプロセスを持つ。通信の解釈は `src/lib/chat/` に任せる
-- `src/lib/chat/`: エージェントごとの通信の解釈。`types.ts` (画面に並べる `Item`、`ChatHost`、`ChatProtocol`)、`claude.ts` (stream-json)、`codex.ts` (app-server の JSON-RPC)、`index.ts` (エージェントからの選択)、`markdown.ts` (会話の Markdown を HTML にする)、`Markdown.svelte` (その表示)
+- `src/lib/chat/`: エージェントごとの通信の解釈。`types.ts` (画面に並べる `Item`、`ChatHost`、`ChatProtocol`)、`claude.ts` (stream-json)、`claude-sessions.ts` (Claude Code がディスクに残したセッションの記録の解釈)、`codex.ts` (app-server の JSON-RPC)、`index.ts` (エージェントからの選択)、`markdown.ts` (会話の Markdown を HTML にする)、`Markdown.svelte` (その表示)
 - `src/lib/terminal-session.ts`: ターミナルタブ 1 つぶんの xterm (アダプティブレンダリング、リサイズ、スクロールポーリング、リンク、入力キュー)
 - `src/lib/show-window.ts`: 初回描画後にウィンドウを表示する処理
 - `src-tauri/src/lib.rs`: PTY セッション管理、ネイティブメニュー、設定ファイル読み込み
 - `src-tauri/src/agent_process.rs`: チャットタブのエージェントの子プロセスの起動・中継・終了 (JSON の中身は解釈しない)
+- `src-tauri/src/claude_sessions.rs`: Claude Code の過去のセッションの記録を、接続先の側で読む (JSON の中身は解釈しない)
 - `src-tauri/src/target.rs`: 接続先 (ローカル / SSH / Kubernetes) の設定の検証と、接続先ごとのコマンドの組み立て
 - 設定ファイル: `~/.config/cli-agent-chat/config.yaml` (`startupCommand`、`workingDirectory`、`targets`、`startupTab`)。環境変数 `CLI_AGENT_CHAT_CONFIG` で別のパスを読ませられる
 
@@ -139,6 +140,15 @@ Codex (`codex.ts`):
 - 承認は、サーバーからの要求 `item/commandExecution/requestApproval` / `item/fileChange/requestApproval` で届く。Allow は `accept`、Deny は `decline` (コマンドの要求で `availableDecisions` に `decline` が無い時は `cancel`) を返す。未対応の要求にはエラーを返す
 - プロトコルの定義は `codex app-server generate-json-schema --out <dir>` で出せる
 
+過去のセッションの続き:
+
+- チャットタブは、エージェントが `ready` になると `ChatProtocol.listSessions()` で起動したディレクトリの過去のセッションを引き、会話が始まるまで (画面の項目が注記だけの間) 一覧を出す。選ぶと、プロセスを起動し直す (`startSession(resume)`)
+- Claude: `agent_start` の `resume` が `claude --resume <ID>` になる。stream-json は過去の会話を送ってこないので、一覧も会話も、Claude Code がディスクに残した記録 (`${CLAUDE_CONFIG_DIR:-~/.claude}/projects/<作業ディレクトリの英数字以外を - にした名前>/<ID>.jsonl`) から読む
+- 記録は Rust の `claude_sessions` コマンドが読む。`agent_start` と同じ `target::pipe_command` で sh スクリプトを実行するので、リモートの接続先でも同じ経路になる (1 回ごとにログインシェルの起動を挟む)。フロントは `agent_start` と同じ `cwd` を渡す。20 秒で打ち切る
+- 一覧のスクリプトは、新しい 30 件について `@@session <ID> <更新時刻>` の行と、題になる行 (`custom-title` / `ai-title` / `last-prompt` の、それぞれ最後のもの。4000 文字を超える行は除く) を出す。題はこの順に優先する (`claude-sessions.ts` の `parseSessionList`)
+- 会話のスクリプトは、利用者とアシスタントの行のうち 60000 文字以下のものを、最後の 800 行だけ出す (貼り付けた画像などの巨大な行と、長い会話の古い部分は出ない)。`claude.ts` はこれを通常のメッセージと同じ処理で画面の項目にし、並べ終えてから `ready` にする
+- Codex: 一覧は `thread/list` (起動したスレッドの `cwd` で絞る)、続きは `thread/start` の代わりに `thread/resume` を送り、応答の `thread.turns` を画面の項目にする。記録のファイルは読まない
+
 Markdown の表示 (`markdown.ts`):
 
 - 利用者のメッセージとエージェントの応答 (`user` / `text` の項目) を、marked で HTML にして `{@html}` で差し込む。思考・ツールの入出力・注記は素の文字のまま
@@ -153,7 +163,7 @@ Markdown の表示 (`markdown.ts`):
 
 - プロセス ID はタブ ID とは別の連番で、ページ (`+page.svelte`) が採番して各 `ChatTab` に渡す (`agent_start` が返る前に届くイベントを振り分けるため)。Restart のたびに新しい ID を使い、古いプロセスの残りイベントは ID の不一致で捨てる。`agent_event` などは全タブに届くので、各 `ChatTab` が自分の ID のものだけを拾う
 - フロントの初期化時に `agent_reset` を呼ぶ。残っているプロセスを全て終了させて世代を進め、これまでに使われた最大の ID と世代を返す。フロントはその次の ID から採番する
-- フロントは世代を `agent_start(id, generation, target, agent, cwd, model)` に添え、Rust は世代が違う要求 (再読み込み前のページが送ったもの) を拒否する。ターミナルタブの `start_shell(id, generation)` と同じ考え方
+- フロントは世代を `agent_start(id, generation, target, agent, cwd, model, resume)` に添え、Rust は世代が違う要求 (再読み込み前のページが送ったもの) を拒否する。ターミナルタブの `start_shell(id, generation)` と同じ考え方
 - `agent_start` は世代の検査から一覧への登録までロックを握る。起動と登録の間に全終了が走ると、一覧に無いプロセスを止められないため
 - プロセスを止める経路: `agent_stop` (タブを閉じた時の `ChatTab` の `onDestroy` と、Restart)、`agent_reset` (ページ初期化)、`RunEvent::Exit` (アプリ終了)。タブを閉じた時に `agent_start` の応答待ちだった場合は、応答を受けた `ChatTab` が止める
 - 終了は SIGTERM を送り、2 秒待って終わらなければ SIGKILL。SIGKILL だと claude が実行中のツールのコマンドを止められず、そのコマンドが残る。`agent_stop` / 全終了が作る終了待ちのスレッドは、アプリの終了時に全て join する
@@ -201,6 +211,8 @@ macOS の WKWebView は初回描画まで白く、wry は `backgroundColor` を 
 - チャットタブの Restart は、前のプロセスの終了を待たずに次を起動する (SIGTERM は送信済み)
 - 手元の `$SHELL` が sh 互換 (zsh / bash など) でないと、チャットタブとリモートのターミナルタブを起動できない (`claude` / `codex` / `ssh` / `kubectl` を、sh の構文を使うスクリプトで `$SHELL` 経由で起動するため)。ローカルのターミナルタブは `$SHELL -l -i` を直接起動するので動く。リモートのログインシェルも sh 互換が前提
 - チャットタブのコードブロックに、構文の色付けは無い
+- チャットタブで続きから始めたセッションは、長い会話の古い部分と、巨大な行 (画像を貼ったメッセージ、長いツールの結果) が画面に出ない。エージェントの側の文脈には残っている
+- Claude の過去のセッションの一覧は、作業ディレクトリのパスに ASCII 以外の文字があると出ないことがある (記録のディレクトリ名を sh で組み立てていて、Claude Code の名前の付け方と文字の数え方が違う)
 - チャットタブは、応答の中断と、権限確認の取り消し (`control_cancel_request`) に未対応
 - ターミナルタブごとに WebGL コンテキストを使うので、16 枚程度を超えると古いタブの描画が消えることがある
 

@@ -1,5 +1,5 @@
 // Codex の app-server (`codex app-server`) の解釈。stdio の JSON-RPC (改行区切り、`jsonrpc` フィールドは無い)
-import { stringifyContent, type ChatHost, type ChatProtocol, type PermissionDecision, type PermissionItem } from './types';
+import { stringifyContent, type ChatHost, type ChatProtocol, type PermissionDecision, type PermissionItem, type ProtocolOptions, type SessionSummary } from './types';
 
 type ResponseHandler = { onResult: (result: any) => void; onError?: (message: string) => void };
 
@@ -7,12 +7,16 @@ type ResponseHandler = { onResult: (result: any) => void; onError?: (message: st
 type PendingApproval = { declineDecision: string };
 
 const JSONRPC_METHOD_NOT_FOUND = -32601;
+// 一覧に出すスレッドの数
+const SESSION_LIST_LIMIT = 30;
 
-export function createCodexProtocol(host: ChatHost): ChatProtocol {
+export function createCodexProtocol(host: ChatHost, options: ProtocolOptions): ChatProtocol {
   let nextRequestId = 1;
   const responseHandlers = new Map<number, ResponseHandler>();
   const pendingApprovals = new Map<string | number, PendingApproval>();
   let threadId: string | null = null;
+  // スレッドの作業ディレクトリ (過去のスレッドを、同じディレクトリのものに絞るのに使う)
+  let threadCwd: string | null = null;
   // スレッド全体のトークン数の累計と、現在のターンを始めた時の値 (差がそのターンで使った量)
   let totalTokens = 0;
   let turnStartTokens = 0;
@@ -128,6 +132,23 @@ export function createCodexProtocol(host: ChatHost): ChatProtocol {
     }
   }
 
+  // 続きから始めたスレッドの、それまでの会話を画面に並べる
+  function showHistory(turns: any[]) {
+    for (const turn of turns) {
+      for (const item of turn.items ?? []) {
+        if (item.type === 'userMessage') {
+          const text = (item.content ?? [])
+            .filter((input: any) => input?.type === 'text')
+            .map((input: any) => input.text)
+            .join('\n');
+          if (text) host.push({ kind: 'user', text });
+        } else {
+          handleItemCompleted(item);
+        }
+      }
+    }
+  }
+
   function handleNotification(method: string, params: any) {
     // 同じ接続に別のスレッド (サブエージェントなど) の通知が届いても、自分のスレッドの画面には出さない
     if (threadId && typeof params.threadId === 'string' && params.threadId !== threadId) return;
@@ -225,11 +246,16 @@ export function createCodexProtocol(host: ChatHost): ChatProtocol {
             if (!(await host.write({ method: 'initialized' }))) return;
             // 承認の方針・サンドボックス・モデルは渡さず、相手の設定の既定に従う
             request(
-              'thread/start',
-              {},
+              options.resume ? 'thread/resume' : 'thread/start',
+              options.resume ? { threadId: options.resume } : {},
               {
                 onResult: (result) => {
                   threadId = result.thread?.id ?? null;
+                  threadCwd = result.cwd ?? null;
+                  if (options.resume) {
+                    showHistory(result.thread?.turns ?? []);
+                    host.note(`resumed session ${threadId}`);
+                  }
                   const sandbox = result.sandbox?.type ?? '';
                   host.setSession({
                     sessionId: threadId ?? '',
@@ -246,6 +272,34 @@ export function createCodexProtocol(host: ChatHost): ChatProtocol {
           onError: fail,
         },
       );
+    },
+
+    listSessions() {
+      return new Promise<SessionSummary[]>((resolve, reject) => {
+        request(
+          'thread/list',
+          {
+            limit: SESSION_LIST_LIMIT,
+            sortKey: 'updated_at',
+            // 対話で使ったスレッドだけにする (codex exec やサブエージェントのものは出さない)
+            sourceKinds: ['cli', 'vscode', 'appServer'],
+            ...(threadCwd ? { cwd: threadCwd } : {}),
+          },
+          {
+            onResult: (result) =>
+              resolve(
+                (result.data ?? [])
+                  .filter((thread: any) => thread.id !== threadId)
+                  .map((thread: any) => ({
+                    id: thread.id,
+                    title: String(thread.name || thread.preview || '').trim(),
+                    updatedAt: typeof thread.updatedAt === 'number' ? thread.updatedAt : null,
+                  })),
+              ),
+            onError: (message) => reject(new Error(message)),
+          },
+        );
+      });
     },
 
     handleMessage(message: any) {

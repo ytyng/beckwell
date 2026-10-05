@@ -18,6 +18,17 @@ export type SessionInfo = { sessionId: string; model: string; detail: string };
 
 export type ModelChoice = { value: string; label: string };
 
+// 続きから始められる過去のセッション。updatedAt は秒 (分からなければ null)
+export type SessionSummary = { id: string; title: string; updatedAt: number | null };
+
+// プロトコルを作る時に渡すもの
+export type ProtocolOptions = {
+  // 続きから始めるセッションの ID。新しく始める時は null
+  resume: string | null;
+  // Claude Code がディスクに残したセッションの記録を読む。sessionId が null なら一覧、あればその会話
+  readClaudeSessions(sessionId: string | null): Promise<string>;
+};
+
 // ChatTab がプロトコルに渡す、画面と子プロセスへの口
 export type ChatHost = {
   // 現在のセッションの項目 (Svelte の $state。見つけた項目を書き換えれば画面に反映される)
@@ -40,8 +51,10 @@ export type ChatHost = {
 
 // エージェントごとの通信の解釈
 export type ChatProtocol = {
-  // 子プロセスが起動した直後に呼ばれる
+  // 子プロセスが起動した直後に呼ばれる。続きから始める時は、それまでの会話を画面に並べる
   start(): void;
+  // 起動したディレクトリで続きから始められる、過去のセッション (新しい順)。ready になってから呼ぶ
+  listSessions(): Promise<SessionSummary[]>;
   // 子プロセスが stdout に書いた JSON 1 行ぶん
   handleMessage(message: any): void;
   // 利用者のメッセージを送る (画面への追加と busy の設定は ChatTab が済ませている)

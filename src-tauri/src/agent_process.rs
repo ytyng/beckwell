@@ -7,7 +7,7 @@ use std::process::{Child, ChildStdin, ExitStatus, Stdio};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
-use crate::target::Agent;
+use crate::target::{Agent, Target};
 use tauri::{AppHandle, Emitter, Manager};
 
 // 終了を促してから強制終了に切り替えるまでの猶予
@@ -160,8 +160,28 @@ fn for_each_line(reader: impl std::io::Read, mut on_line: impl FnMut(String)) {
     }
 }
 
+// 起動するディレクトリ。cwd が空なら接続先の workingDirectory。それも無ければ、ローカルはホーム、
+// リモートは None (相手に接続した時のディレクトリ)
+pub fn resolve_cwd(target: &Target, cwd: Option<String>) -> Result<Option<String>, String> {
+    let cwd = cwd
+        .filter(|s| !s.trim().is_empty())
+        .or_else(|| target.working_directory.clone());
+    if !target.is_local() {
+        // リモートのディレクトリは手元からは確かめられない。無ければ起動用のスクリプトの cd が失敗する
+        return Ok(cwd);
+    }
+    let cwd = cwd
+        .or_else(|| dirs::home_dir().map(|p| p.to_string_lossy().into_owned()))
+        .ok_or("Could not determine the working directory")?;
+    let cwd = crate::target::expand_home(&cwd);
+    if !std::path::Path::new(&cwd).is_dir() {
+        return Err(format!("Working directory does not exist: {}", cwd));
+    }
+    Ok(Some(cwd))
+}
+
 // エージェントを起動する。target は接続先の名前 (省略時はローカル)。
-// cwd が空なら接続先の workingDirectory。それも無ければ、ローカルはホーム、リモートは接続した時のディレクトリ
+// resume は続きから始めるセッションの ID (Claude だけが使う。Codex はフロントが thread/resume を送る)
 #[tauri::command]
 pub async fn agent_start(
     id: u32,
@@ -170,29 +190,15 @@ pub async fn agent_start(
     agent: Option<Agent>,
     cwd: Option<String>,
     model: Option<String>,
+    resume: Option<String>,
     app_handle: AppHandle,
 ) -> Result<AgentStarted, String> {
     let agent = agent.unwrap_or(Agent::Claude);
     let (target, _config) = super::resolve_target(target.as_deref())?;
     target.check_agent(agent)?;
-    let cwd = cwd
-        .filter(|s| !s.trim().is_empty())
-        .or_else(|| target.working_directory.clone());
-    let cwd = if target.is_local() {
-        let cwd = cwd
-            .or_else(|| dirs::home_dir().map(|p| p.to_string_lossy().into_owned()))
-            .ok_or("Could not determine the working directory")?;
-        let cwd = crate::target::expand_home(&cwd);
-        if !std::path::Path::new(&cwd).is_dir() {
-            return Err(format!("Working directory does not exist: {}", cwd));
-        }
-        Some(cwd)
-    } else {
-        // リモートのディレクトリは手元からは確かめられない。無ければ起動用のスクリプトの cd が失敗する
-        cwd
-    };
+    let cwd = resolve_cwd(&target, cwd)?;
 
-    let argv = agent_argv(agent, model)?;
+    let argv = agent_argv(agent, model, resume)?;
 
     let state = app_handle.state::<AgentState>();
     // 世代の検査から登録までロックを握り続ける。起動してから登録するまでの間に stop_all
@@ -279,7 +285,7 @@ pub async fn agent_start(
 }
 
 // エージェントを JSON でやりとりするモードで起動するコマンド
-fn agent_argv(agent: Agent, model: Option<String>) -> Result<Vec<String>, String> {
+fn agent_argv(agent: Agent, model: Option<String>, resume: Option<String>) -> Result<Vec<String>, String> {
     let model = model.filter(|m| !m.trim().is_empty());
     let argv: Vec<&str> = match agent {
         Agent::Claude => vec![
@@ -302,6 +308,11 @@ fn agent_argv(agent: Agent, model: Option<String>) -> Result<Vec<String>, String
     if let (Agent::Claude, Some(model)) = (agent, model) {
         argv.push("--model".into());
         argv.push(model);
+    }
+    if let (Agent::Claude, Some(session_id)) = (agent, resume) {
+        crate::claude_sessions::check_session_id(&session_id)?;
+        argv.push("--resume".into());
+        argv.push(session_id);
     }
     Ok(argv)
 }

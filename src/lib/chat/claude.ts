@@ -1,7 +1,8 @@
 // Claude Code の stream-json (`claude -p --input-format stream-json --output-format stream-json`) の解釈
-import { stringifyContent, type ChatHost, type ChatProtocol, type PermissionDecision, type PermissionItem } from './types';
+import { parseHistory, parseSessionList, userText } from './claude-sessions';
+import { stringifyContent, type ChatHost, type ChatProtocol, type PermissionDecision, type PermissionItem, type ProtocolOptions } from './types';
 
-export function createClaudeProtocol(host: ChatHost): ChatProtocol {
+export function createClaudeProtocol(host: ChatHost, options: ProtocolOptions): ChatProtocol {
   // 現在のターンのストリーミング中の項目。差分は最後のブロックに足し、
   // 最終的な assistant メッセージは最初の未確定ブロックから順に確定させる
   function streamingItem(kind: 'text' | 'thinking', which: 'first' | 'last') {
@@ -95,10 +96,41 @@ export function createClaudeProtocol(host: ChatHost): ChatProtocol {
     host.note(`Unsupported control_request: ${request?.subtype}`, 'error');
   }
 
+  // 続きから始めるセッションの、それまでの会話を画面に並べる (stream-json は過去の会話を送ってこない)
+  async function showHistory(sessionId: string) {
+    try {
+      const entries = parseHistory(await options.readClaudeSessions(sessionId));
+      for (const entry of entries) {
+        if (entry.type === 'assistant') {
+          handleAssistant(entry.message);
+        } else if (entry.type === 'compacted') {
+          host.note('(context compacted)');
+        } else {
+          const text = userText(entry.message.content);
+          if (text) host.push({ kind: 'user', text });
+          handleUser(entry.message);
+        }
+      }
+      // 結果が記録に無いツール (中断されたもの、長すぎて読まなかったもの) を、実行中に見せない
+      for (const item of host.items) {
+        if (item.kind === 'tool_use' && item.result === null) item.result = '(no result in the session record)';
+      }
+      host.note(`resumed session ${sessionId}`);
+    } catch (e) {
+      host.note(`Could not read the session record: ${e}`, 'error');
+    }
+  }
+
   return {
     // stream-json は起動直後からメッセージを受け付ける (init イベントは最初のメッセージの後に届く)
-    start() {
+    async start() {
+      // 過去の会話を並べ終えるまで送信させない (途中で送ると、新しいメッセージの後ろに過去の会話が並ぶ)
+      if (options.resume) await showHistory(options.resume);
       host.setReady(true);
+    },
+
+    async listSessions() {
+      return parseSessionList(await options.readClaudeSessions(null));
     },
 
     handleMessage(event: any) {
