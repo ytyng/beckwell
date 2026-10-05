@@ -30,12 +30,18 @@ fn status(directory: &Path, home: &Path) -> bool {
         .unwrap_or(false)
 }
 
-// 書き込む先の個人用の設定。作業ディレクトリに近い既存のファイル、無ければ作業ディレクトリに新しく作る
+// 書き込む先の個人用の設定。今の値を決めている設定があるディレクトリのものにする
+// (それより遠いファイルに書いても、近い側の設定が勝って無効にならない)。
+// 値を決めているのが利用者の設定か、どこにも無い時は、近い既存のファイル。それも無ければ作業ディレクトリに作る
 fn local_settings_path(directory: &Path) -> PathBuf {
+    let has_value = |d: &&Path| {
+        read_enabled(&d.join(LOCAL_SETTINGS)).is_some() || read_enabled(&d.join(PROJECT_SETTINGS)).is_some()
+    };
     ancestors(directory)
-        .map(|d| d.join(LOCAL_SETTINGS))
-        .find(|path| path.is_file())
-        .unwrap_or_else(|| directory.join(LOCAL_SETTINGS))
+        .find(has_value)
+        .or_else(|| ancestors(directory).find(|d| d.join(LOCAL_SETTINGS).is_file()))
+        .unwrap_or(directory)
+        .join(LOCAL_SETTINGS)
 }
 
 // 個人用の設定に sandbox.enabled = false を書く。他のキーは残す
@@ -152,6 +158,24 @@ mod tests {
         assert_eq!(path, project.join(LOCAL_SETTINGS));
         assert!(!status(&subdirectory, &home));
         assert!(!subdirectory.join(".claude").exists());
+    }
+
+    #[test]
+    fn disable_overrides_a_nearer_shared_setting_than_an_existing_local_file() {
+        // Arrange
+        let (project, home) = fixture("nearer");
+        let subdirectory = project.join("a");
+        std::fs::create_dir_all(subdirectory.join(".claude")).unwrap();
+        std::fs::write(project.join(LOCAL_SETTINGS), "{\"permissions\":{}}").unwrap();
+        write_enabled(subdirectory.join(PROJECT_SETTINGS), true);
+
+        // Act
+        let path = disable(&subdirectory).unwrap();
+
+        // Assert
+        assert_eq!(path, subdirectory.join(LOCAL_SETTINGS));
+        assert!(!status(&subdirectory, &home));
+        assert_eq!(std::fs::read_to_string(project.join(LOCAL_SETTINGS)).unwrap(), "{\"permissions\":{}}");
     }
 
     #[test]

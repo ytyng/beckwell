@@ -155,7 +155,7 @@ sandbox の状態 (ローカルの Claude だけ):
 - ヘッダーに `Sandbox` / `No Sandbox` を出す。値は `claude_sandbox_status` が設定ファイルの `sandbox.enabled` から読む。探す順は、cwd とその上の 4 階層まで (近い順) の `.claude/settings.local.json` → `.claude/settings.json`、最後に `~/.claude/settings.json` で、最初に見つかった値。どこにも無ければ無効として扱う。stream-json の init イベントには sandbox の状態が無い
 - この探し方は `~/home-files/rust/claude-code-sandbox-status` に合わせたもので、Claude Code 自身の設定の解決とは一致しないことがある (managed settings と `CLAUDE_CONFIG_DIR` は見ていない)
 - 設定は Claude Code の外 (ターミナルの `/sandbox`、定期的に有効へ戻すツール) からも変わるので、起動した時・応答が終わった時・タブが前面に出た時に読み直す
-- `Sandbox` をクリックすると、`claude_sandbox_disable` が、cwd に近い既存の `.claude/settings.local.json` (無ければ `<cwd>/.claude/settings.local.json` を作る) に `sandbox.enabled = false` を書き (他のキーは残す。JSON として読めないファイルは上書きしない。別名で書いてから置き換える)、同じセッションの続き (`--resume`。まだ会話が無ければ新しいセッション) としてプロセスを起動し直す。起動済みの claude が設定の変更を拾うかは確かめていないので、起動時に読ませている
+- `Sandbox` をクリックすると、`claude_sandbox_disable` が、今の値を決めている設定と同じディレクトリの `.claude/settings.local.json` (値を決めているのが `~/.claude/settings.json` の時は、cwd に近い既存の `.claude/settings.local.json`。無ければ `<cwd>/.claude/settings.local.json` を作る) に `sandbox.enabled = false` を書き (他のキーは残す。JSON として読めないファイルは上書きしない。別名で書いてから置き換える)、同じセッションの続き (`--resume`。まだ会話が無ければ新しいセッション) としてプロセスを起動し直す。起動済みの claude が設定の変更を拾うかは確かめていないので、起動時に読ませている
 - 応答待ちの間は押せない (起動し直すと、実行中のターンが止まる)
 - リモートの接続先は、設定ファイルが手元に無いので対象外
 
