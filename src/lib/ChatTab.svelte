@@ -100,6 +100,7 @@
   // プロセス id との通信に使う口。再起動後に、前のプロセスの応答が今の画面の状態を書き換えないようにする
   function createHost(id: number): ChatHost {
     const current = () => id === processId;
+    let writeQueue: Promise<boolean> = Promise.resolve(true);
     return {
       // 再起動後に、前のプロセスの処理の続き (記録の読み出しの後など) が今の画面の項目を書き換えないよう、空を見せる
       get items() {
@@ -108,15 +109,21 @@
       push: (item) => current() && push(item),
       note: (text, level) => current() && note(text, level),
       scrollToBottom: () => current() && scrollToBottom(),
-      async write(payload) {
-        if (!current()) return false;
-        try {
-          await invoke('agent_write', { id, line: JSON.stringify(payload) });
-          return true;
-        } catch (e) {
-          if (current()) note(String(e), 'error');
-          return false;
-        }
+      // Tauri の invoke は並行に投げると到着順が保証されないので、前の書き込みが終わってから次を投げる
+      // (モデルを切り替えた直後に送ったメッセージが、切り替えより先に届かないようにする)
+      write(payload) {
+        const written = writeQueue.then(async () => {
+          if (!current()) return false;
+          try {
+            await invoke('agent_write', { id, line: JSON.stringify(payload) });
+            return true;
+          } catch (e) {
+            if (current()) note(String(e), 'error');
+            return false;
+          }
+        });
+        writeQueue = written;
+        return written;
       },
       setBusy: (value) => current() && (busy = value),
       setReady: (value) => {

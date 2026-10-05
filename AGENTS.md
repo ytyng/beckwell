@@ -135,6 +135,7 @@ Claude (`claude.ts`):
 - 起動直後に `control_request` の `initialize` を送る。応答に、使えるスラッシュコマンド (スキルを含む。`name` / `description` / `argumentHint`) とモデルの一覧が入っている。init イベントにも `slash_commands` はあるが、最初のメッセージを送るまで届かない。`initialize` を送った後も、権限確認は `can_use_tool` で届く
 - スラッシュコマンドは、利用者のメッセージとしてそのまま送れば Claude Code が処理する (`/model <名前>`、`/compact`、`/context`、`/usage`、`/clear`、スキル)。結果はアシスタントの応答として届く。存在しないコマンドは、ただの文章としてモデルに渡る
 - `/clear` を送ると `conversation_reset` が届くので、画面の項目を消す。新しいセッション ID は次の init イベントで届く
+- `ChatHost.write` は、前の書き込みが終わってから次を投げる (invoke は並行に投げると到着順が保証されない)
 - モデルの選択欄を起動中に変えると、`control_request` の `set_model` を送る (既定に戻す時は `default`)。結果は `<local-command-stdout>` で囲まれた利用者のメッセージとして届くので、注記として出す
 - ターミナルの画面で選ぶコマンド (`/resume` など) は stream-json には無い。`/resume` は `ChatTab` が送信の前に拾い、過去のセッションの一覧を会話の途中でも出す
 
