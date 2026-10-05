@@ -39,6 +39,10 @@
   let starting = $state(false);
   let session = $state<SessionInfo | null>(null);
   let usage = $state<string | null>(null);
+  // Claude Code の sandbox が有効か。分からない時 (リモートの接続先、Codex) は null で、何も出さない
+  let sandbox = $state<boolean | null>(null);
+  // sandbox の設定を書いている間。この間にもう一度押されても、設定の書き込みと起動し直しを重ねない
+  let sandboxChanging = $state(false);
   // 続きから始められる過去のセッション。会話が始まるまで、一覧を画面に出す
   let pastSessions = $state<SessionSummary[]>([]);
   const showPastSessions = $derived(pastSessions.length > 0 && !items.some((item) => item.kind !== 'note'));
@@ -54,8 +58,8 @@
   let destroyed = false;
   // agent_start の応答より先に agent_exit が届いた時に、running を true に戻さないための記録
   let exitedId = 0;
-  // 現在のプロセスを、過去のセッションの続きとして起動したか
-  let resumed = false;
+  // 現在のプロセスを過去のセッションの続きとして起動した時の、そのセッションの ID
+  let processResume: string | null = null;
   // 現在のプロセスを起動した時の cwd 欄の値。過去のセッションの一覧は、このディレクトリのもの
   let processCwd = '';
   const unlisteners: UnlistenFn[] = [];
@@ -110,7 +114,7 @@
       setReady: (value) => {
         if (!current()) return;
         ready = value;
-        if (value && !resumed) loadPastSessions(id);
+        if (value && processResume === null) loadPastSessions(id);
       },
       setSession: (value) => current() && (session = value),
       setUsage: (value) => current() && (usage = value),
@@ -145,7 +149,7 @@
       busy = false;
       ready = false;
       pastSessions = [];
-      resumed = resume !== null;
+      processResume = resume;
       const cwd = cwdInput || null;
       // 起動の応答より先に出力が届くことがあるので、先に作っておく
       protocol = createProtocol(agent, createHost(id), {
@@ -186,6 +190,39 @@
       starting = false;
     }
   }
+
+  // sandbox の設定は Claude Code の外 (ターミナルの /sandbox など) からも変わるので、節目ごとに読み直す
+  async function refreshSandbox() {
+    if (agent !== 'claude' || remote) return;
+    const id = processId;
+    try {
+      const enabled = await invoke<boolean | null>('claude_sandbox_status', { target, cwd: processCwd || null });
+      if (id === processId) sandbox = enabled;
+    } catch (e) {
+      console.error('Failed to read the sandbox setting:', e);
+    }
+  }
+
+  // sandbox を無効にする。起動済みの claude が設定の変更を拾うとは限らないので、同じセッションの続きとして起動し直す
+  // (まだ会話が無ければ、新しいセッションとして起動し直す)
+  async function disableSandbox() {
+    if (starting || busy || sandboxChanging) return;
+    sandboxChanging = true;
+    try {
+      await invoke('claude_sandbox_disable', { target, cwd: processCwd || null });
+      cwdInput = processCwd;
+      await startSession(session?.sessionId || processResume);
+    } catch (e) {
+      note(String(e), 'error');
+    } finally {
+      sandboxChanging = false;
+    }
+  }
+
+  $effect(() => {
+    // 前面に出た時と、応答が終わった時に読み直す
+    if (active && !busy && running) refreshSandbox();
+  });
 
   // 一覧を引いた後に cwd 欄が書き換えられていても、一覧を引いたディレクトリで続きを始める
   // (別のディレクトリでは、選んだセッションの記録が見つからない)
@@ -346,19 +383,34 @@
   style:visibility={active ? 'visible' : 'hidden'}
 >
   <header class="flex items-center gap-2 px-3 h-10 shrink-0 bg-[#141414] border-b border-[#333] text-xs">
-    <label class="flex items-center gap-1 min-w-0 flex-1">
+    <div class="flex items-center gap-1 min-w-0 flex-1">
       <span class="shrink-0 px-1.5 py-0.5 rounded bg-[#333] text-[#eee]">{agentLabel}</span>
       {#if remote}
         <span class="shrink-0 px-1.5 py-0.5 rounded bg-[#5a3d14] text-[#eee]">{target}</span>
       {/if}
-      <span class="text-[#888]">cwd</span>
-      <input
-        class="flex-1 min-w-0 bg-[#1e1e1e] border border-[#333] rounded px-2 py-1 text-[#ddd] focus:outline-none focus:border-[#666]"
-        bind:value={cwdInput}
-        placeholder={remote ? `directory on ${target}` : '~/workspace/...'}
-        onkeydown={(e) => e.key === 'Enter' && startSession()}
-      />
-    </label>
+      {#if sandbox === true}
+        <button
+          type="button"
+          class="shrink-0 px-1.5 py-0.5 rounded bg-[#3c82dc] hover:bg-[#5a98e6] text-[#111] disabled:opacity-60"
+          title="Sandbox is enabled. Click to disable it for this directory (the session restarts and continues)"
+          disabled={starting || busy || sandboxChanging}
+          onclick={disableSandbox}
+          data-annotate="sandbox-status"
+        >Sandbox</button>
+      {:else if sandbox === false}
+        <span class="shrink-0 px-1.5 py-0.5 rounded bg-[#c83228] text-white" title="Sandbox is disabled for this directory" data-annotate="sandbox-status">No Sandbox</span>
+      {/if}
+      <!-- バッジはラベルの外に置く。中に置くと、ラベルのどこをクリックしても Sandbox のボタンが押される -->
+      <label class="flex items-center gap-1 min-w-0 flex-1">
+        <span class="text-[#888]">cwd</span>
+        <input
+          class="flex-1 min-w-0 bg-[#1e1e1e] border border-[#333] rounded px-2 py-1 text-[#ddd] focus:outline-none focus:border-[#666]"
+          bind:value={cwdInput}
+          placeholder={remote ? `directory on ${target}` : '~/workspace/...'}
+          onkeydown={(e) => e.key === 'Enter' && startSession()}
+        />
+      </label>
+    </div>
     {#if models.length > 0}
       <select class="bg-[#1e1e1e] border border-[#333] rounded px-2 py-1 text-[#ddd]" bind:value={model}>
         <option value="">default model</option>

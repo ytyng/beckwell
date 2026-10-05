@@ -89,6 +89,7 @@ cli-agent-chat/
 │   │   ├── lib.rs          # PTY セッション管理・メニュー・設定
 │   │   ├── agent_process.rs  # チャットタブのエージェントの子プロセス管理
 │   │   ├── claude_sessions.rs  # Claude Code の過去のセッションの記録の読み出し
+│   │   ├── claude_sandbox.rs   # Claude Code の sandbox の設定の読み書き
 │   │   └── target.rs         # 接続先 (SSH / Kubernetes) のコマンドの組み立て
 │   ├── Cargo.toml          # Rust の依存関係
 │   └── tauri.conf.json     # Tauri の設定
@@ -137,6 +138,7 @@ Claude Code (`claude` コマンドの stream-json モード) か Codex (`codex a
 - 開いた直後は、その作業ディレクトリの過去のセッションの一覧が出ます。選ぶと、それまでの会話を表示して続きから始めます (ターミナルの `claude` / `codex` で作ったセッションも選べます)。選ばずにメッセージを送れば新しいセッションになり、一覧は消えます
 - 自分のメッセージとエージェントの応答は Markdown として表示します (見出し・リスト・コードブロック・表など)。`http(s)` のリンクはクリックするとブラウザで、`mailto` のリンクはメールアプリで開きます (それ以外のリンクは開きません)。画像は読み込まず、リンクとして表示します
 - ツールの実行に許可が必要な時は、Allow / Deny のボタンが表示されます
+- ローカルの Claude では、上部に Claude Code の sandbox の状態 (`Sandbox` / `No Sandbox`) が出ます。`Sandbox` をクリックすると、その作業ディレクトリの sandbox を無効にし (`.claude/settings.local.json` の `sandbox.enabled` を `false` にします。このファイルが無ければ作るので、Git で管理しないようにしてください)、同じセッションの続きとして起動し直します。有効に戻す操作はありません
 - タブを閉じるとセッションは終了します
 
 リモートの接続先では、相手のサーバーに `claude` / `codex` コマンドが入っていて、ログイン済みである必要があります。macOS の接続先に ssh で繋ぐと、認証情報 (Keychain) を読めずに `Not logged in` になることがあります。
