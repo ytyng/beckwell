@@ -57,7 +57,7 @@ pgrep -P "$(pgrep -f target/debug/cli-agent-chat | head -1)"  # アプリの子�
 - `src/lib/NewTab.svelte`: 新規タブの画面。接続先・画面・起動するものを選ぶ (矢印キーと Enter で操作できる)
 - `src/lib/tab-spec.ts`: 新規タブで選ぶ内容 (`TabSpec`) の型、選べる組み合わせ、前回の選択の保存
 - `src/lib/ChatTab.svelte`: チャットタブ 1 つぶんの画面。自分の入力欄とエージェントのプロセスを持つ。通信の解釈は `src/lib/chat/` に任せる
-- `src/lib/chat/`: エージェントごとの通信の解釈。`types.ts` (画面に並べる `Item`、`ChatHost`、`ChatProtocol`)、`claude.ts` (stream-json)、`claude-sessions.ts` (Claude Code がディスクに残したセッションの記録の解釈)、`codex.ts` (app-server の JSON-RPC)、`index.ts` (エージェントからの選択)、`markdown.ts` (会話の Markdown を HTML にする)、`Markdown.svelte` (その表示)
+- `src/lib/chat/`: エージェントごとの通信の解釈。`types.ts` (画面に並べる `Item`、`ChatHost`、`ChatProtocol`)、`claude.ts` (stream-json)、`claude-sessions.ts` (Claude Code がディスクに残したセッションの記録の解釈)、`slash-commands.ts` (入力欄のスラッシュコマンドの補完)、`codex.ts` (app-server の JSON-RPC)、`index.ts` (エージェントからの選択)、`markdown.ts` (会話の Markdown を HTML にする)、`Markdown.svelte` (その表示)
 - `src/lib/terminal-session.ts`: ターミナルタブ 1 つぶんの xterm (アダプティブレンダリング、リサイズ、スクロールポーリング、リンク、入力キュー)
 - `src/lib/show-window.ts`: 初回描画後にウィンドウを表示する処理
 - `src-tauri/src/lib.rs`: PTY セッション管理、ネイティブメニュー、設定ファイル読み込み
@@ -132,6 +132,13 @@ Claude (`claude.ts`):
 
 - ツールの権限確認は `control_request` (`can_use_tool`) で届き、画面の Allow / Deny から `control_response` を返す。未対応の `control_request` にはエラーを返す (返さないと Claude Code が待ち続ける)
 
+- 起動直後に `control_request` の `initialize` を送る。応答に、使えるスラッシュコマンド (スキルを含む。`name` / `description` / `argumentHint`) とモデルの一覧が入っている。init イベントにも `slash_commands` はあるが、最初のメッセージを送るまで届かない。`initialize` を送った後も、権限確認は `can_use_tool` で届く
+- スラッシュコマンドは、利用者のメッセージとしてそのまま送れば Claude Code が処理する (`/model <名前>`、`/compact`、`/context`、`/usage`、`/clear`、スキル)。結果はアシスタントの応答として届く。存在しないコマンドは、ただの文章としてモデルに渡る
+- `/clear` を送ると `conversation_reset` が届くので、画面の項目を消す。新しいセッション ID は次の init イベントで届く
+- `ChatHost.write` は、前の書き込みが終わってから次を投げる (invoke は並行に投げると到着順が保証されない)
+- モデルの選択欄を起動中に変えると、`control_request` の `set_model` を送る (既定に戻す時は `default`)。結果は `<local-command-stdout>` で囲まれた利用者のメッセージとして届くので、注記として出す
+- ターミナルの画面で選ぶコマンド (`/resume` など) は stream-json には無い。`/resume` は `ChatTab` が送信の前に拾い、過去のセッションの一覧を会話の途中でも出す
+
 Codex (`codex.ts`):
 
 - 起動後に `initialize` → `initialized` → `thread/start` を送り、スレッド ID を受け取ってから送信できるようになる (`ready`)。メッセージは `turn/start`
@@ -158,6 +165,12 @@ sandbox の状態 (ローカルの Claude だけ):
 - `Sandbox` をクリックすると、`claude_sandbox_disable` が、今の値を決めている設定と同じディレクトリの `.claude/settings.local.json` (値を決めているのが `~/.claude/settings.json` の時は、cwd に近い既存の `.claude/settings.local.json`。無ければ `<cwd>/.claude/settings.local.json` を作る) に `sandbox.enabled = false` を書き (他のキーは残す。JSON として読めないファイルは上書きしない。別名で書いてから置き換える)、同じセッションの続き (`--resume`。まだ会話が無ければ新しいセッション) としてプロセスを起動し直す。起動済みの claude が設定の変更を拾うかは確かめていないので、起動時に読ませている
 - 応答待ちの間は押せない (起動し直すと、実行中のターンが止まる)
 - リモートの接続先は、設定ファイルが手元に無いので対象外
+
+スラッシュコマンドの補完 (`slash-commands.ts`):
+
+- ACE の `ext-language_tools` の補完に、自前の completer だけを渡す (Markdown の単語の補完は出さない)。1 行目の行頭が `/` + コマンド名の途中の時だけ候補を返す
+- completer の `identifierRegexps` に `/` `:` `.` `-` を足している。既定では単語の区切りになり、`plugin-dev:create-plugin` のような名前の途中で絞り込みが切れる
+- 候補は、チャットタブのコマンド (`/resume`) + エージェントが報告したコマンド。Codex は報告しないので `/resume` だけ
 
 Markdown の表示 (`markdown.ts`):
 
@@ -216,7 +229,7 @@ macOS の WKWebView は初回描画まで白く、wry は `backgroundColor` を 
 - タブを閉じる時に確認ダイアログは出ない
 - SIGHUP を無視して端末を握るプロセス (nohup 等) は残り、その場合 PTY の読み書きスレッドが残る
 - ローカルの Shell のターミナルタブを開くたびに `startupCommand` が実行される
-- チャットタブの Codex は、モデルの選択と、コマンド・ファイル変更以外の要求 (権限の追加、利用者への質問、MCP の入力要求) に未対応
+- チャットタブの Codex は、スラッシュコマンド (`/resume` 以外) と、モデルの選択と、コマンド・ファイル変更以外の要求 (権限の追加、利用者への質問、MCP の入力要求) に未対応
 - macOS の接続先に ssh でチャットを開くと、claude が `Not logged in` になることがある。認証情報が Keychain にあり、ssh のセッションからは読めないため (ターミナルタブで `security unlock-keychain` してから claude を使うことはできる)
 - チャットタブの Restart は、前のプロセスの終了を待たずに次を起動する (SIGTERM は送信済み)
 - 手元の `$SHELL` が sh 互換 (zsh / bash など) でないと、チャットタブとリモートのターミナルタブを起動できない (`claude` / `codex` / `ssh` / `kubectl` を、sh の構文を使うスクリプトで `$SHELL` 経由で起動するため)。ローカルのターミナルタブは `$SHELL -l -i` を直接起動するので動く。リモートのログインシェルも sh 互換が前提

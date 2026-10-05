@@ -21,6 +21,9 @@ function createHost() {
     setSession: () => {},
     setUsage: () => {},
     setWorkingDirectory: () => {},
+    setCommands: () => {},
+    setModels: () => {},
+    clear: () => void items.splice(0),
   };
   return { host, items, ready, written };
 }

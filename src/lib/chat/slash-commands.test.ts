@@ -1,0 +1,201 @@
+import { describe, expect, it } from 'vitest';
+import { createClaudeProtocol } from './claude';
+import { commandCompletions, isCommandPrefix, isResumeCommand, withAppCommands } from './slash-commands';
+import type { ChatHost, Item, ModelChoice, SlashCommand } from './types';
+
+function createHost() {
+  const items: Item[] = [];
+  const written: any[] = [];
+  const state = { commands: null as SlashCommand[] | null, models: null as ModelChoice[] | null, ready: false };
+  const host: ChatHost = {
+    items,
+    push: (item) => void items.push(item),
+    note: (text, level = 'info') => void items.push({ kind: 'note', text, level }),
+    scrollToBottom: () => {},
+    write: async (payload) => {
+      written.push(payload);
+      return true;
+    },
+    setBusy: () => {},
+    setReady: (value) => void (state.ready = value),
+    setSession: () => {},
+    setUsage: () => {},
+    setWorkingDirectory: () => {},
+    setCommands: (commands) => void (state.commands = commands),
+    setModels: (models) => void (state.models = models),
+    clear: () => void items.splice(0),
+  };
+  const protocol = createClaudeProtocol(host, { resume: null, readClaudeSessions: async () => '' });
+  return { protocol, items, written, state };
+}
+
+describe('withAppCommands', () => {
+  it('チャットタブの /resume を先頭に足し、同じ名前のエージェントのコマンドは落とす', () => {
+    // Arrange
+    const reported = [
+      { name: 'model', description: 'Set the model', argumentHint: '<model>' },
+      { name: 'resume', description: 'from the agent', argumentHint: '' },
+    ];
+
+    // Act
+    const commands = withAppCommands(reported);
+
+    // Assert
+    expect(commands.map((command) => command.name)).toEqual(['resume', 'model']);
+    expect(commands[0].description).not.toBe('from the agent');
+  });
+});
+
+describe('isResumeCommand', () => {
+  it.each([
+    ['/resume', true],
+    ['/resume  ', true],
+    ['/resume abc', false],
+    ['/resumed', false],
+    ['please /resume', false],
+  ])('%j → %s', (text, expected) => {
+    expect(isResumeCommand(text)).toBe(expected);
+  });
+});
+
+describe('isCommandPrefix', () => {
+  it.each([
+    [0, '/', true],
+    [0, '/mod', true],
+    [0, '/plugin-dev:create-plugin', true],
+    [0, '/model son', false],
+    [0, 'see /mod', false],
+    [0, '', false],
+    [1, '/mod', false],
+  ])('%i 行目の %j → %s', (row, before, expected) => {
+    expect(isCommandPrefix(row, before)).toBe(expected);
+  });
+});
+
+describe('commandCompletions', () => {
+  it('長い引数の説明は切り詰める', () => {
+    // Arrange
+    const commands = [{ name: 'compact', description: '', argumentHint: '<optional custom summarization instructions>' }];
+
+    // Act
+    const [completion] = commandCompletions(commands);
+
+    // Assert
+    expect(completion.meta).toBe('<optional custom su…');
+    expect(completion.meta.length).toBe(20);
+  });
+
+  it('先頭に / を付け、渡した順に並ぶ点数を付ける', () => {
+    // Arrange
+    const commands = [
+      { name: 'resume', description: 'Resume', argumentHint: '' },
+      { name: 'model', description: 'Set the model', argumentHint: '<model>' },
+    ];
+
+    // Act
+    const completions = commandCompletions(commands);
+
+    // Assert
+    expect(completions).toEqual([
+      { caption: '/resume', value: '/resume ', meta: '', docText: 'Resume', score: 2 },
+      { caption: '/model', value: '/model ', meta: '<model>', docText: 'Set the model', score: 1 },
+    ]);
+  });
+});
+
+describe('createClaudeProtocol のスラッシュコマンドとモデル', () => {
+  it('起動時に initialize を送ってから ready にし、応答のコマンドとモデルを渡す', async () => {
+    // Arrange
+    const { protocol, written, state } = createHost();
+
+    // Act
+    await protocol.start();
+    protocol.handleMessage({
+      type: 'control_response',
+      response: {
+        subtype: 'success',
+        request_id: 'initialize',
+        response: {
+          commands: [{ name: 'model', description: 'Set the model', argumentHint: '<model>', builtin: true }, { name: 'coding' }, { description: 'no name' }],
+          models: [
+            { value: 'default', displayName: 'Default (recommended)' },
+            { value: 'sonnet', displayName: 'Sonnet 5.5' },
+            { value: 'claude-opus-5' },
+          ],
+        },
+      },
+    });
+
+    // Assert
+    expect(written).toEqual([{ type: 'control_request', request_id: 'initialize', request: { subtype: 'initialize' } }]);
+    expect(state.ready).toBe(true);
+    expect(state.commands).toEqual([
+      { name: 'model', description: 'Set the model', argumentHint: '<model>' },
+      { name: 'coding', description: '', argumentHint: '' },
+    ]);
+    expect(state.models).toEqual([
+      { value: 'sonnet', label: 'Sonnet 5.5' },
+      { value: 'claude-opus-5', label: 'claude-opus-5' },
+    ]);
+  });
+
+  it('initialize がエラーで返っても、何も出さない', async () => {
+    // Arrange
+    const { protocol, items, state } = createHost();
+    await protocol.start();
+
+    // Act
+    protocol.handleMessage({ type: 'control_response', response: { subtype: 'error', request_id: 'initialize', error: 'unsupported' } });
+
+    // Assert
+    expect(items).toEqual([]);
+    expect(state.commands).toBeNull();
+  });
+
+  it('setModel は set_model を送り、空文字は default にする。失敗は理由を出す', async () => {
+    // Arrange
+    const { protocol, items, written } = createHost();
+
+    // Act
+    await protocol.setModel?.('sonnet');
+    await protocol.setModel?.('');
+    protocol.handleMessage({ type: 'control_response', response: { subtype: 'success', request_id: 'set-model-1' } });
+    protocol.handleMessage({ type: 'control_response', response: { subtype: 'error', request_id: 'set-model-2', error: 'Unknown model' } });
+
+    // Assert
+    expect(written).toEqual([
+      { type: 'control_request', request_id: 'set-model-1', request: { subtype: 'set_model', model: 'sonnet' } },
+      { type: 'control_request', request_id: 'set-model-2', request: { subtype: 'set_model', model: 'default' } },
+    ]);
+    expect(items).toEqual([{ kind: 'note', text: 'Could not change the model: Unknown model', level: 'error' }]);
+  });
+
+  it('コマンドの出力は注記にし、ツールの結果はこれまでどおり対応づける', () => {
+    // Arrange
+    const { protocol, items } = createHost();
+    protocol.handleMessage({ type: 'assistant', message: { content: [{ type: 'tool_use', id: 't1', name: 'Read', input: {} }] } });
+
+    // Act
+    protocol.handleMessage({ type: 'user', message: { content: '<local-command-stdout>Set model to `sonnet`</local-command-stdout>' } });
+    protocol.handleMessage({ type: 'user', message: { content: '<local-command-stdout></local-command-stdout>' } });
+    protocol.handleMessage({ type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: 't1', content: '中身' }] } });
+
+    // Assert
+    expect(items).toEqual([
+      { kind: 'tool_use', toolUseId: 't1', name: 'Read', input: {}, result: '中身', isError: false },
+      { kind: 'note', text: 'Set model to `sonnet`', level: 'info' },
+    ]);
+  });
+
+  it('/clear で会話が始め直されたら、画面の項目を消す', () => {
+    // Arrange
+    const { protocol, items } = createHost();
+    protocol.handleMessage({ type: 'assistant', message: { content: [{ type: 'text', text: '前の会話' }] } });
+
+    // Act
+    protocol.handleMessage({ type: 'conversation_reset', new_conversation_id: 'x', trigger: 'clear' });
+
+    // Assert
+    expect(items).toEqual([{ kind: 'note', text: '(conversation cleared)', level: 'info' }]);
+  });
+});

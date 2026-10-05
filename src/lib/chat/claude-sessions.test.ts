@@ -18,6 +18,9 @@ function createHost(): { host: ChatHost; items: Item[]; ready: boolean[] } {
     setSession: () => {},
     setUsage: () => {},
     setWorkingDirectory: () => {},
+    setCommands: () => {},
+    setModels: () => {},
+    clear: () => void items.splice(0),
   };
   return { host, items, ready };
 }
