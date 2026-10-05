@@ -1,0 +1,199 @@
+// @vitest-environment jsdom
+import { describe, expect, it } from 'vitest';
+import { isExternalLink, LINK_ATTRIBUTE, renderMarkdown } from './markdown';
+
+function parse(html: string): HTMLElement {
+  const container = document.createElement('div');
+  container.innerHTML = html;
+  return container;
+}
+
+describe('renderMarkdown', () => {
+  it('renders headings, emphasis, lists and inline code', () => {
+    // Arrange
+    const text = '# Title\n\nSome **bold** and `code`.\n\n- one\n- two';
+
+    // Act
+    const dom = parse(renderMarkdown(text));
+
+    // Assert
+    expect(dom.querySelector('h1')?.textContent).toBe('Title');
+    expect(dom.querySelector('strong')?.textContent).toBe('bold');
+    expect(dom.querySelector('p code')?.textContent).toBe('code');
+    expect([...dom.querySelectorAll('li')].map((li) => li.textContent?.trim())).toEqual(['one', 'two']);
+  });
+
+  it('renders a fenced code block with its language and keeps the code as text', () => {
+    // Arrange
+    const text = '```html\n<script>alert(1)</script>\n```';
+
+    // Act
+    const dom = parse(renderMarkdown(text));
+
+    // Assert
+    const code = dom.querySelector('pre code');
+    expect(code?.className).toBe('language-html');
+    expect(code?.textContent).toBe('<script>alert(1)</script>\n');
+    expect(dom.querySelector('script')).toBeNull();
+  });
+
+  it('renders an unclosed code fence as a code block (text that is still streaming)', () => {
+    // Arrange
+    const text = 'Run this:\n\n```sh\nls -la';
+
+    // Act
+    const dom = parse(renderMarkdown(text));
+
+    // Assert
+    expect(dom.querySelector('pre code')?.textContent).toBe('ls -la\n');
+  });
+
+  it('renders a table', () => {
+    // Arrange
+    const text = '| a | b |\n|---|---|\n| 1 | 2 |';
+
+    // Act
+    const dom = parse(renderMarkdown(text));
+
+    // Assert
+    expect([...dom.querySelectorAll('th')].map((th) => th.textContent)).toEqual(['a', 'b']);
+    expect([...dom.querySelectorAll('td')].map((td) => td.textContent)).toEqual(['1', '2']);
+  });
+
+  it('keeps a single newline as a line break', () => {
+    // Arrange
+    const text = 'first\nsecond';
+
+    // Act
+    const dom = parse(renderMarkdown(text));
+
+    // Assert
+    expect(dom.querySelectorAll('br')).toHaveLength(1);
+  });
+
+  it('shows raw HTML as text instead of creating elements', () => {
+    // Arrange
+    const text = 'Use <details> here.\n\n<img src=x onerror="alert(1)">\n\n<script>alert(1)</script>';
+
+    // Act
+    const dom = parse(renderMarkdown(text));
+
+    // Assert
+    expect(dom.querySelector('details, img, script')).toBeNull();
+    expect(dom.textContent).toContain('<details>');
+    expect(dom.textContent).toContain('<img src=x onerror="alert(1)">');
+    expect(dom.textContent).toContain('<script>alert(1)</script>');
+  });
+
+  it('drops a link target that would run a script', () => {
+    // Arrange
+    const text = '[click](javascript:alert(1)) and [ok](https://example.com/)';
+
+    // Act
+    const dom = parse(renderMarkdown(text));
+
+    // Assert
+    const links = [...dom.querySelectorAll('a')];
+    expect(links.map((a) => a.textContent)).toEqual(['click', 'ok']);
+    expect(links[0].getAttributeNames()).toEqual([]);
+    expect(links[1].getAttribute(LINK_ATTRIBUTE)).toBe('https://example.com/');
+  });
+
+  it('keeps the link target out of href so that the WebView cannot follow it', () => {
+    // Arrange
+    const text = '[docs](https://example.com/docs) <https://example.com/auto> https://example.com/bare ![i](https://example.com/i.png)';
+
+    // Act
+    const dom = parse(renderMarkdown(text));
+
+    // Assert
+    const links = [...dom.querySelectorAll('a')];
+    expect(links).toHaveLength(4);
+    expect(dom.querySelector('[href]')).toBeNull();
+    expect(links.map((a) => a.getAttribute(LINK_ATTRIBUTE))).toEqual([
+      'https://example.com/docs',
+      'https://example.com/auto',
+      'https://example.com/bare',
+      'https://example.com/i.png',
+    ]);
+  });
+
+  it('shows the link target as the tooltip unless the link has its own title', () => {
+    // Arrange
+    const text = '[a](https://example.com/a) [b](https://example.com/b "Named")';
+
+    // Act
+    const dom = parse(renderMarkdown(text));
+
+    // Assert
+    expect([...dom.querySelectorAll('a')].map((a) => a.getAttribute('title'))).toEqual(['https://example.com/a', 'Named']);
+  });
+
+  it('keeps text after an inline <pre> / <script> / <style> tag as text', () => {
+    // Arrange
+    const texts = [
+      'Inside <pre> you can write x<y freely.\nSecond line.',
+      'x <pre> <input/type=text> <h1/class=x>BIG</h1>',
+      'a <script> <iframe/src=x></iframe> tail',
+      'a <style> <a/href=x>link</a> tail',
+    ];
+
+    for (const text of texts) {
+      // Act
+      const dom = parse(renderMarkdown(text));
+
+      // Assert
+      expect(dom.querySelectorAll('*')).toHaveLength(text.includes('\n') ? 2 : 1); // <p> (と <br>) だけ
+      expect(dom.textContent?.replace(/\s+/g, '')).toBe(text.replace(/\s+/g, ''));
+    }
+  });
+
+  it('turns an image into a link so that nothing is fetched', () => {
+    // Arrange
+    const text = '![logo](https://example.com/logo.png)';
+
+    // Act
+    const dom = parse(renderMarkdown(text));
+
+    // Assert
+    expect(dom.querySelector('img')).toBeNull();
+    const link = dom.querySelector('a');
+    expect(link?.getAttribute(LINK_ATTRIBUTE)).toBe('https://example.com/logo.png');
+    expect(link?.textContent).toBe('logo');
+  });
+
+  it('shows the image text the way marked would (no markup, entities decoded)', () => {
+    // Arrange
+    const text = '![**bold** `c` a &amp; b <i>](https://example.com/a.png)';
+
+    // Act
+    const dom = parse(renderMarkdown(text));
+
+    // Assert
+    expect(dom.querySelector('a')?.textContent).toBe('bold c a & b <i>');
+    expect(dom.querySelectorAll('a *')).toHaveLength(0);
+  });
+
+  it('does not let a link title or image text break out of the attribute', () => {
+    // Arrange
+    const text = '![x" onmouseover="alert(1)](https://example.com/a.png "t\\" onclick=\\"alert(1)")';
+
+    // Act
+    const dom = parse(renderMarkdown(text));
+
+    // Assert
+    const link = dom.querySelector('a');
+    expect(link?.getAttributeNames().sort()).toEqual([LINK_ATTRIBUTE, 'title']);
+    expect(link?.getAttribute(LINK_ATTRIBUTE)).toBe('https://example.com/a.png');
+  });
+});
+
+describe('isExternalLink', () => {
+  it.each(['https://example.com/', 'http://localhost:3000/', 'HTTPS://EXAMPLE.COM', 'mailto:a@example.com'])('accepts %s', (href) => {
+    expect(isExternalLink(href)).toBe(true);
+  });
+
+  it.each(['/etc/passwd', 'src/lib/a.ts', '#top', 'file:///etc/passwd', 'javascript:alert(1)', 'tauri://localhost/'])('rejects %s', (href) => {
+    expect(isExternalLink(href)).toBe(false);
+  });
+});

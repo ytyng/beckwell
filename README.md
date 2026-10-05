@@ -40,7 +40,7 @@ Claude Code などの CLI エージェントを使いやすくするための Ta
 ## 開発環境のセットアップ
 
 ### 必要な環境
-- Node.js (v18 以降)
+- Node.js (v22.12 以降)
 - Rust (最新版)
 - RobotoMono Nerd Font (フォントファイルが static/fonts/ に含まれています)
 
@@ -61,6 +61,13 @@ pnpm tauri dev
 pnpm tauri build
 ```
 
+### テスト
+
+```bash
+pnpm test                    # フロントエンドのユニットテスト (vitest)
+cd src-tauri && cargo test   # Rust のユニットテスト
+```
+
 ## プロジェクト構造
 
 ```
@@ -71,7 +78,7 @@ cli-agent-chat/
 │   │   └── +layout.svelte  # レイアウト
 │   ├── lib/
 │   │   ├── ChatTab.svelte       # チャットタブ 1 つぶんの画面
-│   │   ├── chat/                # エージェントごとの通信の解釈 (Claude / Codex)
+│   │   ├── chat/                # エージェントごとの通信の解釈 (Claude / Codex)、Markdown の表示
 │   │   ├── NewTab.svelte        # 新規タブの画面
 │   │   ├── tab-spec.ts          # 新規タブで選ぶ内容
 │   │   ├── terminal-session.ts  # ターミナルタブ 1 つぶんの xterm
@@ -126,6 +133,7 @@ Claude Code (`claude` コマンドの stream-json モード) か Codex (`codex a
 
 - 上部の `cwd` 欄で作業ディレクトリ、セレクトでモデルを指定し (Claude のみ。Codex は `~/.codex/config.toml` の設定に従います)、Start / Restart でセッションを開始し直します
 - 下部の入力欄に書いて ⌘Enter (または Send) で送信します
+- 自分のメッセージとエージェントの応答は Markdown として表示します (見出し・リスト・コードブロック・表など)。`http(s)` のリンクはクリックするとブラウザで、`mailto` のリンクはメールアプリで開きます (それ以外のリンクは開きません)。画像は読み込まず、リンクとして表示します
 - ツールの実行に許可が必要な時は、Allow / Deny のボタンが表示されます
 - タブを閉じるとセッションは終了します
 
