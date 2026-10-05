@@ -4,6 +4,9 @@
   import { listen, type UnlistenFn } from '@tauri-apps/api/event';
   import { AGENT_LABELS, LOCAL_TARGET } from '$lib/tab-spec';
   import { createProtocol, modelChoices, type ChatAgent } from '$lib/chat';
+  import Markdown from '$lib/chat/Markdown.svelte';
+  import { isExternalLink, LINK_ATTRIBUTE } from '$lib/chat/markdown';
+  import { openUrl } from '@tauri-apps/plugin-opener';
   import type { ChatHost, ChatProtocol, Item, NoteLevel, PermissionDecision, PermissionItem, SessionInfo } from '$lib/chat/types';
 
   type Props = {
@@ -233,7 +236,17 @@
     return json.length > 120 ? json.slice(0, 120) + '…' : json;
   }
 
+  // 会話の中のリンクは外部のアプリで開く
+  function handleLogClick(event: MouseEvent) {
+    const link = (event.target as Element | null)?.closest?.(`a[${LINK_ATTRIBUTE}]`);
+    if (!link) return;
+    event.preventDefault();
+    const href = link.getAttribute(LINK_ATTRIBUTE) ?? '';
+    if (isExternalLink(href)) openUrl(href).catch((e) => console.error('Failed to open link:', e));
+  }
+
   onMount(async () => {
+    logElement.addEventListener('click', handleLogClick);
     await setupEditor();
     if (destroyed) {
       editor?.destroy();
@@ -336,10 +349,10 @@
     {#each items as item}
       {#if item.kind === 'user'}
         <div class="flex justify-end">
-          <div class="max-w-[80%] rounded-lg px-3 py-2 bg-[#3a2a12] whitespace-pre-wrap break-words">{item.text}</div>
+          <Markdown text={item.text} class="max-w-[80%] rounded-lg px-3 py-2 bg-[#3a2a12]" />
         </div>
       {:else if item.kind === 'text'}
-        <div class="whitespace-pre-wrap break-words leading-relaxed {item.streaming ? 'opacity-80' : ''}">{item.text}</div>
+        <Markdown text={item.text} streaming={item.streaming} class="leading-relaxed {item.streaming ? 'opacity-80' : ''}" onRender={scrollToBottom} />
       {:else if item.kind === 'thinking'}
         {#if item.text}
           <details class="text-[#8a8a8a] text-xs">

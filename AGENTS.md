@@ -9,7 +9,7 @@ Claude Code などの CLI エージェントを快適に使うための Tauri �
 
 ## 技術スタック
 
-- フロントエンド: SvelteKit 5 (runes)、Tailwind CSS 4 (`@tailwindcss/vite`)、xterm.js 5.5 (WebGL / Unicode11 / web-links アドオン)、ACE Editor (Markdown モード、Monokai、VSCode キーバインド)
+- フロントエンド: SvelteKit 5 (runes)、Tailwind CSS 4 (`@tailwindcss/vite`)、xterm.js 5.5 (WebGL / Unicode11 / web-links アドオン)、ACE Editor (Markdown モード、Monokai、VSCode キーバインド)、marked + DOMPurify (チャットタブの Markdown 表示)
 - バックエンド: Tauri 2、Rust、portable-pty
 - パッケージマネージャは pnpm。`package-lock.json` も残っているので、`package.json` を変えたら `npm install --package-lock-only --ignore-scripts` で追従させる
 
@@ -20,6 +20,7 @@ pnpm tauri dev                  # 開発起動
 pnpm tauri build                # リリースビルド (.app / .dmg)
 pnpm tauri build --bundles app  # .app だけ作る
 pnpm check                      # svelte-check
+pnpm test                       # vitest (フロントのユニットテスト)
 cd src-tauri && cargo check
 cd src-tauri && cargo test      # 接続先のコマンド組み立てのテスト
 ```
@@ -56,7 +57,7 @@ pgrep -P "$(pgrep -f target/debug/cli-agent-chat | head -1)"  # アプリの子�
 - `src/lib/NewTab.svelte`: 新規タブの画面。接続先・画面・起動するものを選ぶ (矢印キーと Enter で操作できる)
 - `src/lib/tab-spec.ts`: 新規タブで選ぶ内容 (`TabSpec`) の型、選べる組み合わせ、前回の選択の保存
 - `src/lib/ChatTab.svelte`: チャットタブ 1 つぶんの画面。自分の入力欄とエージェントのプロセスを持つ。通信の解釈は `src/lib/chat/` に任せる
-- `src/lib/chat/`: エージェントごとの通信の解釈。`types.ts` (画面に並べる `Item`、`ChatHost`、`ChatProtocol`)、`claude.ts` (stream-json)、`codex.ts` (app-server の JSON-RPC)、`index.ts` (エージェントからの選択)
+- `src/lib/chat/`: エージェントごとの通信の解釈。`types.ts` (画面に並べる `Item`、`ChatHost`、`ChatProtocol`)、`claude.ts` (stream-json)、`codex.ts` (app-server の JSON-RPC)、`index.ts` (エージェントからの選択)、`markdown.ts` (会話の Markdown を HTML にする)、`Markdown.svelte` (その表示)
 - `src/lib/terminal-session.ts`: ターミナルタブ 1 つぶんの xterm (アダプティブレンダリング、リサイズ、スクロールポーリング、リンク、入力キュー)
 - `src/lib/show-window.ts`: 初回描画後にウィンドウを表示する処理
 - `src-tauri/src/lib.rs`: PTY セッション管理、ネイティブメニュー、設定ファイル読み込み
@@ -138,6 +139,16 @@ Codex (`codex.ts`):
 - 承認は、サーバーからの要求 `item/commandExecution/requestApproval` / `item/fileChange/requestApproval` で届く。Allow は `accept`、Deny は `decline` (コマンドの要求で `availableDecisions` に `decline` が無い時は `cancel`) を返す。未対応の要求にはエラーを返す
 - プロトコルの定義は `codex app-server generate-json-schema --out <dir>` で出せる
 
+Markdown の表示 (`markdown.ts`):
+
+- 利用者のメッセージとエージェントの応答 (`user` / `text` の項目) を、marked で HTML にして `{@html}` で差し込む。思考・ツールの入出力・注記は素の文字のまま
+- WebView は Tauri のコマンドを呼べて、CSP も設定していない。エージェントの出力にはファイルや Web ページの内容が混ざるので、差し込む HTML でスクリプトを実行させない。本文中の HTML タグは文字として見せ (marked の `html` レンダラーでエスケープ。インラインの `<pre>` / `<script>` / `<style>` より後ろの文字は marked がエスケープせずに出すので、`text` レンダラーでも行う)、その上で DOMPurify に marked が出すタグと属性だけを通させる
+- 画像は読み込まず、リンクにする (表示するだけで外部へアクセスが飛ぶのを避ける)
+- リンク先は `href` ではなく `data-href` に入れる (DOMPurify のフックで移す)。`href` のままだと、右クリックのメニューなどクリック以外の経路で WebView がそのページへ移動でき、移動先のページはアプリのコマンドを呼べる。クリックは `ChatTab` が受けて、`http(s):` / `mailto:` だけを `openUrl` で開く。それ以外 (相対パスなど) は何もしない
+- 1 つの改行は改行として見せる (`breaks`)
+- 見た目は `app.css` の `.markdown`。Tailwind の preflight が見出しやリストの既定の見た目を消すので、自前で付けている
+- 項目 1 つの表示は `Markdown.svelte`。ストリーミング中は全文を解釈し直すことになるので、描画を 100ms に 1 回までに間引く (差分ごとに描画すると、処理量が応答の長さの 2 乗で増える)。ストリーミングが終わった時は、すぐに描画する
+
 共通:
 
 - プロセス ID はタブ ID とは別の連番で、ページ (`+page.svelte`) が採番して各 `ChatTab` に渡す (`agent_start` が返る前に届くイベントを振り分けるため)。Restart のたびに新しい ID を使い、古いプロセスの残りイベントは ID の不一致で捨てる。`agent_event` などは全タブに届くので、各 `ChatTab` が自分の ID のものだけを拾う
@@ -189,6 +200,7 @@ macOS の WKWebView は初回描画まで白く、wry は `backgroundColor` を 
 - macOS の接続先に ssh でチャットを開くと、claude が `Not logged in` になることがある。認証情報が Keychain にあり、ssh のセッションからは読めないため (ターミナルタブで `security unlock-keychain` してから claude を使うことはできる)
 - チャットタブの Restart は、前のプロセスの終了を待たずに次を起動する (SIGTERM は送信済み)
 - 手元の `$SHELL` が sh 互換 (zsh / bash など) でないと、チャットタブとリモートのターミナルタブを起動できない (`claude` / `codex` / `ssh` / `kubectl` を、sh の構文を使うスクリプトで `$SHELL` 経由で起動するため)。ローカルのターミナルタブは `$SHELL -l -i` を直接起動するので動く。リモートのログインシェルも sh 互換が前提
+- チャットタブのコードブロックに、構文の色付けは無い
 - チャットタブは、応答の中断と、権限確認の取り消し (`control_cancel_request`) に未対応
 - ターミナルタブごとに WebGL コンテキストを使うので、16 枚程度を超えると古いタブの描画が消えることがある
 
