@@ -3,11 +3,11 @@
   import { invoke } from '@tauri-apps/api/core';
   import { listen, type UnlistenFn } from '@tauri-apps/api/event';
   import { AGENT_LABELS, LOCAL_TARGET } from '$lib/tab-spec';
-  import { createProtocol, modelChoices, type ChatAgent } from '$lib/chat';
+  import { createProtocol, formatAge, modelChoices, type ChatAgent } from '$lib/chat';
   import Markdown from '$lib/chat/Markdown.svelte';
   import { isExternalLink, LINK_ATTRIBUTE } from '$lib/chat/markdown';
   import { openUrl } from '@tauri-apps/plugin-opener';
-  import type { ChatHost, ChatProtocol, Item, NoteLevel, PermissionDecision, PermissionItem, SessionInfo } from '$lib/chat/types';
+  import type { ChatHost, ChatProtocol, Item, NoteLevel, PermissionDecision, PermissionItem, SessionInfo, SessionSummary } from '$lib/chat/types';
 
   type Props = {
     active: boolean;
@@ -39,6 +39,9 @@
   let starting = $state(false);
   let session = $state<SessionInfo | null>(null);
   let usage = $state<string | null>(null);
+  // 続きから始められる過去のセッション。会話が始まるまで、一覧を画面に出す
+  let pastSessions = $state<SessionSummary[]>([]);
+  const showPastSessions = $derived(pastSessions.length > 0 && !items.some((item) => item.kind !== 'note'));
   let logElement: HTMLDivElement;
   let editorElement: HTMLDivElement;
   let editor: any;
@@ -51,6 +54,10 @@
   let destroyed = false;
   // agent_start の応答より先に agent_exit が届いた時に、running を true に戻さないための記録
   let exitedId = 0;
+  // 現在のプロセスを、過去のセッションの続きとして起動したか
+  let resumed = false;
+  // 現在のプロセスを起動した時の cwd 欄の値。過去のセッションの一覧は、このディレクトリのもの
+  let processCwd = '';
   const unlisteners: UnlistenFn[] = [];
 
   function push(item: Item) {
@@ -62,8 +69,13 @@
     push({ kind: 'note', text, level });
   }
 
+  // 過去の会話を並べる時は項目を続けて数百個足すので、画面の更新 1 回につき 1 度だけスクロールする
+  let scrollScheduled = false;
   async function scrollToBottom() {
+    if (scrollScheduled) return;
+    scrollScheduled = true;
     await tick();
+    scrollScheduled = false;
     logElement?.scrollTo({ top: logElement.scrollHeight });
   }
 
@@ -77,8 +89,9 @@
   function createHost(id: number): ChatHost {
     const current = () => id === processId;
     return {
+      // 再起動後に、前のプロセスの処理の続き (記録の読み出しの後など) が今の画面の項目を書き換えないよう、空を見せる
       get items() {
-        return items;
+        return current() ? items : [];
       },
       push: (item) => current() && push(item),
       note: (text, level) => current() && note(text, level),
@@ -94,7 +107,11 @@
         }
       },
       setBusy: (value) => current() && (busy = value),
-      setReady: (value) => current() && (ready = value),
+      setReady: (value) => {
+        if (!current()) return;
+        ready = value;
+        if (value && !resumed) loadPastSessions(id);
+      },
       setSession: (value) => current() && (session = value),
       setUsage: (value) => current() && (usage = value),
       // リモートで作業ディレクトリの指定が無い時は、ここで初めて実際のディレクトリが分かる
@@ -102,7 +119,17 @@
     };
   }
 
-  async function startSession() {
+  async function loadPastSessions(id: number) {
+    try {
+      const list = (await protocol?.listSessions()) ?? [];
+      if (id === processId) pastSessions = list;
+    } catch (e) {
+      if (id === processId) note(`Could not list the past sessions: ${e}`);
+    }
+  }
+
+  // resume は続きから始めるセッションの ID。無ければ新しいセッション
+  async function startSession(resume: string | null = null) {
     if (starting) return;
     starting = true;
     try {
@@ -117,8 +144,15 @@
       session = null;
       busy = false;
       ready = false;
+      pastSessions = [];
+      resumed = resume !== null;
+      const cwd = cwdInput || null;
       // 起動の応答より先に出力が届くことがあるので、先に作っておく
-      protocol = createProtocol(agent, createHost(id));
+      protocol = createProtocol(agent, createHost(id), {
+        resume,
+        // エージェントの起動と同じ cwd を渡し、同じディレクトリの記録を読ませる
+        readClaudeSessions: (sessionId) => invoke<string>('claude_sessions', { target, cwd, sessionId }),
+      });
       const startedProtocol = protocol;
 
       const started = await invoke<{ cwd: string | null }>('agent_start', {
@@ -126,8 +160,9 @@
         generation,
         target,
         agent,
-        cwd: cwdInput || null,
+        cwd,
         model: model || null,
+        resume,
       });
       if (destroyed) {
         await invoke('agent_stop', { id });
@@ -135,6 +170,7 @@
       }
       // リモートで作業ディレクトリの指定が無い時は null。cwd 欄は空のままにして、Restart でも指定無しで起動させる
       cwdInput = started.cwd ?? '';
+      processCwd = cwdInput;
       setTitle(started.cwd);
       const where = started.cwd ? ` in ${started.cwd}` : '';
       // リモートでは、この時点で起動できているのは手元の ssh / kubectl まで (接続の失敗はこの後に届く)
@@ -149,6 +185,14 @@
     } finally {
       starting = false;
     }
+  }
+
+  // 一覧を引いた後に cwd 欄が書き換えられていても、一覧を引いたディレクトリで続きを始める
+  // (別のディレクトリでは、選んだセッションの記録が見つからない)
+  function resumeSession(sessionId: string) {
+    if (starting) return;
+    cwdInput = processCwd;
+    startSession(sessionId);
   }
 
   async function send() {
@@ -327,7 +371,7 @@
       type="button"
       class="px-3 py-1 rounded bg-[#333] hover:bg-[#444] text-[#eee] disabled:opacity-40"
       disabled={starting}
-      onclick={startSession}
+      onclick={() => startSession()}
     >{running ? 'Restart' : 'Start'}</button>
     <span class="shrink-0 w-2 h-2 rounded-full {busy || (running && !ready) ? 'bg-amber-400 animate-pulse' : running ? 'bg-emerald-500' : 'bg-[#555]'}"></span>
   </header>
@@ -396,6 +440,27 @@
         <div class="text-xs font-mono {item.level === 'error' ? 'text-red-400' : 'text-[#777]'}">{item.text}</div>
       {/if}
     {/each}
+    {#if showPastSessions}
+      <div class="rounded border border-[#3a3a3a] bg-[#1a1a1a] text-xs" data-annotate="past-sessions">
+        <div class="px-3 py-1.5 border-b border-[#333] text-[#999]">Resume a previous session</div>
+        <div class="max-h-72 overflow-y-auto">
+          {#each pastSessions as past (past.id)}
+            <button
+              type="button"
+              class="flex w-full items-center gap-3 px-3 py-1.5 text-left hover:bg-[#2a2a2a] disabled:opacity-40"
+              disabled={starting}
+              onclick={() => resumeSession(past.id)}
+            >
+              <span class="flex-1 min-w-0 truncate {past.title ? '' : 'text-[#777]'}">{past.title || '(untitled)'}</span>
+              {#if past.updatedAt !== null}
+                <span class="shrink-0 text-[#888]">{formatAge(past.updatedAt, Date.now() / 1000)}</span>
+              {/if}
+              <span class="shrink-0 font-mono text-[#666]">{past.id.slice(0, 8)}</span>
+            </button>
+          {/each}
+        </div>
+      </div>
+    {/if}
   </div>
 
   <div class="flex shrink-0 border-t border-[#444]">

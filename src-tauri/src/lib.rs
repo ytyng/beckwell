@@ -8,6 +8,7 @@ use tauri::menu::{MenuBuilder, MenuItemBuilder, SubmenuBuilder};
 use tauri::{AppHandle, Emitter, Manager};
 
 mod agent_process;
+mod claude_sessions;
 mod target;
 
 // タブ 1 つぶんの PTY
@@ -624,6 +625,7 @@ pub fn run() {
             agent_process::agent_start,
             agent_process::agent_write,
             agent_process::agent_stop,
+            claude_sessions::claude_sessions,
             terminal_input,
             terminal_resize,
         ])
