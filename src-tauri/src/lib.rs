@@ -8,6 +8,7 @@ use tauri::menu::{MenuBuilder, MenuItemBuilder, SubmenuBuilder};
 use tauri::{AppHandle, Emitter, Manager};
 
 mod agent_process;
+mod claude_sandbox;
 mod claude_sessions;
 mod target;
 
@@ -626,6 +627,8 @@ pub fn run() {
             agent_process::agent_write,
             agent_process::agent_stop,
             claude_sessions::claude_sessions,
+            claude_sandbox::claude_sandbox_status,
+            claude_sandbox::claude_sandbox_disable,
             terminal_input,
             terminal_resize,
         ])
