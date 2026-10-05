@@ -56,6 +56,8 @@
   let exitedId = 0;
   // 現在のプロセスを、過去のセッションの続きとして起動したか
   let resumed = false;
+  // 現在のプロセスを起動した時の cwd 欄の値。過去のセッションの一覧は、このディレクトリのもの
+  let processCwd = '';
   const unlisteners: UnlistenFn[] = [];
 
   function push(item: Item) {
@@ -168,6 +170,7 @@
       }
       // リモートで作業ディレクトリの指定が無い時は null。cwd 欄は空のままにして、Restart でも指定無しで起動させる
       cwdInput = started.cwd ?? '';
+      processCwd = cwdInput;
       setTitle(started.cwd);
       const where = started.cwd ? ` in ${started.cwd}` : '';
       // リモートでは、この時点で起動できているのは手元の ssh / kubectl まで (接続の失敗はこの後に届く)
@@ -182,6 +185,14 @@
     } finally {
       starting = false;
     }
+  }
+
+  // 一覧を引いた後に cwd 欄が書き換えられていても、一覧を引いたディレクトリで続きを始める
+  // (別のディレクトリでは、選んだセッションの記録が見つからない)
+  function resumeSession(sessionId: string) {
+    if (starting) return;
+    cwdInput = processCwd;
+    startSession(sessionId);
   }
 
   async function send() {
@@ -438,7 +449,7 @@
               type="button"
               class="flex w-full items-center gap-3 px-3 py-1.5 text-left hover:bg-[#2a2a2a] disabled:opacity-40"
               disabled={starting}
-              onclick={() => startSession(past.id)}
+              onclick={() => resumeSession(past.id)}
             >
               <span class="flex-1 min-w-0 truncate {past.title ? '' : 'text-[#777]'}">{past.title || '(untitled)'}</span>
               {#if past.updatedAt !== null}
