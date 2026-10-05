@@ -176,6 +176,8 @@
       ready = false;
       pastSessions = [];
       sessionPickerOpen = false;
+      // 前のプロセスが報告したコマンド (作業ディレクトリごとのスキルを含む) を、新しいプロセスの報告が届くまで残さない
+      commands = withAppCommands([]);
       processResume = resume;
       const cwd = cwdInput || null;
       // 起動の応答より先に出力が届くことがあるので、先に作っておく
