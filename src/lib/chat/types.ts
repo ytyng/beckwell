@@ -18,6 +18,9 @@ export type SessionInfo = { sessionId: string; model: string; detail: string };
 
 export type ModelChoice = { value: string; label: string };
 
+// 入力欄で補完するスラッシュコマンド (name に先頭の / は付かない)
+export type SlashCommand = { name: string; description: string; argumentHint: string };
+
 // 続きから始められる過去のセッション。updatedAt は秒 (分からなければ null)
 export type SessionSummary = { id: string; title: string; updatedAt: number | null };
 
@@ -47,6 +50,11 @@ export type ChatHost = {
   setUsage(usage: string | null): void;
   // エージェントが報告した作業ディレクトリ
   setWorkingDirectory(cwd: string): void;
+  // エージェントが報告した、使えるスラッシュコマンドとモデル
+  setCommands(commands: SlashCommand[]): void;
+  setModels(models: ModelChoice[]): void;
+  // エージェントが会話を始め直した時に呼ぶ。画面の項目とセッションの情報を消す
+  clear(): void;
 };
 
 // エージェントごとの通信の解釈
@@ -60,6 +68,8 @@ export type ChatProtocol = {
   // 利用者のメッセージを送る (画面への追加と busy の設定は ChatTab が済ませている)
   send(text: string): Promise<void>;
   respondPermission(item: PermissionItem, decision: PermissionDecision): Promise<void>;
+  // 起動したままモデルを切り替える (できないエージェントには無い)。空文字は既定のモデル
+  setModel?(model: string): Promise<void>;
 };
 
 export function stringifyContent(content: unknown): string {

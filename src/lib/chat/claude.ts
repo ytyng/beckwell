@@ -2,7 +2,15 @@
 import { parseHistory, parseSessionList, userText } from './claude-sessions';
 import { stringifyContent, type ChatHost, type ChatProtocol, type PermissionDecision, type PermissionItem, type ProtocolOptions } from './types';
 
+// 自分が送る control_request の ID
+const INITIALIZE_REQUEST_ID = 'initialize';
+const SET_MODEL_REQUEST_PREFIX = 'set-model-';
+
+const LOCAL_COMMAND_OUTPUT = /^<local-command-stdout>([\s\S]*)<\/local-command-stdout>$/;
+
 export function createClaudeProtocol(host: ChatHost, options: ProtocolOptions): ChatProtocol {
+  let nextSetModelId = 1;
+
   // 現在のターンのストリーミング中の項目。差分は最後のブロックに足し、
   // 最終的な assistant メッセージは最初の未確定ブロックから順に確定させる
   function streamingItem(kind: 'text' | 'thinking', which: 'first' | 'last') {
@@ -96,6 +104,32 @@ export function createClaudeProtocol(host: ChatHost, options: ProtocolOptions): 
     host.note(`Unsupported control_request: ${request?.subtype}`, 'error');
   }
 
+  function handleControlResponse(response: any) {
+    const requestId = String(response?.request_id ?? '');
+    if (requestId.startsWith(SET_MODEL_REQUEST_PREFIX)) {
+      if (response.subtype === 'error') host.note(`Could not change the model: ${stringifyContent(response.error)}`, 'error');
+      return;
+    }
+    // initialize に応えない古い Claude Code では、補完とモデルの一覧が出ないだけにする
+    if (requestId !== INITIALIZE_REQUEST_ID || response.subtype !== 'success') return;
+    const result = response.response ?? {};
+    host.setCommands(
+      (result.commands ?? [])
+        .filter((command: any) => typeof command?.name === 'string' && command.name)
+        .map((command: any) => ({
+          name: command.name,
+          description: String(command.description ?? ''),
+          argumentHint: String(command.argumentHint ?? ''),
+        })),
+    );
+    host.setModels(
+      (result.models ?? [])
+        // default は、モデルの選択欄の「default model」(指定なし) にあたる
+        .filter((model: any) => typeof model?.value === 'string' && model.value && model.value !== 'default')
+        .map((model: any) => ({ value: model.value, label: String(model.displayName ?? model.value) })),
+    );
+  }
+
   // 続きから始めるセッションの、それまでの会話を画面に並べる (stream-json は過去の会話を送ってこない)
   async function showHistory(sessionId: string) {
     try {
@@ -124,6 +158,8 @@ export function createClaudeProtocol(host: ChatHost, options: ProtocolOptions): 
   return {
     // stream-json は起動直後からメッセージを受け付ける (init イベントは最初のメッセージの後に届く)
     async start() {
+      // 使えるスラッシュコマンドとモデルを尋ねる。最初のメッセージより先に届くよう、書き終えてから ready にする
+      await host.write({ type: 'control_request', request_id: INITIALIZE_REQUEST_ID, request: { subtype: 'initialize' } });
       // 過去の会話を並べ終えるまで送信させない (途中で送ると、新しいメッセージの後ろに過去の会話が並ぶ)
       if (options.resume) await showHistory(options.resume);
       host.setReady(true);
@@ -151,8 +187,23 @@ export function createClaudeProtocol(host: ChatHost, options: ProtocolOptions): 
         case 'assistant':
           handleAssistant(event.message);
           break;
-        case 'user':
-          handleUser(event.message);
+        case 'user': {
+          // set_model などの結果は、利用者のメッセージの形で届く
+          const output = typeof event.message?.content === 'string' ? event.message.content.match(LOCAL_COMMAND_OUTPUT) : null;
+          if (output) {
+            if (output[1].trim()) host.note(output[1].trim());
+          } else {
+            handleUser(event.message);
+          }
+          break;
+        }
+        case 'control_response':
+          handleControlResponse(event.response);
+          break;
+        // /clear で会話が始め直された。この後の init イベントで新しいセッション ID が届く
+        case 'conversation_reset':
+          host.clear();
+          host.note('(conversation cleared)');
           break;
         case 'control_request':
           handleControlRequest(event);
@@ -185,6 +236,14 @@ export function createClaudeProtocol(host: ChatHost, options: ProtocolOptions): 
       const written = await host.write({ type: 'user', message: { role: 'user', content: text } });
       // 届かなかったメッセージには result が返らないので、ここで戻さないと以後送信できなくなる
       if (!written) host.setBusy(false);
+    },
+
+    async setModel(model: string) {
+      await host.write({
+        type: 'control_request',
+        request_id: `${SET_MODEL_REQUEST_PREFIX}${nextSetModelId++}`,
+        request: { subtype: 'set_model', model: model || 'default' },
+      });
     },
 
     async respondPermission(item: PermissionItem, decision: PermissionDecision) {

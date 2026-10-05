@@ -10,6 +10,7 @@ export function createProtocol(agent: ChatAgent, host: ChatHost, options: Protoc
 }
 
 // 起動時に選べるモデル。空ならモデルの選択欄を出さない。
+// Claude は、起動後にエージェントが報告した一覧 (ChatHost.setModels) で置き換わる。
 // Codex は相手の ~/.codex/config.toml の既定に従う
 export function modelChoices(agent: ChatAgent): ModelChoice[] {
   if (agent === 'codex') return [];

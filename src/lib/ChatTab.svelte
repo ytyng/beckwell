@@ -7,7 +7,8 @@
   import Markdown from '$lib/chat/Markdown.svelte';
   import { isExternalLink, LINK_ATTRIBUTE } from '$lib/chat/markdown';
   import { openUrl } from '@tauri-apps/plugin-opener';
-  import type { ChatHost, ChatProtocol, Item, NoteLevel, PermissionDecision, PermissionItem, SessionInfo, SessionSummary } from '$lib/chat/types';
+  import { commandCompletions, isCommandPrefix, isResumeCommand, withAppCommands } from '$lib/chat/slash-commands';
+  import type { ChatHost, ChatProtocol, Item, ModelChoice, NoteLevel, PermissionDecision, PermissionItem, SessionInfo, SessionSummary, SlashCommand } from '$lib/chat/types';
 
   type Props = {
     active: boolean;
@@ -24,7 +25,10 @@
   let { active, target, agent, generation, allocateProcessId, onTitleChange }: Props = $props();
   const remote = target !== LOCAL_TARGET;
   const agentLabel = AGENT_LABELS[agent];
-  const models = modelChoices(agent);
+  // 起動するとエージェントが報告した一覧に置き換わる (Claude)
+  let models = $state<ModelChoice[]>(modelChoices(agent));
+  // 入力欄で補完するスラッシュコマンド
+  let commands: SlashCommand[] = withAppCommands([]);
 
   let items = $state<Item[]>([]);
   // ACE の内容。Send ボタンの活性判定用に change イベントで同期する
@@ -45,7 +49,11 @@
   let sandboxChanging = $state(false);
   // 続きから始められる過去のセッション。会話が始まるまで、一覧を画面に出す
   let pastSessions = $state<SessionSummary[]>([]);
-  const showPastSessions = $derived(pastSessions.length > 0 && !items.some((item) => item.kind !== 'note'));
+  // /resume で、会話の途中でも一覧を出している間
+  let sessionPickerOpen = $state(false);
+  const showPastSessions = $derived(
+    pastSessions.length > 0 && (sessionPickerOpen || !items.some((item) => item.kind !== 'note')),
+  );
   let logElement: HTMLDivElement;
   let editorElement: HTMLDivElement;
   let editor: any;
@@ -120,6 +128,17 @@
       setUsage: (value) => current() && (usage = value),
       // リモートで作業ディレクトリの指定が無い時は、ここで初めて実際のディレクトリが分かる
       setWorkingDirectory: (cwd) => current() && setTitle(cwd),
+      setCommands: (value) => current() && (commands = withAppCommands(value)),
+      // 一覧に無いモデルを選んでいても、選択はそのままにする (次の起動で --model に渡る)
+      setModels: (value) => current() && value.length > 0 && (models = value),
+      clear: () => {
+        if (!current()) return;
+        items = [];
+        // 始め直した会話のセッション ID は、次の init イベントまで分からない。
+        // それまでに起動し直す時 (sandbox の切り替え) に、消した会話の続きにしない
+        session = null;
+        processResume = null;
+      },
     };
   }
 
@@ -149,6 +168,7 @@
       busy = false;
       ready = false;
       pastSessions = [];
+      sessionPickerOpen = false;
       processResume = resume;
       const cwd = cwdInput || null;
       // 起動の応答より先に出力が届くことがあるので、先に作っておく
@@ -232,10 +252,36 @@
     startSession(sessionId);
   }
 
+  // /resume: 過去のセッションの一覧を、会話の途中でも出す
+  async function openSessionPicker() {
+    const id = processId;
+    await loadPastSessions(id);
+    if (id !== processId) return;
+    if (pastSessions.length === 0) {
+      note('No previous sessions in this directory');
+      return;
+    }
+    sessionPickerOpen = true;
+    scrollToBottom();
+  }
+
+  // モデルの選択欄を変えた時。起動中に切り替えられるエージェントでは、その場で切り替える
+  // (切り替えられないエージェントと起動前は、次の起動で使う)
+  function changeModel() {
+    if (running && ready) protocol?.setModel?.(model);
+  }
+
   async function send() {
     const text = (editor?.getValue() ?? '').trim();
     if (!text || !running || !ready || busy || !protocol) return;
+    // コマンド名を打ち切って送ると、補完の候補が開いたまま残り、入力欄を空にした時に全ての候補で開き直る
+    editor.completer?.detach();
     editor.setValue('', -1);
+    if (isResumeCommand(text)) {
+      await openSessionPicker();
+      return;
+    }
+    sessionPickerOpen = false;
     busy = true;
     push({ kind: 'user', text });
     await protocol.send(text);
@@ -255,6 +301,7 @@
     await import('ace-builds/src-noconflict/mode-markdown');
     await import('ace-builds/src-noconflict/theme-monokai');
     await import('ace-builds/src-noconflict/keybinding-vscode');
+    await import('ace-builds/src-noconflict/ext-language_tools');
 
     // import を待つ間にタブが閉じられていたら、破棄する人のいないエディタを作らない
     if (destroyed) return;
@@ -264,7 +311,21 @@
     editor.session.setMode('ace/mode/markdown');
     editor.setKeyboardHandler('ace/keyboard/vscode');
     editor.session.setUseWrapMode(true);
-    editor.setOptions({ fontSize: '14px', showPrintMargin: false });
+    // 行頭で / を打つと、スラッシュコマンドの候補を出す。補完はこれだけにする (Markdown の単語の補完は出さない)
+    const slashCompleter = {
+      // 既定では / : - が単語の区切りになり、候補の絞り込みに使う文字 (打ちかけのコマンド名) が途中で切れる
+      identifierRegexps: [/[\w\/:.-]/],
+      getCompletions(_editor: any, session: any, position: { row: number; column: number }, _prefix: string, callback: (error: null, completions: unknown[]) => void) {
+        const before = session.getLine(position.row).slice(0, position.column);
+        callback(null, isCommandPrefix(position.row, before) ? commandCompletions(commands) : []);
+      },
+    };
+    editor.setOptions({
+      fontSize: '14px',
+      showPrintMargin: false,
+      enableBasicAutocompletion: [slashCompleter],
+      enableLiveAutocompletion: [slashCompleter],
+    });
     editor.session.on('change', () => {
       input = editor.getValue();
     });
@@ -412,7 +473,7 @@
       </label>
     </div>
     {#if models.length > 0}
-      <select class="bg-[#1e1e1e] border border-[#333] rounded px-2 py-1 text-[#ddd]" bind:value={model}>
+      <select class="bg-[#1e1e1e] border border-[#333] rounded px-2 py-1 text-[#ddd]" bind:value={model} onchange={changeModel}>
         <option value="">default model</option>
         {#each models as choice (choice.value)}
           <option value={choice.value}>{choice.label}</option>
