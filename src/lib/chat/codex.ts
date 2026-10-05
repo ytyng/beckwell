@@ -9,6 +9,8 @@ type PendingApproval = { declineDecision: string };
 const JSONRPC_METHOD_NOT_FOUND = -32601;
 // 一覧に出すスレッドの数
 const SESSION_LIST_LIMIT = 30;
+// 続きから始める時に画面に並べる、過去のターンの数 (新しい側から)
+const HISTORY_TURNS = 100;
 
 export function createCodexProtocol(host: ChatHost, options: ProtocolOptions): ChatProtocol {
   let nextRequestId = 1;
@@ -134,7 +136,8 @@ export function createCodexProtocol(host: ChatHost, options: ProtocolOptions): C
 
   // 続きから始めたスレッドの、それまでの会話を画面に並べる
   function showHistory(turns: any[]) {
-    for (const turn of turns) {
+    if (turns.length > HISTORY_TURNS) host.note(`(${turns.length - HISTORY_TURNS} earlier turns are not shown)`);
+    for (const turn of turns.slice(-HISTORY_TURNS)) {
       for (const item of turn.items ?? []) {
         if (item.type === 'userMessage') {
           const text = (item.content ?? [])
@@ -283,6 +286,8 @@ export function createCodexProtocol(host: ChatHost, options: ProtocolOptions): C
             sortKey: 'updated_at',
             // 対話で使ったスレッドだけにする (codex exec やサブエージェントのものは出さない)
             sourceKinds: ['cli', 'vscode', 'appServer'],
+            // 空の配列は「全てのプロバイダー」。省くと、今の既定のプロバイダーで作ったスレッドだけになることがある
+            modelProviders: [],
             ...(threadCwd ? { cwd: threadCwd } : {}),
           },
           {

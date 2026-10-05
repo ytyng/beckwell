@@ -147,7 +147,7 @@ Codex (`codex.ts`):
 - 記録は Rust の `claude_sessions` コマンドが読む。`agent_start` と同じ `target::pipe_command` で sh スクリプトを実行するので、リモートの接続先でも同じ経路になる (1 回ごとにログインシェルの起動を挟む)。フロントは `agent_start` と同じ `cwd` を渡す。20 秒で打ち切る
 - 一覧のスクリプトは、新しい 30 件について `@@session <ID> <更新時刻>` の行と、題になる行 (`custom-title` / `ai-title` / `last-prompt` の、それぞれ最後のもの。4000 文字を超える行は除く) を出す。題はこの順に優先する (`claude-sessions.ts` の `parseSessionList`)
 - 会話のスクリプトは、利用者とアシスタントの行のうち 60000 文字以下のものを、最後の 800 行だけ出す (貼り付けた画像などの巨大な行と、長い会話の古い部分は出ない)。`claude.ts` はこれを通常のメッセージと同じ処理で画面の項目にし、並べ終えてから `ready` にする
-- Codex: 一覧は `thread/list` (起動したスレッドの `cwd` で絞る)、続きは `thread/start` の代わりに `thread/resume` を送り、応答の `thread.turns` を画面の項目にする。記録のファイルは読まない
+- Codex: 一覧は `thread/list` (起動したスレッドの `cwd` で絞る)、続きは `thread/start` の代わりに `thread/resume` を送り、応答の `thread.turns` のうち新しい側の 100 ターンを画面の項目にする (応答そのものは全ターンを含む)。記録のファイルは読まない
 
 Markdown の表示 (`markdown.ts`):
 

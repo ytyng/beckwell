@@ -81,6 +81,25 @@ describe('createCodexProtocol の再開', () => {
     ]);
   });
 
+  it('過去のターンが多い時は、新しい側の 100 ターンだけを並べる', async () => {
+    // Arrange
+    const { host, items, written } = createHost();
+    const protocol = createCodexProtocol(host, options('thread-old'));
+    const turns = Array.from({ length: 103 }, (_, index) => ({
+      items: [{ type: 'userMessage', id: `u${index}`, content: [{ type: 'text', text: `入力 ${index}` }] }],
+    }));
+
+    // Act
+    const request = await initialize(protocol, written);
+    protocol.handleMessage({ id: request.id, result: { cwd: '/work', thread: { id: 'thread-old', turns } } });
+
+    // Assert
+    expect(items.length).toBe(102);
+    expect(items[0]).toEqual({ kind: 'note', text: '(3 earlier turns are not shown)', level: 'info' });
+    expect(items[1]).toEqual({ kind: 'user', text: '入力 3' });
+    expect(items[100]).toEqual({ kind: 'user', text: '入力 102' });
+  });
+
   it('新しく始める時は thread/start を送り、一覧は同じディレクトリの他のスレッドだけにする', async () => {
     // Arrange
     const { host, items, written } = createHost();
@@ -109,6 +128,7 @@ describe('createCodexProtocol の再開', () => {
     expect(items).toEqual([]);
     expect(listRequest.method).toBe('thread/list');
     expect(listRequest.params.cwd).toBe('/work');
+    expect(listRequest.params.modelProviders).toEqual([]);
     expect(sessions).toEqual([
       { id: 'thread-a', title: '名前', updatedAt: 20 },
       { id: 'thread-b', title: '最初の入力', updatedAt: 10 },
