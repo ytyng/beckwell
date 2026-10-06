@@ -182,6 +182,43 @@ describe('Codex の中止', () => {
     expect(tool?.kind === 'tool_use' && tool.result).toBe('(interrupted)');
   });
 
+  it('cleans up an interrupted turn that ends with a terminal error instead of turn/completed', async () => {
+    // Arrange
+    const { protocol, items, state } = await startedCodex();
+    await protocol.send('hello');
+    protocol.handleMessage({ method: 'turn/started', params: { threadId: 'th1', turn: { id: 'turn1' } } });
+    protocol.handleMessage({ method: 'item/started', params: { threadId: 'th1', item: { type: 'commandExecution', id: 'c1', command: 'sleep 45', cwd: '/tmp' } } });
+    await protocol.interrupt();
+
+    // Act
+    protocol.handleMessage({ method: 'error', params: { threadId: 'th1', error: { message: 'stream closed' }, willRetry: false } });
+
+    // Assert
+    expect(state.busy).toBe(false);
+    expect(state.restarts).toHaveLength(1);
+    const tool = items.find((item) => item.kind === 'tool_use');
+    expect(tool?.kind === 'tool_use' && tool.result).toBe('(interrupted)');
+  });
+
+  it('does not count commands of a turn that ended with an error toward a later interrupt', async () => {
+    // Arrange
+    const { protocol, written, state } = await startedCodex();
+    await protocol.send('first');
+    protocol.handleMessage({ method: 'turn/started', params: { threadId: 'th1', turn: { id: 'turn1' } } });
+    protocol.handleMessage({ method: 'item/started', params: { threadId: 'th1', item: { type: 'commandExecution', id: 'c1', command: 'sleep 45', cwd: '/tmp' } } });
+    protocol.handleMessage({ method: 'error', params: { threadId: 'th1', error: { message: 'boom' }, willRetry: false } });
+    await protocol.send('second');
+    protocol.handleMessage({ method: 'turn/started', params: { threadId: 'th1', turn: { id: 'turn2' } } });
+
+    // Act
+    await protocol.interrupt();
+    protocol.handleMessage({ method: 'turn/completed', params: { threadId: 'th1', turn: { id: 'turn2', status: 'interrupted' } } });
+
+    // Assert
+    expect(written.find((payload) => payload.method === 'turn/interrupt')?.params).toEqual({ threadId: 'th1', turnId: 'turn2' });
+    expect(state.restarts).toEqual([]);
+  });
+
   it('does not restart when the command finished before the interrupt', async () => {
     // Arrange
     const { protocol, state } = await startedCodex();

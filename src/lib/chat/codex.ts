@@ -208,31 +208,20 @@ export function createCodexProtocol(host: ChatHost, options: ProtocolOptions): C
         startTurn(params.turn?.id);
         break;
       case 'turn/completed': {
-        host.setBusy(false);
-        turnId = null;
-        interruptPending = false;
         const turn = params.turn ?? {};
         // 中止を求めたが、その前にターンが終わっていた時 (completed) は中止扱いにしない
         const interrupted = turn.status === 'interrupted' || (interrupting && turn.status !== 'completed');
-        interrupting = false;
         const seconds = ((turn.durationMs ?? 0) / 1000).toFixed(1);
         host.push({ kind: 'result', summary: `${turn.status ?? 'completed'} · ${seconds}s · ${totalTokens - turnStartTokens} tokens` });
         if (turn.error) host.note(stringifyContent(turn.error.message ?? turn.error), 'error');
-        if (interrupted) {
-          finishInterruptedTurn(host);
-          if (runningCommands.size > 0) {
-            runningCommands.clear();
-            host.restart('(interrupted. Restarted Codex to stop the commands that were still running)');
-          } else {
-            host.note('(interrupted)');
-          }
-        }
+        endTurn(interrupted);
         break;
       }
       case 'error':
         host.note(stringifyContent(params.error?.message ?? params.error ?? 'error'), 'error');
-        // 再試行しないエラーはターンを打ち切る。この後 turn/completed が届かないことがあるので、ここで応答待ちを解く
-        if (params.willRetry === false) host.setBusy(false);
+        // 再試行しないエラーはターンを打ち切る。この後 turn/completed が届かないことがあるので、ここでターンを終える
+        // (中止を求めていた時の後始末も、turn/completed と同じく行う)
+        if (params.willRetry === false) endTurn(interrupting);
         break;
       case 'warning':
       case 'configWarning':
@@ -240,6 +229,22 @@ export function createCodexProtocol(host: ChatHost, options: ProtocolOptions): C
         host.note(String(params.message ?? params.summary ?? method));
         break;
     }
+  }
+
+  // ターンの終わり (turn/completed、または再試行しない error)。中止したターンなら、途中の項目を閉じ、
+  // 終わっていないコマンドが残っていればプロセスごと起動し直して止める
+  function endTurn(interrupted: boolean) {
+    host.setBusy(false);
+    turnId = null;
+    interruptPending = false;
+    interrupting = false;
+    const leftCommands = runningCommands.size > 0;
+    // 次のターンの中止で、このターンのコマンドを数えないように
+    runningCommands.clear();
+    if (!interrupted) return;
+    finishInterruptedTurn(host);
+    if (leftCommands) host.restart('(interrupted. Restarted Codex to stop the commands that were still running)');
+    else host.note('(interrupted)');
   }
 
   function startTurn(id: unknown) {
