@@ -261,7 +261,7 @@ export function createCodexProtocol(host: ChatHost, options: ProtocolOptions): C
         onResult: () => {},
         onError: (message) => {
           interrupting = false;
-          host.note(`Could not stop the response: ${message}`, 'error');
+          host.interruptFailed(`Could not stop the response: ${message}`);
         },
       },
     );

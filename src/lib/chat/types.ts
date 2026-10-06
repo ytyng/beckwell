@@ -58,6 +58,8 @@ export type ChatHost = {
   // 同じセッションの続きとしてプロセスを起動し直す。中止しても止まらなかったツールのコマンドを、
   // プロセスごと終わらせるのに使う (Codex)。note は起動し直した後の画面に出す
   restart(note: string): void;
+  // 中止の要求をエージェントが断った時に呼ぶ。理由を出し、Stop を押し直せる状態に戻す
+  interruptFailed(message: string): void;
 };
 
 // エージェントごとの通信の解釈

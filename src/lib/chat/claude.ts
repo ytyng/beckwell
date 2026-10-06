@@ -113,7 +113,7 @@ export function createClaudeProtocol(host: ChatHost, options: ProtocolOptions): 
     if (requestId.startsWith(INTERRUPT_REQUEST_PREFIX)) {
       if (response.subtype === 'error') {
         interrupting = false;
-        host.note(`Could not stop the response: ${stringifyContent(response.error)}`, 'error');
+        host.interruptFailed(`Could not stop the response: ${stringifyContent(response.error)}`);
       }
       return;
     }

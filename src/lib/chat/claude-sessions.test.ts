@@ -22,6 +22,7 @@ function createHost(): { host: ChatHost; items: Item[]; ready: boolean[] } {
     setModels: () => {},
     clear: () => void items.splice(0),
     restart: () => {},
+    interruptFailed: () => {},
   };
   return { host, items, ready };
 }

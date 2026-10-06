@@ -166,6 +166,11 @@
         processResume = null;
       },
       restart: (text) => current() && restartAfterInterrupt(text),
+      interruptFailed: (text) => {
+        if (!current()) return;
+        note(text, 'error');
+        endStopping();
+      },
     };
   }
 
@@ -267,7 +272,7 @@
     if (!sameTurn()) return;
     if (!(await current.interrupt())) {
       if (sameTurn()) {
-        stopping = false;
+        endStopping();
         note('Could not stop the response', 'error');
       }
       return;
@@ -282,14 +287,18 @@
     }, INTERRUPT_TIMEOUT_MS);
   }
 
-  $effect(() => {
-    // ターンが終わったら (中止できても、その前に終わっても) 中止待ちを解く
-    if (busy) return;
+  // 中止待ちを解き、Stop を押し直せる状態に戻す
+  function endStopping() {
     stopping = false;
     if (stopTimer) {
       clearTimeout(stopTimer);
       stopTimer = null;
     }
+  }
+
+  $effect(() => {
+    // ターンが終わったら (中止できても、その前に終わっても) 中止待ちを解く
+    if (!busy) endStopping();
   });
 
   // sandbox の設定は Claude Code の外 (ターミナルの /sandbox など) からも変わるので、節目ごとに読み直す
@@ -436,7 +445,15 @@
           event.preventDefault();
           event.stopPropagation();
           send();
-        } else if (event.key === 'Escape' && busy && !findOpen && !editor?.completer?.activated) {
+        } else if (
+          event.key === 'Escape' &&
+          busy &&
+          !findOpen &&
+          !editor?.completer?.activated &&
+          // IME の変換を取り消す Esc で、応答まで止めない
+          !event.isComposing &&
+          event.keyCode !== 229
+        ) {
           // 補完の候補が開いている時の Esc は、候補を閉じるのに使う。
           // 検索バーが開いている時は、handleWindowEscape が検索を閉じる
           event.preventDefault();

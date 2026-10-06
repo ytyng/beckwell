@@ -6,7 +6,7 @@ import type { ChatHost, Item, ProtocolOptions } from './types';
 function createHost() {
   const items: Item[] = [];
   const written: any[] = [];
-  const state = { busy: true, restarts: [] as string[] };
+  const state = { busy: true, restarts: [] as string[], interruptFailures: 0 };
   const host: ChatHost = {
     items,
     push: (item) => void items.push(item),
@@ -25,6 +25,10 @@ function createHost() {
     setModels: () => {},
     clear: () => void items.splice(0),
     restart: (note) => void state.restarts.push(note),
+    interruptFailed: (text) => {
+      state.interruptFailures++;
+      items.push({ kind: 'note', text, level: 'error' });
+    },
   };
   return { host, items, written, state };
 }
@@ -102,7 +106,7 @@ describe('Claude の中止', () => {
 
   it('reports a rejected interrupt', async () => {
     // Arrange
-    const { host, items } = createHost();
+    const { host, items, state } = createHost();
     const protocol = createClaudeProtocol(host, options);
     await protocol.interrupt();
 
@@ -110,6 +114,7 @@ describe('Claude の中止', () => {
     protocol.handleMessage({ type: 'control_response', response: { subtype: 'error', request_id: 'interrupt-1', error: 'no' } });
 
     // Assert
+    expect(state.interruptFailures).toBe(1);
     expect(items.some((item) => item.kind === 'note' && item.level === 'error')).toBe(true);
   });
 });
