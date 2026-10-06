@@ -53,6 +53,9 @@
   let pastSessions = $state<SessionSummary[]>([]);
   // /resume で、会話の途中でも一覧を出している間
   let sessionPickerOpen = $state(false);
+  // 権限確認の返事を待っている間は利用者の番なので、エージェントが動いている表示は出さない
+  const showActivity = $derived(busy && !items.some((item) => item.kind === 'permission' && !item.decision));
+  const activityText = `${agentLabel} is working…`;
   const showPastSessions = $derived(
     pastSessions.length > 0 && (sessionPickerOpen || !items.some((item) => item.kind !== 'note')),
   );
@@ -379,6 +382,11 @@
     if (active) editor?.focus();
   });
 
+  // 権限確認に答えると、作業中の表示が会話の末尾に戻ってくる。会話が長いと画面外に出るので、見える位置まで送る
+  $effect(() => {
+    if (showActivity) scrollToBottom();
+  });
+
   // ウィンドウにドロップされたファイルのパスなどを入力欄の末尾に足す
   export function insertText(text: string) {
     if (!editor) return;
@@ -572,6 +580,16 @@
         <div class="text-xs font-mono {item.level === 'error' ? 'text-red-400' : 'text-[#777]'}">{item.text}</div>
       {/if}
     {/each}
+    {#if showActivity}
+      <div class="activity flex items-center gap-2 text-xs" role="status" aria-label={activityText}>
+        <span class="sparkle" aria-hidden="true">✦</span>
+        <span aria-hidden="true">
+          {#each Array.from(activityText) as char, index}
+            <span class="wave" style:animation-delay="{index * 70}ms">{char === ' ' ? '\u00a0' : char}</span>
+          {/each}
+        </span>
+      </div>
+    {/if}
     {#if showPastSessions}
       <div class="rounded border border-[#3a3a3a] bg-[#1a1a1a] text-xs" data-annotate="past-sessions">
         <div class="px-3 py-1.5 border-b border-[#333] text-[#999]">Resume a previous session</div>
@@ -605,3 +623,48 @@
     >Send</button>
   </div>
 </div>
+
+<style>
+  .activity {
+    color: #c9a56a;
+  }
+
+  /* 1 文字ずつ時間をずらして、少し持ち上げて濃くする */
+  .wave {
+    display: inline-block;
+    opacity: 0.45;
+    animation: wave 1.8s ease-in-out infinite;
+  }
+
+  @keyframes wave {
+    0%, 40%, 100% {
+      transform: translateY(0);
+      opacity: 0.45;
+    }
+    20% {
+      transform: translateY(-1.5px);
+      opacity: 1;
+    }
+  }
+
+  .sparkle {
+    display: inline-block;
+    animation: twinkle 1.4s ease-in-out infinite;
+  }
+
+  @keyframes twinkle {
+    0%, 100% {
+      opacity: 0.3;
+    }
+    50% {
+      opacity: 1;
+    }
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .wave,
+    .sparkle {
+      animation: none;
+    }
+  }
+</style>
