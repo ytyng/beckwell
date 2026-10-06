@@ -91,7 +91,8 @@
   // 過去の会話を並べる時は項目を続けて数百個足すので、画面の更新 1 回につき 1 度だけスクロールする
   let scrollScheduled = false;
   async function scrollToBottom() {
-    if (scrollScheduled) return;
+    // 検索の一致を見ている間は、ストリーミングの描画で末尾へ引き戻さない
+    if (scrollScheduled || (findOpen && findCount > 0)) return;
     scrollScheduled = true;
     await tick();
     scrollScheduled = false;
@@ -676,7 +677,11 @@
           class="w-56 bg-[#141414] border border-[#333] rounded px-2 py-1 text-[#ddd] focus:outline-none focus:border-[#666]"
           placeholder="Find in conversation"
           spellcheck="false"
-          oninput={() => runFind(true)}
+          oninput={(event) => {
+            // bind:value の更新より先に呼ばれることがあるので、入力欄の値を直接読む
+            findQuery = event.currentTarget.value;
+            runFind(true);
+          }}
         />
         <span class="min-w-14 text-center font-mono {findQuery && findCount === 0 ? 'text-red-400' : 'text-[#999]'}">
           {findQuery ? `${findCount ? findIndex + 1 : 0}/${findCount}${findTruncated ? '+' : ''}` : ''}
@@ -739,7 +744,7 @@
         {/if}
       {/each}
       {#if showActivity}
-        <div class="activity flex items-center gap-2 text-xs" role="status" aria-label={activityText}>
+        <div class="activity flex items-center gap-2 text-xs" role="status" aria-label={activityText} data-find-ignore>
           <span class="sparkle" aria-hidden="true">✦</span>
           <span aria-hidden="true">
             {#each Array.from(activityText) as char, index}
@@ -749,7 +754,7 @@
         </div>
       {/if}
       {#if showPastSessions}
-        <div class="rounded border border-[#3a3a3a] bg-[#1a1a1a] text-xs" data-annotate="past-sessions">
+        <div class="rounded border border-[#3a3a3a] bg-[#1a1a1a] text-xs" data-annotate="past-sessions" data-find-ignore>
           <div class="px-3 py-1.5 border-b border-[#333] text-[#999]">Resume a previous session</div>
           <div class="max-h-72 overflow-y-auto">
             {#each pastSessions as past (past.id)}

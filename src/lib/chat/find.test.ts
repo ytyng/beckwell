@@ -97,6 +97,17 @@ describe('findMatches', () => {
     expect(ranges).toHaveLength(1);
   });
 
+  it('skips items marked as not part of the conversation', () => {
+    // Arrange
+    const root = log('<div>resume me</div><div data-find-ignore>Resume a previous session</div>');
+
+    // Act
+    const { ranges } = findMatches(root, 'resume');
+
+    // Assert
+    expect(ranges.map((range) => range.toString())).toEqual(['resume']);
+  });
+
   it('treats the query as plain text, not a regular expression', () => {
     // Arrange
     const root = log('<div>a.c abc (x)</div>');
