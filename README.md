@@ -71,6 +71,21 @@ pnpm test                    # フロントエンドのユニットテスト (vi
 cd src-tauri && cargo test   # Rust のユニットテスト
 ```
 
+### リリース
+
+`src-tauri/tauri.conf.json` の `version` を上げて main に載せると、GitHub Actions (`.github/workflows/release.yml`) が macOS の universal `.dmg` をビルドし、Developer ID で署名・公証して GitHub Release に公開します。`package.json` と `src-tauri/Cargo.toml` の `version` も同じ値にそろえてください。version を変えない push では何も起きません。
+
+リポジトリの Secrets に次の 6 つが必要です。1 つでも欠けていると、リリースは draft を作る前に失敗します。登録した後は Actions の Release ワークフローを `Run workflow` (workflow_dispatch) で再実行してください。
+
+| Secret | 内容 |
+|---|---|
+| `APPLE_CERTIFICATE` | Developer ID Application 証明書 (秘密鍵込み) を書き出した `.p12` を base64 にしたもの |
+| `APPLE_CERTIFICATE_PASSWORD` | `.p12` を書き出した時のパスワード |
+| `APPLE_SIGNING_IDENTITY` | 署名に使う identity (例: `Developer ID Application: Cyberneura K.K. (2YN5TLNQ9J)`) |
+| `APPLE_ID` | 公証に使う Apple ID のメールアドレス |
+| `APPLE_PASSWORD` | その Apple ID の App 用パスワード (appleid.apple.com で発行) |
+| `APPLE_TEAM_ID` | Team ID (例: `2YN5TLNQ9J`) |
+
 ## プロジェクト構造
 
 ```
