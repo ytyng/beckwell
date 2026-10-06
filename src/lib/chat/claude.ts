@@ -14,6 +14,8 @@ export function createClaudeProtocol(host: ChatHost, options: ProtocolOptions): 
   let nextInterruptId = 1;
   // 中止を求めた後、ターンの終わり (result) を待っている間。届いた result をエラーとして出さない
   let interrupting = false;
+  // 最後に送った中止の要求の ID。押し直した後に届いた、前の要求の失敗は無視する
+  let interruptRequestId: string | null = null;
 
   // 現在のターンのストリーミング中の項目。差分は最後のブロックに足し、
   // 最終的な assistant メッセージは最初の未確定ブロックから順に確定させる
@@ -111,8 +113,9 @@ export function createClaudeProtocol(host: ChatHost, options: ProtocolOptions): 
   function handleControlResponse(response: any) {
     const requestId = String(response?.request_id ?? '');
     if (requestId.startsWith(INTERRUPT_REQUEST_PREFIX)) {
-      if (response.subtype === 'error') {
+      if (response.subtype === 'error' && requestId === interruptRequestId) {
         interrupting = false;
+        interruptRequestId = null;
         host.interruptFailed(`Could not stop the response: ${stringifyContent(response.error)}`);
       }
       return;
@@ -232,6 +235,7 @@ export function createClaudeProtocol(host: ChatHost, options: ProtocolOptions): 
           // 中止を求めたが、その前にターンが終わっていた時 (success) は中止扱いにしない
           const interrupted = interrupting && event.subtype !== 'success';
           interrupting = false;
+          interruptRequestId = null;
           if (interrupted) finishInterruptedTurn(host);
           const seconds = ((event.duration_ms ?? event.duration_api_ms ?? 0) / 1000).toFixed(1);
           const cost = (event.total_cost_usd ?? 0).toFixed(4);
@@ -256,6 +260,7 @@ export function createClaudeProtocol(host: ChatHost, options: ProtocolOptions): 
 
     async send(text: string) {
       interrupting = false;
+      interruptRequestId = null;
       const written = await host.write({ type: 'user', message: { role: 'user', content: text } });
       // 届かなかったメッセージには result が返らないので、ここで戻さないと以後送信できなくなる
       if (!written) host.setBusy(false);
@@ -264,12 +269,13 @@ export function createClaudeProtocol(host: ChatHost, options: ProtocolOptions): 
     // 実行中のツールのコマンドは Claude Code が止める (Bash の子プロセスも残らないことを確認済み)
     async interrupt() {
       interrupting = true;
-      const written = await host.write({
-        type: 'control_request',
-        request_id: `${INTERRUPT_REQUEST_PREFIX}${nextInterruptId++}`,
-        request: { subtype: 'interrupt' },
-      });
-      if (!written) interrupting = false;
+      const requestId = `${INTERRUPT_REQUEST_PREFIX}${nextInterruptId++}`;
+      interruptRequestId = requestId;
+      const written = await host.write({ type: 'control_request', request_id: requestId, request: { subtype: 'interrupt' } });
+      if (!written && interruptRequestId === requestId) {
+        interrupting = false;
+        interruptRequestId = null;
+      }
       return written;
     },
 

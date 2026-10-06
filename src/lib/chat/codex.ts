@@ -23,6 +23,8 @@ export function createCodexProtocol(host: ChatHost, options: ProtocolOptions): C
   let interruptPending = false;
   // 中止を求めた後、ターンの終わりを待っている間
   let interrupting = false;
+  // 送った turn/interrupt の通し番号 (最後のものの失敗だけを知らせる)
+  let interruptSerial = 0;
   // 始まって、まだ終わっていないコマンドの項目の ID。turn/interrupt はターンを終わらせるだけで、
   // 実行中のコマンドは止めない (codex 0.156 で確認)。残っていたらプロセスごと起動し直して終わらせる
   const runningCommands = new Set<string>();
@@ -259,12 +261,15 @@ export function createCodexProtocol(host: ChatHost, options: ProtocolOptions): C
   function sendInterrupt() {
     if (!threadId || !turnId) return;
     interrupting = true;
+    // 押し直した後に届いた、前の要求の失敗は無視する
+    const serial = ++interruptSerial;
     request(
       'turn/interrupt',
       { threadId, turnId },
       {
         onResult: () => {},
         onError: (message) => {
+          if (serial !== interruptSerial || !interrupting) return;
           interrupting = false;
           host.interruptFailed(`Could not stop the response: ${message}`);
         },

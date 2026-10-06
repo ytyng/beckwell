@@ -104,6 +104,23 @@ describe('Claude の中止', () => {
     expect(notes(items)).toEqual(['(interrupted)', 'max turns reached']);
   });
 
+  it('ignores the rejection of an earlier interrupt after Stop was pressed again', async () => {
+    // Arrange
+    const { host, items, state } = createHost();
+    const protocol = createClaudeProtocol(host, options);
+    await protocol.send('run something');
+    await protocol.interrupt();
+    await protocol.interrupt();
+
+    // Act
+    protocol.handleMessage({ type: 'control_response', response: { subtype: 'error', request_id: 'interrupt-1', error: 'late' } });
+    protocol.handleMessage({ type: 'result', subtype: 'error_during_execution', is_error: true, result: null });
+
+    // Assert
+    expect(state.interruptFailures).toBe(0);
+    expect(notes(items)).toEqual(['(interrupted)']);
+  });
+
   it('reports a rejected interrupt', async () => {
     // Arrange
     const { host, items, state } = createHost();
