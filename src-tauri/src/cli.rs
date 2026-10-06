@@ -1,0 +1,541 @@
+use serde::Serialize;
+use std::io::Read;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::sync::Mutex;
+use tauri::{AppHandle, Emitter, Manager};
+
+use crate::target::{self, Agent, Target};
+use crate::TabMode;
+
+pub const CLI_LINK_PATH: &str = "/usr/local/bin/cli-agent-chat";
+
+const USAGE: &str = "\
+Usage: cli-agent-chat [options]
+
+Without options, brings the window to the front.
+
+Options:
+  -p, --preset-message <TEXT>  Open a new tab with TEXT in the message input
+  -t, --new-tab                Open a new tab with an empty message input
+      --target <NAME>          Target of the new tab (default: local)
+      --mode <chat|terminal>   Screen of the new tab (default: chat)
+      --agent <claude|codex|shell>
+                               What the new tab starts (default: claude)
+  -h, --help                   Show this help
+
+If standard input is a pipe or a file and neither --preset-message nor
+--new-tab is given, its contents are used as the preset message.
+--target / --mode / --agent are ignored unless a new tab is opened.";
+
+#[derive(Debug, Default, PartialEq)]
+pub struct Options {
+    pub help: bool,
+    pub new_tab: bool,
+    pub message: Option<String>,
+    pub target: Option<String>,
+    pub mode: Option<TabMode>,
+    pub agent: Option<Agent>,
+}
+
+impl Options {
+    fn opens_tab(&self) -> bool {
+        self.new_tab || self.message.is_some()
+    }
+
+    fn has_tab_spec(&self) -> bool {
+        self.target.is_some() || self.mode.is_some() || self.agent.is_some()
+    }
+}
+
+// フロントが開くタブ。message は入力欄に入れておく文字
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct TabRequest {
+    pub target: String,
+    pub mode: TabMode,
+    pub agent: Agent,
+    pub message: Option<String>,
+}
+
+// フロントが受け取る前に届いた要求 (起動時の引数と、起動済みのインスタンスに渡された引数)
+#[derive(Default)]
+pub struct CliState {
+    pending: Mutex<Vec<TabRequest>>,
+}
+
+// args は argv[0] を含まない
+pub fn parse_args<I: IntoIterator<Item = String>>(args: I) -> Result<Options, String> {
+    let mut options = Options::default();
+    let mut args = args.into_iter();
+    while let Some(arg) = args.next() {
+        let (name, inline_value) = match arg.split_once('=') {
+            Some((name, value)) if name.starts_with("--") => (name.to_string(), Some(value.to_string())),
+            _ => (arg.clone(), None),
+        };
+        match name.as_str() {
+            "-h" | "--help" => options.help = true,
+            "-t" | "--new-tab" => options.new_tab = true,
+            "-p" | "--preset-message" | "--target" | "--mode" | "--agent" => {
+                let value = match inline_value {
+                    Some(value) => value,
+                    None => args.next().ok_or_else(|| format!("{} requires a value", name))?,
+                };
+                match name.as_str() {
+                    "--target" => options.target = Some(value),
+                    "--mode" => options.mode = Some(parse_mode(&value)?),
+                    "--agent" => options.agent = Some(parse_agent(&value)?),
+                    _ => options.message = Some(value),
+                }
+            }
+            _ => return Err(format!("Unknown argument: {}", arg)),
+        }
+    }
+    Ok(options)
+}
+
+fn parse_mode(value: &str) -> Result<TabMode, String> {
+    match value {
+        "chat" => Ok(TabMode::Chat),
+        "terminal" => Ok(TabMode::Terminal),
+        _ => Err(format!("--mode must be chat or terminal: {}", value)),
+    }
+}
+
+fn parse_agent(value: &str) -> Result<Agent, String> {
+    match value {
+        "claude" => Ok(Agent::Claude),
+        "codex" => Ok(Agent::Codex),
+        "shell" => Ok(Agent::Shell),
+        _ => Err(format!("--agent must be claude, codex or shell: {}", value)),
+    }
+}
+
+// 開くタブを決める。タブを開かない指定なら None。
+// targets は config.yaml の targets (ローカルを含まない)。設定を読めなくてもローカルは開けるよう、
+// ローカル以外を指定された時だけ読む
+pub fn resolve_request(
+    options: &Options,
+    targets: impl FnOnce() -> Result<Vec<Target>, String>,
+) -> Result<Option<TabRequest>, String> {
+    if !options.opens_tab() {
+        return Ok(None);
+    }
+    let target_name = options.target.clone().unwrap_or_else(|| target::LOCAL_TARGET.to_string());
+    let mode = options.mode.unwrap_or(TabMode::Chat);
+    let agent = options.agent.unwrap_or(Agent::Claude);
+
+    if matches!(mode, TabMode::Chat) && agent == Agent::Shell {
+        return Err("--agent shell can be used only with --mode terminal".to_string());
+    }
+    if target_name != target::LOCAL_TARGET {
+        let found = targets()?
+            .into_iter()
+            .find(|t| t.name == target_name)
+            .ok_or_else(|| format!("Target \"{}\" is not defined in config.yaml", target_name))?;
+        found.check_agent(agent)?;
+    }
+    Ok(Some(TabRequest {
+        target: target_name,
+        mode,
+        agent,
+        message: options.message.clone(),
+    }))
+}
+
+fn configured_targets() -> Result<Vec<Target>, String> {
+    crate::load_config().and_then(|config| target::build_targets(&config.targets))
+}
+
+// 起動したインスタンスが受け取った引数 (自分の起動時の引数、または 2 つ目のプロセスから渡されたもの)
+// からタブの要求を作る。クライアントが検証済みのはずなので、ここでの失敗はログに出して捨てる
+pub fn request_from_args(args: Vec<String>) -> Option<TabRequest> {
+    let resolved = parse_args(args).and_then(|options| resolve_request(&options, configured_targets));
+    resolved.unwrap_or_else(|e| {
+        eprintln!("Ignored command line arguments: {}", e);
+        None
+    })
+}
+
+pub fn push_request(app: &AppHandle, request: TabRequest) {
+    app.state::<CliState>().pending.lock().unwrap().push(request);
+}
+
+// 2 つ目のプロセスが起動された時 (single-instance のコールバック)
+pub fn handle_second_instance(app: &AppHandle, args: Vec<String>) {
+    if let Some(request) = request_from_args(args.into_iter().skip(1).collect()) {
+        push_request(app, request);
+        let _ = app.emit("cli_request", ());
+    }
+    // 閉じるボタンや Cmd+W で隠したアプリも出す
+    #[cfg(target_os = "macos")]
+    let _ = app.show();
+    if let Some(window) = app.get_webview_window("main") {
+        let _ = window.unminimize();
+        let _ = window.show();
+        let _ = window.set_focus();
+    }
+}
+
+#[tauri::command]
+pub fn take_cli_requests(state: tauri::State<'_, CliState>) -> Vec<TabRequest> {
+    std::mem::take(&mut *state.pending.lock().unwrap())
+}
+
+// /usr/local/bin の symlink のように、symlink 経由で実行された時はコマンドラインから使われている。
+// .app の実行ファイルをそのまま動かすと GUI がターミナルにぶら下がる (閉じると落ちる) ので、
+// その時は引数を整えて LaunchServices (open) に起動させる
+pub fn invoked_via_symlink() -> bool {
+    std::env::current_exe()
+        .and_then(|path| path.symlink_metadata())
+        .map(|metadata| metadata.file_type().is_symlink())
+        .unwrap_or(false)
+}
+
+// 終了コードを返す
+pub fn run_client() -> i32 {
+    match client_main() {
+        Ok(()) => 0,
+        Err(e) => {
+            eprintln!("cli-agent-chat: {}", e);
+            2
+        }
+    }
+}
+
+fn client_main() -> Result<(), String> {
+    let mut options = parse_args(std::env::args().skip(1))?;
+    if options.help {
+        println!("{}", USAGE);
+        return Ok(());
+    }
+    // 起動済みのインスタンスには引数しか渡らないので、標準入力はここで読んで引数にする
+    if !options.opens_tab() && stdin_is_pipe_or_file() {
+        let mut text = String::new();
+        std::io::stdin()
+            .read_to_string(&mut text)
+            .map_err(|e| format!("Failed to read standard input: {}", e))?;
+        let text = text.trim_end_matches(['\n', '\r']);
+        if !text.trim().is_empty() {
+            options.message = Some(text.to_string());
+        }
+    }
+    if !options.opens_tab() && options.has_tab_spec() {
+        eprintln!("cli-agent-chat: --target / --mode / --agent are ignored without --preset-message or --new-tab");
+    }
+
+    let request = resolve_request(&options, configured_targets)?;
+    launch_app(&request.map(|r| request_args(&r)).unwrap_or_default())
+}
+
+// 端末やソケットの標準入力は読まない。ほかのプログラムから起動されると、閉じられないソケットが
+// 標準入力に付いていることがあり、読むと終わらない
+#[cfg(unix)]
+fn stdin_is_pipe_or_file() -> bool {
+    use std::os::fd::AsFd;
+    use std::os::unix::fs::FileTypeExt;
+    let Ok(fd) = std::io::stdin().as_fd().try_clone_to_owned() else {
+        return false;
+    };
+    std::fs::File::from(fd)
+        .metadata()
+        .map(|metadata| metadata.file_type().is_fifo() || metadata.file_type().is_file())
+        .unwrap_or(false)
+}
+
+#[cfg(not(unix))]
+fn stdin_is_pipe_or_file() -> bool {
+    false
+}
+
+// 検証済みの要求を、起動するアプリに渡す引数にする。値は `=` でつなぐ (- で始まるメッセージを値として読ませるため)
+fn request_args(request: &TabRequest) -> Vec<String> {
+    let mut args = vec![
+        "--new-tab".to_string(),
+        format!("--target={}", request.target),
+        format!("--mode={}", mode_name(request.mode)),
+        format!("--agent={}", agent_name(request.agent)),
+    ];
+    if let Some(message) = &request.message {
+        args.push(format!("--preset-message={}", message));
+    }
+    args
+}
+
+fn mode_name(mode: TabMode) -> &'static str {
+    match mode {
+        TabMode::Chat => "chat",
+        TabMode::Terminal => "terminal",
+    }
+}
+
+fn agent_name(agent: Agent) -> &'static str {
+    match agent {
+        Agent::Claude => "claude",
+        Agent::Codex => "codex",
+        Agent::Shell => "shell",
+    }
+}
+
+fn launch_app(args: &[String]) -> Result<(), String> {
+    let executable = std::env::current_exe()
+        .and_then(|path| path.canonicalize())
+        .map_err(|e| format!("Failed to locate the application: {}", e))?;
+
+    let Some(bundle) = app_bundle(&executable) else {
+        // 開発中のビルド (.app の外)。起動済みなら single-instance が引数を渡して終わる
+        Command::new(&executable)
+            .args(args)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .map_err(|e| format!("Failed to start {}: {}", executable.display(), e))?;
+        return Ok(());
+    };
+
+    let mut command = Command::new("/usr/bin/open");
+    // 引数を渡す時は -n で新しいプロセスを起動させる。起動済みのアプリに open は引数を渡さず、
+    // 前面に出すだけなので。新しいプロセスは single-instance が引数を渡して終わる
+    if !args.is_empty() {
+        command.arg("-n");
+    }
+    command.arg(bundle);
+    if !args.is_empty() {
+        command.arg("--args").args(args);
+    }
+    // メッセージは引数で渡すので、引数の長さの上限 (macOS は 1MB) を超えると起動できない
+    let status = command.status().map_err(|e| match e.kind() {
+        std::io::ErrorKind::ArgumentListTooLong => "The preset message is too long (about 1 MB at most)".to_string(),
+        _ => format!("Failed to run open: {}", e),
+    })?;
+    if !status.success() {
+        return Err(format!("open exited with {}", status));
+    }
+    Ok(())
+}
+
+// <名前>.app/Contents/MacOS/<実行ファイル> の <名前>.app
+fn app_bundle(executable: &Path) -> Option<PathBuf> {
+    let macos = executable.parent()?;
+    let contents = macos.parent()?;
+    let bundle = contents.parent()?;
+    let is_bundle = macos.file_name()? == "MacOS"
+        && contents.file_name()? == "Contents"
+        && bundle.extension()? == "app";
+    is_bundle.then(|| bundle.to_path_buf())
+}
+
+// メニューの Install cli-agent-chat CLI。/usr/local/bin は root の持ち物のことが多いので、
+// 書けなければ管理者のパスワードを尋ねて作る
+pub fn install_cli() -> Result<String, String> {
+    let executable = std::env::current_exe()
+        .and_then(|path| path.canonicalize())
+        .map_err(|e| format!("Failed to locate the application: {}", e))?;
+    let link = Path::new(CLI_LINK_PATH);
+    // 別のものを上書きしない (symlink なら、以前に作ったものとして張り替える)
+    if let Ok(metadata) = link.symlink_metadata() {
+        if !metadata.file_type().is_symlink() {
+            return Err(format!("{} already exists and is not a symlink.", CLI_LINK_PATH));
+        }
+    }
+
+    let script = install_script(&executable);
+    let as_user = Command::new("/bin/sh")
+        .arg("-c")
+        .arg(&script)
+        .stderr(Stdio::null())
+        .status()
+        .map_err(|e| format!("Failed to run sh: {}", e))?;
+    if !as_user.success() {
+        let output = Command::new("/usr/bin/osascript")
+            .arg("-e")
+            .arg(format!(
+                "do shell script \"{}\" with administrator privileges",
+                applescript_escape(&script)
+            ))
+            .output()
+            .map_err(|e| format!("Failed to run osascript: {}", e))?;
+        if !output.status.success() {
+            return Err(String::from_utf8_lossy(&output.stderr).trim().to_string());
+        }
+    }
+    Ok(format!("{} -> {}", CLI_LINK_PATH, executable.display()))
+}
+
+fn install_script(executable: &Path) -> String {
+    let directory = Path::new(CLI_LINK_PATH).parent().unwrap().to_string_lossy().to_string();
+    format!(
+        "mkdir -p {} && ln -sfn {} {}",
+        target::sh_quote(&directory),
+        target::sh_quote(&executable.to_string_lossy()),
+        target::sh_quote(CLI_LINK_PATH)
+    )
+}
+
+fn applescript_escape(value: &str) -> String {
+    value.replace('\\', "\\\\").replace('"', "\\\"")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::target::{Connection, KubernetesConfig};
+
+    fn args(values: &[&str]) -> Vec<String> {
+        values.iter().map(|v| v.to_string()).collect()
+    }
+
+    fn york(agents: Vec<Agent>) -> Target {
+        Target {
+            name: "york".to_string(),
+            connection: Connection::Kubernetes(KubernetesConfig {
+                kubeconfig: None,
+                context: None,
+                namespace: None,
+                deployment: "dep".to_string(),
+                container: None,
+            }),
+            working_directory: None,
+            agents,
+        }
+    }
+
+    #[test]
+    fn parse_args_accepts_short_long_and_inline_values() {
+        // Arrange
+        let input = args(&["-p", "hello", "--target=york", "--mode", "terminal", "--agent=codex", "-t"]);
+
+        // Act
+        let options = parse_args(input).unwrap();
+
+        // Assert
+        assert_eq!(
+            options,
+            Options {
+                help: false,
+                new_tab: true,
+                message: Some("hello".to_string()),
+                target: Some("york".to_string()),
+                mode: Some(TabMode::Terminal),
+                agent: Some(Agent::Codex),
+            }
+        );
+    }
+
+    #[test]
+    fn parse_args_keeps_message_text_as_is() {
+        // Arrange: `=` を含む値、- で始まる値、改行を含む値
+        let input = args(&["--preset-message=a=b\n--target=x", "-p", "-t"]);
+
+        // Act
+        let options = parse_args(input).unwrap();
+
+        // Assert: 後の -p の値として "-t" が読まれ、--new-tab にはならない
+        assert_eq!(options.message.as_deref(), Some("-t"));
+        assert!(!options.new_tab);
+        assert_eq!(options.target, None);
+    }
+
+    #[test]
+    fn parse_args_rejects_unknown_and_missing_values() {
+        assert!(parse_args(args(&["--unknown"])).is_err());
+        assert!(parse_args(args(&["hello"])).is_err());
+        assert!(parse_args(args(&["-p"])).is_err());
+        assert!(parse_args(args(&["--mode=window"])).is_err());
+        assert!(parse_args(args(&["--agent", "gemini"])).is_err());
+    }
+
+    #[test]
+    fn resolve_request_opens_no_tab_without_message_or_new_tab() {
+        // Arrange
+        let options = parse_args(args(&["--target", "york", "--mode", "terminal"])).unwrap();
+
+        // Act
+        let request = resolve_request(&options, || Ok(vec![york(vec![Agent::Claude])])).unwrap();
+
+        // Assert
+        assert_eq!(request, None);
+    }
+
+    #[test]
+    fn resolve_request_defaults_to_local_claude_chat() {
+        // Arrange: 設定が読めなくても、ローカルは開ける
+        let options = parse_args(args(&["-t"])).unwrap();
+
+        // Act
+        let request = resolve_request(&options, || Err("broken config.yaml".to_string())).unwrap();
+
+        // Assert
+        assert_eq!(
+            request,
+            Some(TabRequest {
+                target: "local".to_string(),
+                mode: TabMode::Chat,
+                agent: Agent::Claude,
+                message: None,
+            })
+        );
+    }
+
+    #[test]
+    fn resolve_request_rejects_unavailable_combinations() {
+        let resolve = |values: &[&str]| {
+            resolve_request(&parse_args(args(values)).unwrap(), || Ok(vec![york(vec![Agent::Claude])]))
+        };
+
+        assert!(resolve(&["-t", "--target", "nowhere"]).is_err());
+        assert!(resolve(&["-t", "--target", "york", "--agent", "codex"]).is_err());
+        assert!(resolve(&["-t", "--agent", "shell"]).is_err());
+        assert!(resolve(&["-t", "--target", "york", "--mode", "terminal", "--agent", "shell"]).is_ok());
+        assert!(resolve(&["-p", "hi", "--target", "york"]).is_ok());
+        // 設定が読めない時、ローカル以外はその理由で失敗する
+        let broken = resolve_request(&parse_args(args(&["-t", "--target", "york"])).unwrap(), || {
+            Err("broken config.yaml".to_string())
+        });
+        assert_eq!(broken, Err("broken config.yaml".to_string()));
+    }
+
+    #[test]
+    fn request_args_round_trip_through_parse_args() {
+        // Arrange: 起動するアプリに渡す引数は、受け取った側で同じ要求に戻る
+        let request = TabRequest {
+            target: "york".to_string(),
+            mode: TabMode::Terminal,
+            agent: Agent::Shell,
+            message: Some("--agent=codex\nline 2 = x".to_string()),
+        };
+
+        // Act
+        let options = parse_args(request_args(&request)).unwrap();
+        let resolved = resolve_request(&options, || Ok(vec![york(vec![Agent::Claude])])).unwrap();
+
+        // Assert
+        assert_eq!(resolved, Some(request));
+    }
+
+    #[test]
+    fn app_bundle_finds_the_enclosing_app() {
+        assert_eq!(
+            app_bundle(Path::new("/Applications/cli-agent-chat.app/Contents/MacOS/cli-agent-chat")),
+            Some(PathBuf::from("/Applications/cli-agent-chat.app"))
+        );
+        assert_eq!(app_bundle(Path::new("/repo/src-tauri/target/debug/cli-agent-chat")), None);
+    }
+
+    #[test]
+    fn install_script_quotes_paths_for_applescript_and_sh() {
+        // Arrange: パスに空白と引用符がある
+        let executable = Path::new("/Applications/My \"Agent\" Chat's.app/Contents/MacOS/cli-agent-chat");
+
+        // Act
+        let script = install_script(executable);
+        let escaped = applescript_escape(&script);
+
+        // Assert: AppleScript の文字列の中で、" と \ がそのまま終端や逃がしとして読まれない
+        assert_eq!(
+            script,
+            "mkdir -p '/usr/local/bin' && ln -sfn '/Applications/My \"Agent\" Chat'\\''s.app/Contents/MacOS/cli-agent-chat' '/usr/local/bin/cli-agent-chat'"
+        );
+        assert!(!escaped.replace("\\\\", "").replace("\\\"", "").contains(['"', '\\']));
+    }
+}

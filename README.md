@@ -16,6 +16,7 @@ Claude Code などの CLI エージェントを使いやすくするための Ta
 - **ダークテーマ**: 起動時の白フラッシュなし
 - **Tailwind CSS 4 によるモダンな UI**
 - **シングルインスタンス**: 複数起動を防止し、既存のウィンドウを前面に表示
+- **コマンドライン**: `cli-agent-chat -p "メッセージ"` で、入力欄にメッセージを入れたタブを開く
 - **動的なリサイズ対応**: ResizeObserver によるターミナルサイズの自動調整
 
 ## 技術スタック
@@ -87,6 +88,7 @@ cli-agent-chat/
 ├── src-tauri/               # Tauri (Rust) のソースコード
 │   ├── src/
 │   │   ├── lib.rs          # PTY セッション管理・メニュー・設定
+│   │   ├── cli.rs          # コマンドラインの引数の解釈と、CLI のインストール
 │   │   ├── agent_process.rs  # チャットタブのエージェントの子プロセス管理
 │   │   ├── claude_sessions.rs  # Claude Code の過去のセッションの記録の読み出し
 │   │   ├── claude_sandbox.rs   # Claude Code の sandbox の設定の読み書き
@@ -158,6 +160,32 @@ Claude Code (`claude` コマンドの stream-json モード) か Codex (`codex a
 Agent に Claude / Codex を選ぶと、そのコマンドを実行します (リモートでは、終了するとシェルに戻ります)。Shell を選ぶと素のシェルのままで、ローカルでは `startupCommand` を実行します。リモートでは、どの場合も接続先の `workingDirectory` で開きます。
 
 シェルを終了 (`exit`) するとそのタブが閉じます。
+
+### コマンドライン
+
+メニューの cli-agent-chat → Install cli-agent-chat CLI で、`/usr/local/bin/cli-agent-chat` にアプリの実行ファイルへの symlink を作ります (書き込めない時は管理者のパスワードを尋ねます)。`.app` を移動したら、もう一度インストールしてください。
+
+```bash
+cli-agent-chat                                   # ウィンドウを前面に出すだけ
+cli-agent-chat -p "この PR をレビューして"          # 新しいタブを開き、入力欄にメッセージを入れる
+git diff | cli-agent-chat                        # 標準入力の内容をメッセージにする
+cli-agent-chat -t --target amedeo --agent codex  # 入力欄が空の新しいタブを開く
+cli-agent-chat -p "ls -la" --mode terminal --agent shell
+```
+
+| オプション | 内容 |
+|---|---|
+| `-p`, `--preset-message <TEXT>` | 新しいタブを開き、入力欄に TEXT を入れる (送信はしない) |
+| `-t`, `--new-tab` | 入力欄が空の新しいタブを開く |
+| `--target <NAME>` | 接続先 (既定は `local`) |
+| `--mode <chat\|terminal>` | 画面 (既定は `chat`) |
+| `--agent <claude\|codex\|shell>` | 起動するもの (既定は `claude`) |
+
+- `-p` も `-t` も無い時、標準入力がパイプかファイルなら、その内容をメッセージにします。端末からの入力は読みません
+- `--target` / `--mode` / `--agent` は、新しいタブを開く時だけ使います
+- 接続先が `targets` に無い時や、その接続先で使えないエージェントを指定した時は、エラーを表示して終了します
+- アプリが起動していなければ、起動時のタブの代わりに指定したタブを開きます
+- メッセージは 1MB 程度までです
 
 ## 設定
 

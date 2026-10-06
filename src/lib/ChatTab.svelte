@@ -16,13 +16,15 @@
     target: string;
     // このタブで起動するエージェント
     agent: ChatAgent;
+    // 入力欄に最初から入れておく文字
+    presetMessage?: string;
     // agent_reset が返した世代。agent_start に添え、再読み込み前のページが送った起動要求と区別させる
     generation: number;
     // プロセス ID はページ全体で採番する (タブをまたいで重複させず、再利用もしない)
     allocateProcessId: () => number;
     onTitleChange: (title: string) => void;
   };
-  let { active, target, agent, generation, allocateProcessId, onTitleChange }: Props = $props();
+  let { active, target, agent, presetMessage, generation, allocateProcessId, onTitleChange }: Props = $props();
   const remote = target !== LOCAL_TARGET;
   const agentLabel = AGENT_LABELS[agent];
   // 起動するとエージェントが報告した一覧に置き換わる (Claude)
@@ -345,6 +347,7 @@
     editor.session.on('change', () => {
       input = editor.getValue();
     });
+    if (presetMessage) editor.setValue(presetMessage, 1);
 
     editor.commands.addCommand({
       name: 'sendInput',

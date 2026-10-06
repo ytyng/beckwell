@@ -61,6 +61,7 @@ pgrep -P "$(pgrep -f target/debug/cli-agent-chat | head -1)"  # アプリの子�
 - `src/lib/terminal-session.ts`: ターミナルタブ 1 つぶんの xterm (アダプティブレンダリング、リサイズ、スクロールポーリング、リンク、入力キュー)
 - `src/lib/show-window.ts`: 初回描画後にウィンドウを表示する処理
 - `src-tauri/src/lib.rs`: PTY セッション管理、ネイティブメニュー、設定ファイル読み込み
+- `src-tauri/src/cli.rs`: コマンドラインの引数の解釈、symlink から実行された時のクライアントの処理、CLI のインストール
 - `src-tauri/src/agent_process.rs`: チャットタブのエージェントの子プロセスの起動・中継・終了 (JSON の中身は解釈しない)
 - `src-tauri/src/claude_sessions.rs`: Claude Code の過去のセッションの記録を、接続先の側で読む (JSON の中身は解釈しない)
 - `src-tauri/src/claude_sandbox.rs`: Claude Code の sandbox の設定 (`sandbox.enabled`) の読み書き (ローカルの接続先だけ)
@@ -206,6 +207,23 @@ Tauri 標準メニューの Cmd+W は「ウィンドウを閉じる」で WebVie
 | Cmd+Shift+] / Cmd+Shift+[ | `next_tab` / `prev_tab` | 次 / 前のタブ |
 
 ウィンドウの閉じるボタンはアプリを隠す (`CloseRequested` を止めて `app_handle.hide()`)。
+
+アプリのメニューの Install cli-agent-chat CLI (`install_cli`) は、フロントを通さず Rust が処理する (`cli::install_cli`)。
+
+### コマンドライン
+
+`cli-agent-chat [-p TEXT | -t] [--target NAME] [--mode chat|terminal] [--agent claude|codex|shell]`。使い方は README にある。
+
+- 実行ファイルが symlink 経由で実行された時 (`current_exe()` の最後の要素が symlink。Install cli-agent-chat CLI が作る `/usr/local/bin/cli-agent-chat`) は、`run()` の先頭でクライアントとして動いて終わる (`cli::run_client`)。引数と config.yaml を検証し、標準入力を `--preset-message` に変え、`open -n <.app> --args ...` で起動させる。`.app` の実行ファイルをシェルから直接動かすと、GUI がターミナルにぶら下がる (閉じると SIGHUP で落ちる) ため
+- 起動済みのインスタンスには、`tauri-plugin-single-instance` が 2 つ目のプロセスの `std::env::args()` だけを渡す。標準入力は渡らないので、クライアントが読んで引数にする。`open` は起動済みのアプリに引数を渡さず前面に出すだけなので、引数がある時は `-n` で新しいプロセスを起動させ、それが plugin 経由で引数を渡して終わる。引数が無い時は `open <.app>` だけ (起動済みなら前面に出す)
+- 標準入力は、`-p` も `-t` も無く、パイプか通常のファイルの時だけ読む。ほかのプログラムから起動されると、閉じられないソケットが標準入力に付いていることがあり (Claude Code の Bash ツールで起きた)、読むと終わらない
+- 引数で渡すので、メッセージは ARG_MAX (macOS は 1MB) 程度まで。超えると `open` が E2BIG で失敗する
+- 受け取った側 (`cli::request_from_args`) は、要求を `CliState` に溜め、`cli_request` イベントで知らせる。フロントは `take_cli_requests` で取り出して開く (取り出すと消えるので、通知が重なっても二重に開かない)。起動時の引数も同じ経路で、フロントは初期化の時に要求があれば、起動時のタブ (`startupTab`) の代わりにそれを開く
+- 接続先が `local` の時は config.yaml を読まない (設定が壊れていてもローカルは開ける。新規タブの画面と同じ)
+- `--target` などを省略した時は `local` / `chat` / `claude` (startupTab や新規タブの画面の前回の選択には従わない。スクリプトから使った時に結果が変わらないように)
+- 2 つ目のプロセスから要求が届いた時は、隠したアプリも出す (`app.show()` + ウィンドウの `unminimize` / `show` / `set_focus`)
+- 開発中のビルド (`.app` の外) を symlink 経由で実行した時は、`open` の代わりに実行ファイルを直接起動する
+- `pnpm tauri dev` は実行ファイルを直接動かすので、クライアントとしては動かない。試す時は、`target/release/bundle/macos/cli-agent-chat.app/Contents/MacOS/cli-agent-chat` への symlink を一時ディレクトリに作って実行する
 
 ### 起動時の白フラッシュ
 
