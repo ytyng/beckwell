@@ -430,16 +430,8 @@
       disabled={!ready}
       onclick={createLauncherTab}
     >+</button>
-    <button
-      type="button"
-      class="shrink-0 w-8 font-mono text-[#8a8a8a] hover:text-[#e5e5e5] hover:bg-[#1d1d1d]"
-      aria-label="New terminal tab"
-      title="New Terminal Tab (⇧⌘T)"
-      disabled={!ready}
-      onclick={() => createTerminalTab()}
-    >&gt;_</button>
   </div>
-  <!-- ターミナルと入力エリアは常に同じ大きさで置いたままにし、チャットタブと空の画面はその上に重ねる。
+  <!-- ターミナルと入力エリアは常に同じ大きさで置いたままにし、チャットタブと新規タブの画面はその上に重ねる。
        前面のタブの種類で入力エリアを出し入れすると、裏にあるターミナルの cols / rows が変わってしまう。
        重ねる側に z-index が要るのは、ACE のガター (z-index: 4) が上に透けて出るため -->
   <div class="relative flex flex-col flex-1 min-h-0">
@@ -462,17 +454,9 @@
       {/if}
     {/each}
     {#if ready && tabs.length === 0}
-      <div
-        class="absolute inset-0 z-10 flex flex-col items-center justify-center gap-3 text-sm text-[#8a8a8a]"
-        style="background-color: {TERMINAL_BG_COLOR};"
-      >
-        <button type="button" class="px-4 py-2 rounded bg-[#333] hover:bg-[#444] text-[#eee]" onclick={createLauncherTab}>
-          New Tab <span class="ms-2 text-[#999]">⌘T</span>
-        </button>
-        <button type="button" class="px-4 py-2 rounded bg-[#333] hover:bg-[#444] text-[#eee]" onclick={() => createTerminalTab()}>
-          New Terminal Tab <span class="ms-2 text-[#999]">⇧⌘T</span>
-        </button>
-      </div>
+      <!-- タブが 1 つも無い時は、新規タブの画面と同じものを出す (タブバーには何も出さない)。
+           ここで Open したタブは末尾に足す -->
+      <NewTab active={true} onOpen={(spec) => openTab(spec)} />
     {/if}
   </div>
 </div>
