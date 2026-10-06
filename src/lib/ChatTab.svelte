@@ -477,17 +477,24 @@
     revealRange(findRanges[findIndex], logElement);
   }
 
-  // 検索バー全体で受ける (前 / 次のボタンを押した後でも Esc で閉じられるように)。Enter は検索欄の時だけ
+  // Enter / Shift+Enter は検索欄の時だけ。Esc は handleWindowEscape が受ける
   function handleFindKeydown(event: KeyboardEvent) {
     // IME の変換を確定する Enter では進まない
     if (event.isComposing || event.keyCode === 229) return;
     if (event.key === 'Enter' && event.target === findInput) {
       event.preventDefault();
       stepFind(event.shiftKey ? -1 : 1);
-    } else if (event.key === 'Escape') {
-      event.preventDefault();
-      closeFind();
     }
+  }
+
+  // Esc は window で受ける (会話や入力欄をクリックして検索バーからフォーカスが外れた後でも閉じられるように)。
+  // capture ではなく bubble で受けるのは、入力欄の ACE が補完の一覧を閉じるのに使った Esc
+  // (ACE が伝播を止める) を横取りしないため
+  function handleWindowEscape(event: KeyboardEvent) {
+    if (!active || !findOpen || event.key !== 'Escape' || event.defaultPrevented) return;
+    if (event.isComposing || event.keyCode === 229) return;
+    event.preventDefault();
+    closeFind();
   }
 
   // Cmd+F (macOS 以外は Ctrl+F) で開き、Cmd+G / Cmd+Shift+G で次 / 前へ。
@@ -533,6 +540,7 @@
   onMount(async () => {
     logElement.addEventListener('click', handleLogClick);
     window.addEventListener('keydown', handleWindowKeydown, true);
+    window.addEventListener('keydown', handleWindowEscape);
     await setupEditor();
     if (destroyed) {
       editor?.destroy();
@@ -577,6 +585,7 @@
   onDestroy(() => {
     destroyed = true;
     window.removeEventListener('keydown', handleWindowKeydown, true);
+    window.removeEventListener('keydown', handleWindowEscape);
     findObserver?.disconnect();
     // 裏にいる間に閉じられても、このタブの一致がまだ塗られていれば消す
     clearHighlights(findOwner);
