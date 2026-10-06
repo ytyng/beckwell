@@ -180,3 +180,13 @@
   background: #1a1a1a;
   font-weight: 700;
 }
+
+/* チャットの会話の中の検索 (Cmd+F) の一致。ChatTab が CSS.highlights に登録する */
+::highlight(chat-find) {
+  background-color: rgba(250, 204, 21, 0.35);
+}
+
+::highlight(chat-find-current) {
+  background-color: #f59e0b;
+  color: #111;
+}
