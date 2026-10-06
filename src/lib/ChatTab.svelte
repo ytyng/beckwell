@@ -369,7 +369,8 @@
 
   async function send() {
     const text = (editor?.getValue() ?? '').trim();
-    if (!text || !running || !ready || busy || !protocol) return;
+    // 起動し直している間 (中止の後の Codex の再起動など) は、終わらせるプロセスに書き込んでしまうので送らない
+    if (!text || !running || !ready || busy || starting || !protocol) return;
     // コマンド名を打ち切って送ると、補完の候補が開いたまま残り、入力欄を空にした時に全ての候補で開き直る
     editor.completer?.detach();
     editor.setValue('', -1);
@@ -886,7 +887,7 @@
       <button
         type="button"
         class="shrink-0 px-4 bg-[#5a3d14] hover:bg-[#6d4a19] text-white disabled:opacity-40"
-        disabled={!running || !ready || !input.trim()}
+        disabled={!running || !ready || starting || !input.trim()}
         onclick={send}
       >Send</button>
     {/if}
