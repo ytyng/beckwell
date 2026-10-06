@@ -59,7 +59,7 @@ pgrep -P "$(pgrep -f target/debug/cli-agent-chat | head -1)"  # アプリの子�
 - `src/lib/NewTab.svelte`: 新規タブの画面。接続先・画面・起動するものを選ぶ (矢印キーと Enter で操作できる)
 - `src/lib/tab-spec.ts`: 新規タブで選ぶ内容 (`TabSpec`) の型、選べる組み合わせ、前回の選択の保存
 - `src/lib/ChatTab.svelte`: チャットタブ 1 つぶんの画面。自分の入力欄とエージェントのプロセスを持つ。通信の解釈は `src/lib/chat/` に任せる
-- `src/lib/chat/`: エージェントごとの通信の解釈。`types.ts` (画面に並べる `Item`、`ChatHost`、`ChatProtocol`)、`claude.ts` (stream-json)、`claude-sessions.ts` (Claude Code がディスクに残したセッションの記録の解釈)、`slash-commands.ts` (入力欄のスラッシュコマンドの補完)、`codex.ts` (app-server の JSON-RPC)、`index.ts` (エージェントからの選択)、`markdown.ts` (会話の Markdown を HTML にする)、`Markdown.svelte` (その表示)
+- `src/lib/chat/`: エージェントごとの通信の解釈。`types.ts` (画面に並べる `Item`、`ChatHost`、`ChatProtocol`)、`claude.ts` (stream-json)、`claude-sessions.ts` (Claude Code がディスクに残したセッションの記録の解釈)、`slash-commands.ts` (入力欄のスラッシュコマンドの補完)、`codex.ts` (app-server の JSON-RPC)、`index.ts` (エージェントからの選択)、`markdown.ts` (会話の Markdown を HTML にする)、`Markdown.svelte` (その表示)、`find.ts` (会話の中の検索)
 - `src/lib/terminal-session.ts`: ターミナルタブ 1 つぶんの xterm (アダプティブレンダリング、リサイズ、スクロールポーリング、リンク、入力キュー)
 - `src/lib/show-window.ts`: 初回描画後にウィンドウを表示する処理
 - `src-tauri/src/lib.rs`: PTY セッション管理、ネイティブメニュー、設定ファイル読み込み
@@ -184,6 +184,16 @@ Markdown の表示 (`markdown.ts`):
 - 1 つの改行は改行として見せる (`breaks`)
 - 見た目は `app.css` の `.markdown`。Tailwind の preflight が見出しやリストの既定の見た目を消すので、自前で付けている
 - 項目 1 つの表示は `Markdown.svelte`。ストリーミング中は全文を解釈し直すことになるので、描画を 100ms に 1 回までに間引く (差分ごとに描画すると、処理量が応答の長さの 2 乗で増える)。ストリーミングが終わった時は、すぐに描画する
+
+会話の中の検索 (`find.ts`、Cmd+F / macOS 以外は Ctrl+F):
+
+- WKWebView にはページ内検索が無いので、会話の上に自前の検索バーを出す。Enter / Shift+Enter (または Cmd+G / Cmd+Shift+G) で次 / 前の一致へ移り、Esc で閉じる。一致の件数は `n/m` で出す
+- キーは `ChatTab` が window の keydown を capture で拾う (前面のタブだけ)。ネイティブメニューは Cmd+F / Cmd+G を持たないので keydown がそのまま届く。入力欄の ACE も Cmd+F を自分の検索に使うので、先に拾って止める。Esc だけは bubble で拾う (フォーカスが検索バーの外にあっても閉じられるように。ACE が補完の一覧やマルチカーソルの解除に使った Esc は伝播が止まるので横取りしない)。**ネイティブメニューに Find を足すなら、アクセラレータと keydown が二重に発火しないようにすること**
+- ハイライトは CSS Custom Highlight API (`CSS.highlights` + `app.css` の `::highlight(chat-find)` / `::highlight(chat-find-current)`) で塗り、DOM には触らない。`<mark>` で包むと、Markdown の描画やストリーミングのたびに作り直しになる。API が無い webview (macOS 14.2 / Safari 17.2 未満) は塗れないだけで、件数・移動・スクロールは動く。登録はページ全体で 1 つなので、前面に出たタブが自分の一致で塗り直す。最後に塗ったタブを `find.ts` が覚えていて、そのタブが閉じられたら (裏にいても) 消す (外された会話の DOM を Range が握り続けないように)
+- 探すのは会話の項目 (ログの子要素) ごとに、見えている文字をつなげたもの。項目をまたぐ一致は作らない。閉じたツールの項目 (`<details>`) の中身、`aria-hidden` の飾り、`data-find-ignore` を付けた子要素 (過去のセッションの一覧、作業中の表示) は探さない。大文字と小文字は区別しない (正規表現の `giu` で探す。小文字にしたコピー同士の比較は `İ` のように長さが変わる文字でずれる)
+- 検索バーを開いている間は MutationObserver で会話の変更 (ストリーミング、ツールの項目の開閉) を見て、次のフレームで探し直す。探し直しではスクロールしない (読んでいる場所がエージェントの出力に引っ張られないように)。一致がある間は、ストリーミングの描画による末尾への自動スクロール (`scrollToBottom`) も止める
+- 一致は `FIND_MAX_MATCHES` (5000) で打ち切り、件数に `+` を付ける
+- ターミナルタブには検索は無い (xterm の addon-search は入れていない)
 
 共通:
 

@@ -6,6 +6,7 @@
   import { createProtocol, formatAge, modelChoices, type ChatAgent } from '$lib/chat';
   import Markdown from '$lib/chat/Markdown.svelte';
   import { isExternalLink, LINK_ATTRIBUTE } from '$lib/chat/markdown';
+  import { clearHighlights, findMatches, paintHighlights, revealRange } from '$lib/chat/find';
   import { openUrl } from '@tauri-apps/plugin-opener';
   import { commandCompletions, isCommandPrefix, isResumeCommand, withAppCommands } from '$lib/chat/slash-commands';
   import type { ChatHost, ChatProtocol, Item, ModelChoice, NoteLevel, PermissionDecision, PermissionItem, SessionInfo, SessionSummary, SlashCommand } from '$lib/chat/types';
@@ -60,6 +61,7 @@
     pastSessions.length > 0 && (sessionPickerOpen || !items.some((item) => item.kind !== 'note')),
   );
   let logElement: HTMLDivElement;
+  let findInput = $state<HTMLInputElement>();
   let editorElement: HTMLDivElement;
   let editor: any;
 
@@ -89,7 +91,8 @@
   // 過去の会話を並べる時は項目を続けて数百個足すので、画面の更新 1 回につき 1 度だけスクロールする
   let scrollScheduled = false;
   async function scrollToBottom() {
-    if (scrollScheduled) return;
+    // 検索の一致を見ている間は、ストリーミングの描画で末尾へ引き戻さない
+    if (scrollScheduled || (findOpen && findCount > 0)) return;
     scrollScheduled = true;
     await tick();
     scrollScheduled = false;
@@ -396,6 +399,126 @@
     editor.focus();
   }
 
+  // 会話の中の検索 (Cmd+F)。一致は CSS Custom Highlight API で塗り、DOM には触らない
+  // (Markdown の描画やストリーミングが DOM を書き換えても、検索の側でやり直すだけで済む)。
+  // ハイライトの登録はページ全体で 1 つなので、前面のタブが自分の一致で上書きする。findOwner はこのタブの印
+  const findOwner = {};
+  // macOS の Ctrl+F はキャレットの移動なので奪わない
+  const isMac = typeof navigator !== 'undefined' && /Mac|iPhone|iPad/.test(navigator.platform);
+  let findOpen = $state(false);
+  let findQuery = $state('');
+  let findCount = $state(0);
+  let findTruncated = $state(false);
+  // 現在の一致の位置 (0 始まり)。一致が無い時は -1
+  let findIndex = $state(-1);
+  let findRanges: Range[] = [];
+  let findObserver: MutationObserver | null = null;
+  let findScheduled = false;
+
+  function paintFind() {
+    paintHighlights(findOwner, findRanges, findRanges[findIndex]);
+  }
+
+  // reveal: 現在の一致が見える位置までスクロールする。会話の更新に合わせた再検索ではスクロールしない
+  // (読んでいる場所が、エージェントの出力に引っ張られないように)
+  function runFind(reveal: boolean) {
+    if (!logElement) return;
+    const result = findMatches(logElement, findQuery);
+    findRanges = result.ranges;
+    findTruncated = result.truncated;
+    findCount = findRanges.length;
+    if (findCount === 0) findIndex = -1;
+    else if (findIndex < 0 || reveal) findIndex = 0;
+    else findIndex = Math.min(findIndex, findCount - 1);
+    if (active) paintFind();
+    if (reveal && findRanges[findIndex]) revealRange(findRanges[findIndex], logElement);
+  }
+
+  // ストリーミング中は DOM が細かく書き換わるので、次のフレームにまとめて探し直す
+  function scheduleFind() {
+    if (findScheduled) return;
+    findScheduled = true;
+    requestAnimationFrame(() => {
+      findScheduled = false;
+      // 閉じたタブで探し直すと、外された会話の DOM を指す Range をまた登録してしまう
+      if (findOpen && !destroyed) runFind(false);
+    });
+  }
+
+  async function openFind() {
+    if (!findOpen) {
+      findOpen = true;
+      findObserver = new MutationObserver(scheduleFind);
+      // ツールの項目の開閉 (open 属性) でも、探せる文字が変わる
+      findObserver.observe(logElement, { childList: true, subtree: true, characterData: true, attributes: true, attributeFilter: ['open'] });
+      if (findQuery) runFind(false);
+    }
+    await tick();
+    findInput?.focus();
+    findInput?.select();
+  }
+
+  function closeFind() {
+    if (!findOpen) return;
+    findOpen = false;
+    findObserver?.disconnect();
+    findObserver = null;
+    findRanges = [];
+    findCount = 0;
+    findIndex = -1;
+    clearHighlights(findOwner);
+    if (active) editor?.focus();
+  }
+
+  function stepFind(delta: number) {
+    if (findCount === 0) return;
+    findIndex = (findIndex + delta + findCount) % findCount;
+    paintFind();
+    revealRange(findRanges[findIndex], logElement);
+  }
+
+  // Enter / Shift+Enter は検索欄の時だけ。Esc は handleWindowEscape が受ける
+  function handleFindKeydown(event: KeyboardEvent) {
+    // IME の変換を確定する Enter では進まない
+    if (event.isComposing || event.keyCode === 229) return;
+    if (event.key === 'Enter' && event.target === findInput) {
+      event.preventDefault();
+      stepFind(event.shiftKey ? -1 : 1);
+    }
+  }
+
+  // Esc は window で受ける (会話や入力欄をクリックして検索バーからフォーカスが外れた後でも閉じられるように)。
+  // capture ではなく bubble で受けるのは、入力欄の ACE が補完の一覧を閉じるのに使った Esc
+  // (ACE が伝播を止める) を横取りしないため
+  function handleWindowEscape(event: KeyboardEvent) {
+    if (!active || !findOpen || event.key !== 'Escape' || event.defaultPrevented) return;
+    if (event.isComposing || event.keyCode === 229) return;
+    event.preventDefault();
+    closeFind();
+  }
+
+  // Cmd+F (macOS 以外は Ctrl+F) で開き、Cmd+G / Cmd+Shift+G で次 / 前へ。
+  // ネイティブメニューは Cmd+F / Cmd+G を持たないので、keydown がそのまま届く。
+  // 入力欄の ACE も Cmd+F を自分の検索に使うので、capture で先に拾う
+  function handleWindowKeydown(event: KeyboardEvent) {
+    if (!active || event.altKey || (isMac ? !event.metaKey || event.ctrlKey : !event.ctrlKey || event.metaKey)) return;
+    const key = event.key.toLowerCase();
+    if (key === 'f' && !event.shiftKey) {
+      event.preventDefault();
+      event.stopPropagation();
+      openFind();
+    } else if (key === 'g' && findOpen) {
+      event.preventDefault();
+      event.stopPropagation();
+      stepFind(event.shiftKey ? -1 : 1);
+    }
+  }
+
+  $effect(() => {
+    // 前面に出た時に、裏にいた間に他のタブが上書きしたハイライトを自分の一致に戻す
+    if (active && findOpen) paintFind();
+  });
+
   function summarizeInput(name: string, input: Record<string, unknown>): string {
     if (typeof input.command === 'string') return input.command;
     if (typeof input.file_path === 'string') return input.file_path;
@@ -416,6 +539,8 @@
 
   onMount(async () => {
     logElement.addEventListener('click', handleLogClick);
+    window.addEventListener('keydown', handleWindowKeydown, true);
+    window.addEventListener('keydown', handleWindowEscape);
     await setupEditor();
     if (destroyed) {
       editor?.destroy();
@@ -459,6 +584,11 @@
 
   onDestroy(() => {
     destroyed = true;
+    window.removeEventListener('keydown', handleWindowKeydown, true);
+    window.removeEventListener('keydown', handleWindowEscape);
+    findObserver?.disconnect();
+    // 裏にいる間に閉じられても、このタブの一致がまだ塗られていれば消す
+    clearHighlights(findOwner);
     editor?.destroy();
     unlisteners.forEach((unlisten) => unlisten());
     // 起動の応答待ちの間はまだ登録されていないことがあるので、その場合は startSession が応答後に止める
@@ -529,89 +659,115 @@
     </div>
   {/if}
 
-  <div class="flex-1 overflow-y-auto px-4 py-3 space-y-3" bind:this={logElement}>
-    {#each items as item}
-      {#if item.kind === 'user'}
-        <div class="flex justify-end">
-          <Markdown text={item.text} class="max-w-[80%] rounded-lg px-3 py-2 bg-[#3a2a12]" />
-        </div>
-      {:else if item.kind === 'text'}
-        <Markdown text={item.text} streaming={item.streaming} class="leading-relaxed {item.streaming ? 'opacity-80' : ''}" onRender={scrollToBottom} />
-      {:else if item.kind === 'thinking'}
-        {#if item.text}
-          <details class="text-[#8a8a8a] text-xs">
-            <summary class="cursor-pointer select-none">thinking{item.streaming ? '…' : ''}</summary>
-            <div class="mt-1 whitespace-pre-wrap break-words italic">{item.text}</div>
-          </details>
-        {/if}
-      {:else if item.kind === 'tool_use'}
-        <details class="rounded border border-[#3a3a3a] bg-[#1a1a1a] text-xs">
-          <summary class="flex items-start gap-2 px-3 py-1.5 cursor-pointer select-none">
-            <span class="shrink-0 font-semibold text-[#e0b36a]">{item.name}</span>
-            <!-- 1 行に収まらなければ 3 行まで折り返し、それを超えた分だけ省略する -->
-            <span class="min-w-0 line-clamp-3 wrap-anywhere font-mono text-[#aaa]">{summarizeInput(item.name, item.input)}</span>
-            <span class="ms-auto shrink-0 {item.result === null ? 'text-[#777]' : item.isError ? 'text-red-400' : 'text-emerald-400'}">
-              {item.result === null ? 'running' : item.isError ? 'error' : 'done'}
-            </span>
-          </summary>
-          <pre class="px-3 py-2 border-t border-[#333] overflow-x-auto text-[#bbb]">{JSON.stringify(item.input, null, 2)}</pre>
-          {#if item.result !== null}
-            <pre class="px-3 py-2 border-t border-[#333] overflow-x-auto max-h-64 {item.isError ? 'text-red-300' : 'text-[#9c9]'}">{item.result}</pre>
-          {/if}
-        </details>
-      {:else if item.kind === 'permission'}
-        <div class="rounded border px-3 py-2 text-xs {item.decision ? 'border-[#3a3a3a] bg-[#1a1a1a] text-[#888]' : 'border-amber-500 bg-[#2a1f0a]'}">
-          <div class="flex items-start gap-2">
-            <span class="shrink-0 font-semibold">Permission: {item.toolName}</span>
-            <span class="min-w-0 line-clamp-3 wrap-anywhere font-mono text-[#aaa]">{item.description || summarizeInput(item.toolName, item.input)}</span>
-            {#if item.decision}
-              <span class="ms-auto shrink-0 {item.decision === 'allow' ? 'text-emerald-400' : 'text-red-400'}">{item.decision === 'allow' ? 'allowed' : 'denied'}</span>
-            {:else}
-              <div class="ms-auto flex gap-2 shrink-0">
-                <button type="button" class="px-3 py-1 rounded bg-emerald-700 hover:bg-emerald-600 text-white" onclick={() => respondPermission(item, 'allow')}>Allow</button>
-                <button type="button" class="px-3 py-1 rounded bg-[#444] hover:bg-[#555] text-white" onclick={() => respondPermission(item, 'deny')}>Deny</button>
-              </div>
-            {/if}
-          </div>
-          <pre class="mt-2 overflow-x-auto max-h-48 text-[#bbb]">{JSON.stringify(item.input, null, 2)}</pre>
-        </div>
-      {:else if item.kind === 'result'}
-        <div class="text-[11px] text-[#777] font-mono">{item.summary}</div>
-      {:else if item.kind === 'note'}
-        <div class="text-xs font-mono {item.level === 'error' ? 'text-red-400' : 'text-[#777]'}">{item.text}</div>
-      {/if}
-    {/each}
-    {#if showActivity}
-      <div class="activity flex items-center gap-2 text-xs" role="status" aria-label={activityText}>
-        <span class="sparkle" aria-hidden="true">✦</span>
-        <span aria-hidden="true">
-          {#each Array.from(activityText) as char, index}
-            <span class="wave" style:animation-delay="{index * 70}ms">{char === ' ' ? '\u00a0' : char}</span>
-          {/each}
+  <div class="relative flex-1 min-h-0 flex flex-col">
+    {#if findOpen}
+      <!-- Esc は検索バー全体で受ける (前 / 次のボタンにフォーカスが移った後でも閉じられるように) -->
+      <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
+      <div class="absolute top-2 right-4 z-10 flex items-center gap-1 rounded border border-[#444] bg-[#1e1e1e] px-2 py-1 text-xs shadow-lg" data-annotate="find-bar" role="search" onkeydown={handleFindKeydown}>
+        <input
+          bind:this={findInput}
+          bind:value={findQuery}
+          class="w-56 bg-[#141414] border border-[#333] rounded px-2 py-1 text-[#ddd] focus:outline-none focus:border-[#666]"
+          placeholder="Find in conversation"
+          spellcheck="false"
+          oninput={(event) => {
+            // bind:value の更新より先に呼ばれることがあるので、入力欄の値を直接読む
+            findQuery = event.currentTarget.value;
+            runFind(true);
+          }}
+        />
+        <span class="min-w-14 text-center font-mono {findQuery && findCount === 0 ? 'text-red-400' : 'text-[#999]'}">
+          {findQuery ? `${findCount ? findIndex + 1 : 0}/${findCount}${findTruncated ? '+' : ''}` : ''}
         </span>
+        <button type="button" class="px-1.5 py-0.5 rounded hover:bg-[#333] text-[#ccc] disabled:opacity-40" title="Previous (Shift+Enter)" disabled={findCount === 0} onclick={() => stepFind(-1)}>↑</button>
+        <button type="button" class="px-1.5 py-0.5 rounded hover:bg-[#333] text-[#ccc] disabled:opacity-40" title="Next (Enter)" disabled={findCount === 0} onclick={() => stepFind(1)}>↓</button>
+        <button type="button" class="px-1.5 py-0.5 rounded hover:bg-[#333] text-[#ccc]" title="Close (Esc)" onclick={closeFind}>✕</button>
       </div>
     {/if}
-    {#if showPastSessions}
-      <div class="rounded border border-[#3a3a3a] bg-[#1a1a1a] text-xs" data-annotate="past-sessions">
-        <div class="px-3 py-1.5 border-b border-[#333] text-[#999]">Resume a previous session</div>
-        <div class="max-h-72 overflow-y-auto">
-          {#each pastSessions as past (past.id)}
-            <button
-              type="button"
-              class="flex w-full items-center gap-3 px-3 py-1.5 text-left hover:bg-[#2a2a2a] disabled:opacity-40"
-              disabled={starting}
-              onclick={() => resumeSession(past.id)}
-            >
-              <span class="flex-1 min-w-0 truncate {past.title ? '' : 'text-[#777]'}">{past.title || '(untitled)'}</span>
-              {#if past.updatedAt !== null}
-                <span class="shrink-0 text-[#888]">{formatAge(past.updatedAt, Date.now() / 1000)}</span>
+    <div class="flex-1 overflow-y-auto px-4 py-3 space-y-3" bind:this={logElement}>
+      {#each items as item}
+        {#if item.kind === 'user'}
+          <div class="flex justify-end">
+            <Markdown text={item.text} class="max-w-[80%] rounded-lg px-3 py-2 bg-[#3a2a12]" />
+          </div>
+        {:else if item.kind === 'text'}
+          <Markdown text={item.text} streaming={item.streaming} class="leading-relaxed {item.streaming ? 'opacity-80' : ''}" onRender={scrollToBottom} />
+        {:else if item.kind === 'thinking'}
+          {#if item.text}
+            <details class="text-[#8a8a8a] text-xs">
+              <summary class="cursor-pointer select-none">thinking{item.streaming ? '…' : ''}</summary>
+              <div class="mt-1 whitespace-pre-wrap break-words italic">{item.text}</div>
+            </details>
+          {/if}
+        {:else if item.kind === 'tool_use'}
+          <details class="rounded border border-[#3a3a3a] bg-[#1a1a1a] text-xs">
+            <summary class="flex items-start gap-2 px-3 py-1.5 cursor-pointer select-none">
+              <span class="shrink-0 font-semibold text-[#e0b36a]">{item.name}</span>
+              <!-- 1 行に収まらなければ 3 行まで折り返し、それを超えた分だけ省略する -->
+              <span class="min-w-0 line-clamp-3 wrap-anywhere font-mono text-[#aaa]">{summarizeInput(item.name, item.input)}</span>
+              <span class="ms-auto shrink-0 {item.result === null ? 'text-[#777]' : item.isError ? 'text-red-400' : 'text-emerald-400'}">
+                {item.result === null ? 'running' : item.isError ? 'error' : 'done'}
+              </span>
+            </summary>
+            <pre class="px-3 py-2 border-t border-[#333] overflow-x-auto text-[#bbb]">{JSON.stringify(item.input, null, 2)}</pre>
+            {#if item.result !== null}
+              <pre class="px-3 py-2 border-t border-[#333] overflow-x-auto max-h-64 {item.isError ? 'text-red-300' : 'text-[#9c9]'}">{item.result}</pre>
+            {/if}
+          </details>
+        {:else if item.kind === 'permission'}
+          <div class="rounded border px-3 py-2 text-xs {item.decision ? 'border-[#3a3a3a] bg-[#1a1a1a] text-[#888]' : 'border-amber-500 bg-[#2a1f0a]'}">
+            <div class="flex items-start gap-2">
+              <span class="shrink-0 font-semibold">Permission: {item.toolName}</span>
+              <span class="min-w-0 line-clamp-3 wrap-anywhere font-mono text-[#aaa]">{item.description || summarizeInput(item.toolName, item.input)}</span>
+              {#if item.decision}
+                <span class="ms-auto shrink-0 {item.decision === 'allow' ? 'text-emerald-400' : 'text-red-400'}">{item.decision === 'allow' ? 'allowed' : 'denied'}</span>
+              {:else}
+                <div class="ms-auto flex gap-2 shrink-0">
+                  <button type="button" class="px-3 py-1 rounded bg-emerald-700 hover:bg-emerald-600 text-white" onclick={() => respondPermission(item, 'allow')}>Allow</button>
+                  <button type="button" class="px-3 py-1 rounded bg-[#444] hover:bg-[#555] text-white" onclick={() => respondPermission(item, 'deny')}>Deny</button>
+                </div>
               {/if}
-              <span class="shrink-0 font-mono text-[#666]">{past.id.slice(0, 8)}</span>
-            </button>
-          {/each}
+            </div>
+            <pre class="mt-2 overflow-x-auto max-h-48 text-[#bbb]">{JSON.stringify(item.input, null, 2)}</pre>
+          </div>
+        {:else if item.kind === 'result'}
+          <div class="text-[11px] text-[#777] font-mono">{item.summary}</div>
+        {:else if item.kind === 'note'}
+          <div class="text-xs font-mono {item.level === 'error' ? 'text-red-400' : 'text-[#777]'}">{item.text}</div>
+        {/if}
+      {/each}
+      {#if showActivity}
+        <div class="activity flex items-center gap-2 text-xs" role="status" aria-label={activityText} data-find-ignore>
+          <span class="sparkle" aria-hidden="true">✦</span>
+          <span aria-hidden="true">
+            {#each Array.from(activityText) as char, index}
+              <span class="wave" style:animation-delay="{index * 70}ms">{char === ' ' ? '\u00a0' : char}</span>
+            {/each}
+          </span>
         </div>
-      </div>
-    {/if}
+      {/if}
+      {#if showPastSessions}
+        <div class="rounded border border-[#3a3a3a] bg-[#1a1a1a] text-xs" data-annotate="past-sessions" data-find-ignore>
+          <div class="px-3 py-1.5 border-b border-[#333] text-[#999]">Resume a previous session</div>
+          <div class="max-h-72 overflow-y-auto">
+            {#each pastSessions as past (past.id)}
+              <button
+                type="button"
+                class="flex w-full items-center gap-3 px-3 py-1.5 text-left hover:bg-[#2a2a2a] disabled:opacity-40"
+                disabled={starting}
+                onclick={() => resumeSession(past.id)}
+              >
+                <span class="flex-1 min-w-0 truncate {past.title ? '' : 'text-[#777]'}">{past.title || '(untitled)'}</span>
+                {#if past.updatedAt !== null}
+                  <span class="shrink-0 text-[#888]">{formatAge(past.updatedAt, Date.now() / 1000)}</span>
+                {/if}
+                <span class="shrink-0 font-mono text-[#666]">{past.id.slice(0, 8)}</span>
+              </button>
+            {/each}
+          </div>
+        </div>
+      {/if}
+    </div>
   </div>
 
   <div class="flex shrink-0 border-t border-[#444]">
