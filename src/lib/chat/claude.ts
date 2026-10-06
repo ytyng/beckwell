@@ -1,15 +1,19 @@
 // Claude Code の stream-json (`claude -p --input-format stream-json --output-format stream-json`) の解釈
 import { parseHistory, parseSessionList, userText } from './claude-sessions';
-import { stringifyContent, type ChatHost, type ChatProtocol, type PermissionDecision, type PermissionItem, type ProtocolOptions } from './types';
+import { finishInterruptedTurn, stringifyContent, type ChatHost, type ChatProtocol, type PermissionDecision, type PermissionItem, type ProtocolOptions } from './types';
 
 // 自分が送る control_request の ID
 const INITIALIZE_REQUEST_ID = 'initialize';
 const SET_MODEL_REQUEST_PREFIX = 'set-model-';
+const INTERRUPT_REQUEST_PREFIX = 'interrupt-';
 
 const LOCAL_COMMAND_OUTPUT = /^<local-command-stdout>([\s\S]*)<\/local-command-stdout>$/;
 
 export function createClaudeProtocol(host: ChatHost, options: ProtocolOptions): ChatProtocol {
   let nextSetModelId = 1;
+  let nextInterruptId = 1;
+  // 中止を求めた後、ターンの終わり (result) を待っている間。届いた result をエラーとして出さない
+  let interrupting = false;
 
   // 現在のターンのストリーミング中の項目。差分は最後のブロックに足し、
   // 最終的な assistant メッセージは最初の未確定ブロックから順に確定させる
@@ -106,6 +110,13 @@ export function createClaudeProtocol(host: ChatHost, options: ProtocolOptions): 
 
   function handleControlResponse(response: any) {
     const requestId = String(response?.request_id ?? '');
+    if (requestId.startsWith(INTERRUPT_REQUEST_PREFIX)) {
+      if (response.subtype === 'error') {
+        interrupting = false;
+        host.note(`Could not stop the response: ${stringifyContent(response.error)}`, 'error');
+      }
+      return;
+    }
     if (requestId.startsWith(SET_MODEL_REQUEST_PREFIX)) {
       if (response.subtype === 'error') host.note(`Could not change the model: ${stringifyContent(response.error)}`, 'error');
       return;
@@ -218,13 +229,24 @@ export function createClaudeProtocol(host: ChatHost, options: ProtocolOptions): 
         }
         case 'result': {
           host.setBusy(false);
+          // 中止を求めたが、その前にターンが終わっていた時 (success) は中止扱いにしない
+          const interrupted = interrupting && event.subtype !== 'success';
+          interrupting = false;
+          if (interrupted) finishInterruptedTurn(host);
           const seconds = ((event.duration_ms ?? event.duration_api_ms ?? 0) / 1000).toFixed(1);
           const cost = (event.total_cost_usd ?? 0).toFixed(4);
           host.push({
             kind: 'result',
             summary: `${event.subtype} · ${event.num_turns ?? 0} turns · ${seconds}s · $${cost}`,
           });
-          if (event.is_error) {
+          // 中止した時は error_during_execution で届く (result は空)。エラーではなく、中止したことを出す
+          // 中止と同時に別のエラーで終わった時は、そのエラーも出す
+          if (interrupted) {
+            host.note('(interrupted)');
+            if (event.is_error && event.result) {
+              host.note(stringifyContent(event.result), 'error');
+            }
+          } else if (event.is_error) {
             host.note(stringifyContent(event.result ?? event.errors ?? 'error'), 'error');
           }
           break;
@@ -233,9 +255,22 @@ export function createClaudeProtocol(host: ChatHost, options: ProtocolOptions): 
     },
 
     async send(text: string) {
+      interrupting = false;
       const written = await host.write({ type: 'user', message: { role: 'user', content: text } });
       // 届かなかったメッセージには result が返らないので、ここで戻さないと以後送信できなくなる
       if (!written) host.setBusy(false);
+    },
+
+    // 実行中のツールのコマンドは Claude Code が止める (Bash の子プロセスも残らないことを確認済み)
+    async interrupt() {
+      interrupting = true;
+      const written = await host.write({
+        type: 'control_request',
+        request_id: `${INTERRUPT_REQUEST_PREFIX}${nextInterruptId++}`,
+        request: { subtype: 'interrupt' },
+      });
+      if (!written) interrupting = false;
+      return written;
     },
 
     async setModel(model: string) {

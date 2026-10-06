@@ -24,6 +24,7 @@ function createHost() {
     setCommands: () => {},
     setModels: () => {},
     clear: () => void items.splice(0),
+    restart: () => {},
   };
   return { host, items, ready, written };
 }
