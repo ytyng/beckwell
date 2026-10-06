@@ -197,6 +197,16 @@ Markdown の表示 (`markdown.ts`):
 - 一致は `FIND_MAX_MATCHES` (5000) で打ち切り、件数に `+` を付ける
 - ターミナルタブには検索は無い (xterm の addon-search は入れていない)
 
+応答の中止 (Stop ボタン / Esc):
+
+- 応答待ち (`busy`) の間は Send ボタンが Stop になる。Esc でも止める (入力欄は ACE の keydown で拾い、補完の候補が開いている時は候補を閉じるのに譲る。会話の上で押した Esc は window で拾う。検索バーが開いている時の Esc は、検索を閉じるだけで中止しない)
+- プロセスは止めず、プロトコルでターンだけを止める (`ChatProtocol.interrupt`)。リモートの接続先にはシグナルを送れないので、この方が同じ経路で効く。止めた後も同じプロセスで続けて送れる
+- 止める前に、返事を待っている権限確認を Deny で返す (エージェントが応答を待ったまま中止を処理しないことがないように)
+- Claude: `control_request` の `interrupt` を送る。実行中のツールのコマンドは Claude Code が止める (Bash の子プロセスが残らないことを 2.1 系で確認)。ターンは `result` (`error_during_execution`、`is_error: true`、`result` は空) で終わるので、中止を求めた後の `result` はエラーではなく `(interrupted)` の注記にする
+- Codex: `turn/interrupt` (`threadId` + `turnId`) を送る。`turnId` は `turn/start` の応答か `turn/started` で届く。届く前に押された時は、届いてから送る。ターンは `turn/completed` (`status: interrupted`) で終わる。**`turn/interrupt` は実行中のコマンドを止めない** (codex 0.156 で、`python3 -c 'time.sleep(45)'` が中止後も残ることを確認)。始まって終わっていないコマンドがあった時は、同じスレッドの続き (`thread/resume`) としてプロセスを起動し直す (`ChatHost.restart`)。codex は SIGTERM で自分のコマンドも終わらせる
+- 中止したターンの、ストリーミング中の項目と結果の無いツールは閉じる (`finishInterruptedTurn`)
+- 10 秒たってもターンの終わりが届かなければ、押し直せるように戻して、Restart を促す注記を出す
+
 共通:
 
 - プロセス ID はタブ ID とは別の連番で、ページ (`+page.svelte`) が採番して各 `ChatTab` に渡す (`agent_start` が返る前に届くイベントを振り分けるため)。Restart のたびに新しい ID を使い、古いプロセスの残りイベントは ID の不一致で捨てる。`agent_event` などは全タブに届くので、各 `ChatTab` が自分の ID のものだけを拾う
@@ -269,7 +279,8 @@ macOS の WKWebView は初回描画まで白く、wry は `backgroundColor` を 
 - チャットタブで続きから始めた Claude のセッションが、巻き戻して別の続きを書いたもの (記録の中で会話が枝分かれしている) だと、捨てた側の枝の会話も画面に出る (記録を書かれた順に並べていて、`parentUuid` をたどっていない)。エージェントの側の文脈は正しい
 - チャットタブで続きから始めたセッションは、長い会話の古い部分と、巨大な行 (画像を貼ったメッセージ、長いツールの結果) が画面に出ない。エージェントの側の文脈には残っている
 - Claude の過去のセッションの一覧は、作業ディレクトリのパスに ASCII 以外の文字があると出ないことがある (記録のディレクトリ名を sh で組み立てていて、Claude Code の名前の付け方と文字の数え方が違う)
-- チャットタブは、応答の中断と、権限確認の取り消し (`control_cancel_request`) に未対応
+- チャットタブは、権限確認の取り消し (`control_cancel_request`) に未対応
+- リモートの接続先の Codex で応答を中止した時、実行中だったコマンドが残ることがある (起動し直しで止まるのは手元の `ssh` / `kubectl` で、相手の codex がコマンドを終わらせるかは確かめていない)
 - ターミナルタブごとに WebGL コンテキストを使うので、16 枚程度を超えると古いタブの描画が消えることがある
 
 ## 参考プロジェクト

@@ -1,5 +1,5 @@
 // Codex の app-server (`codex app-server`) の解釈。stdio の JSON-RPC (改行区切り、`jsonrpc` フィールドは無い)
-import { stringifyContent, type ChatHost, type ChatProtocol, type PermissionDecision, type PermissionItem, type ProtocolOptions, type SessionSummary } from './types';
+import { finishInterruptedTurn, stringifyContent, type ChatHost, type ChatProtocol, type PermissionDecision, type PermissionItem, type ProtocolOptions, type SessionSummary } from './types';
 
 type ResponseHandler = { onResult: (result: any) => void; onError?: (message: string) => void };
 
@@ -17,6 +17,17 @@ export function createCodexProtocol(host: ChatHost, options: ProtocolOptions): C
   const responseHandlers = new Map<number, ResponseHandler>();
   const pendingApprovals = new Map<string | number, PendingApproval>();
   let threadId: string | null = null;
+  // 実行中のターンの ID (turn/interrupt に要る)。ターンが終わると null
+  let turnId: string | null = null;
+  // ターンの ID が届く前に中止を求められた時、届いたらすぐ中止する
+  let interruptPending = false;
+  // 中止を求めた後、ターンの終わりを待っている間
+  let interrupting = false;
+  // 送った turn/interrupt の通し番号 (最後のものの失敗だけを知らせる)
+  let interruptSerial = 0;
+  // 始まって、まだ終わっていないコマンドの項目の ID。turn/interrupt はターンを終わらせるだけで、
+  // 実行中のコマンドは止めない (codex 0.156 で確認)。残っていたらプロセスごと起動し直して終わらせる
+  const runningCommands = new Set<string>();
   // スレッドの作業ディレクトリ (過去のスレッドを、同じディレクトリのものに絞るのに使う)
   let threadCwd: string | null = null;
   // スレッド全体のトークン数の累計と、現在のターンを始めた時の値 (差がそのターンで使った量)
@@ -97,6 +108,7 @@ export function createCodexProtocol(host: ChatHost, options: ProtocolOptions): C
     } else if (item.type === 'reasoning') {
       if (!findItem('thinking', item.id)) host.push({ kind: 'thinking', id: item.id, text: reasoningText(item), streaming: true });
     } else {
+      if (item.type === 'commandExecution') runningCommands.add(item.id);
       const tool = toolOf(item);
       if (tool && !findItem('tool_use', item.id)) {
         host.push({ kind: 'tool_use', toolUseId: item.id, name: tool.name, input: tool.input, result: null, isError: false });
@@ -119,6 +131,7 @@ export function createCodexProtocol(host: ChatHost, options: ProtocolOptions): C
       return;
     }
 
+    runningCommands.delete(item.id);
     const tool = toolOf(item);
     if (!tool) return;
     let target = findItem('tool_use', item.id);
@@ -193,18 +206,24 @@ export function createCodexProtocol(host: ChatHost, options: ProtocolOptions): C
         host.setUsage(parts.length ? parts.join(' · ') : null);
         break;
       }
+      case 'turn/started':
+        startTurn(params.turn?.id);
+        break;
       case 'turn/completed': {
-        host.setBusy(false);
         const turn = params.turn ?? {};
+        // 中止を求めたが、その前にターンが終わっていた時 (completed) は中止扱いにしない
+        const interrupted = turn.status === 'interrupted' || (interrupting && turn.status !== 'completed');
         const seconds = ((turn.durationMs ?? 0) / 1000).toFixed(1);
         host.push({ kind: 'result', summary: `${turn.status ?? 'completed'} · ${seconds}s · ${totalTokens - turnStartTokens} tokens` });
         if (turn.error) host.note(stringifyContent(turn.error.message ?? turn.error), 'error');
+        endTurn(interrupted);
         break;
       }
       case 'error':
         host.note(stringifyContent(params.error?.message ?? params.error ?? 'error'), 'error');
-        // 再試行しないエラーはターンを打ち切る。この後 turn/completed が届かないことがあるので、ここで応答待ちを解く
-        if (params.willRetry === false) host.setBusy(false);
+        // 再試行しないエラーはターンを打ち切る。この後 turn/completed が届かないことがあるので、ここでターンを終える
+        // (中止を求めていた時の後始末も、turn/completed と同じく行う)
+        if (params.willRetry === false) endTurn(interrupting);
         break;
       case 'warning':
       case 'configWarning':
@@ -212,6 +231,50 @@ export function createCodexProtocol(host: ChatHost, options: ProtocolOptions): C
         host.note(String(params.message ?? params.summary ?? method));
         break;
     }
+  }
+
+  // ターンの終わり (turn/completed、または再試行しない error)。中止したターンなら、途中の項目を閉じ、
+  // 終わっていないコマンドが残っていればプロセスごと起動し直して止める
+  function endTurn(interrupted: boolean) {
+    host.setBusy(false);
+    turnId = null;
+    interruptPending = false;
+    interrupting = false;
+    const leftCommands = runningCommands.size > 0;
+    // 次のターンの中止で、このターンのコマンドを数えないように
+    runningCommands.clear();
+    if (!interrupted) return;
+    finishInterruptedTurn(host);
+    if (leftCommands) host.restart('(interrupted. Restarted Codex to stop the commands that were still running)');
+    else host.note('(interrupted)');
+  }
+
+  function startTurn(id: unknown) {
+    if (typeof id !== 'string' || !id || turnId === id) return;
+    turnId = id;
+    if (interruptPending) {
+      interruptPending = false;
+      sendInterrupt();
+    }
+  }
+
+  function sendInterrupt() {
+    if (!threadId || !turnId) return;
+    interrupting = true;
+    // 押し直した後に届いた、前の要求の失敗は無視する
+    const serial = ++interruptSerial;
+    request(
+      'turn/interrupt',
+      { threadId, turnId },
+      {
+        onResult: () => {},
+        onError: (message) => {
+          if (serial !== interruptSerial || !interrupting) return;
+          interrupting = false;
+          host.interruptFailed(`Could not stop the response: ${message}`);
+        },
+      },
+    );
   }
 
   function handleServerRequest(id: string | number, method: string, params: any) {
@@ -333,11 +396,14 @@ export function createCodexProtocol(host: ChatHost, options: ProtocolOptions): C
         return;
       }
       turnStartTokens = totalTokens;
+      turnId = null;
+      interruptPending = false;
+      interrupting = false;
       await request(
         'turn/start',
         { threadId, input: [{ type: 'text', text, text_elements: [] }] },
         {
-          onResult: () => {},
+          onResult: (result) => startTurn(result?.turn?.id),
           // 始まらなかったターンには turn/completed が届かないので、ここで戻す
           onError: (message) => {
             host.setBusy(false);
@@ -345,6 +411,14 @@ export function createCodexProtocol(host: ChatHost, options: ProtocolOptions): C
           },
         },
       );
+    },
+
+    async interrupt() {
+      if (!threadId) return false;
+      // turn/start の応答 (ターンの ID) より先に押された時は、届いてから送る
+      if (!turnId) interruptPending = true;
+      else sendInterrupt();
+      return true;
     },
 
     async respondPermission(item: PermissionItem, decision: PermissionDecision) {

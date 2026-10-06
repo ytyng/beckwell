@@ -55,6 +55,11 @@ export type ChatHost = {
   setModels(models: ModelChoice[]): void;
   // エージェントが会話を始め直した時に呼ぶ。画面の項目とセッションの情報を消す
   clear(): void;
+  // 同じセッションの続きとしてプロセスを起動し直す。中止しても止まらなかったツールのコマンドを、
+  // プロセスごと終わらせるのに使う (Codex)。note は起動し直した後の画面に出す
+  restart(note: string): void;
+  // 中止の要求をエージェントが断った時に呼ぶ。理由を出し、Stop を押し直せる状態に戻す
+  interruptFailed(message: string): void;
 };
 
 // エージェントごとの通信の解釈
@@ -70,7 +75,23 @@ export type ChatProtocol = {
   respondPermission(item: PermissionItem, decision: PermissionDecision): Promise<void>;
   // 起動したままモデルを切り替える (できないエージェントには無い)。空文字は既定のモデル
   setModel?(model: string): Promise<void>;
+  // 応答の途中のターンを中止する。プロセスは残し、続けてメッセージを送れる状態に戻す。
+  // ターンの終わりが届くと busy が解ける。要求を送れなかった時は false
+  interrupt(): Promise<boolean>;
 };
+
+// 中止したターンの、途中の項目を閉じる (ストリーミング中の表示と、結果の無いツールを実行中のまま残さない)
+export function finishInterruptedTurn(host: ChatHost): void {
+  for (let i = host.items.length - 1; i >= 0; i--) {
+    const item = host.items[i];
+    if (item.kind === 'user') break;
+    if ((item.kind === 'text' || item.kind === 'thinking') && item.streaming) item.streaming = false;
+    if (item.kind === 'tool_use' && item.result === null) {
+      item.result = '(interrupted)';
+      item.isError = true;
+    }
+  }
+}
 
 export function stringifyContent(content: unknown): string {
   if (typeof content === 'string') return content;

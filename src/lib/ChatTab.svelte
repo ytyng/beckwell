@@ -39,6 +39,11 @@
   let cwdInput = $state('');
   let model = $state('');
   let busy = $state(false);
+  // 中止を求めて、ターンの終わりを待っている間
+  let stopping = $state(false);
+  // 送ったターンの通し番号。中止の途中で await している間にターンが替わっていたら、次のターンを止めない
+  let turnSerial = 0;
+  let stopTimer: ReturnType<typeof setTimeout> | null = null;
   let running = $state(false);
   // エージェントがメッセージを受け付けられる状態か (Codex はスレッドの開始を待つ)
   let ready = $state(false);
@@ -56,7 +61,7 @@
   let sessionPickerOpen = $state(false);
   // 権限確認の返事を待っている間は利用者の番なので、エージェントが動いている表示は出さない
   const showActivity = $derived(busy && !items.some((item) => item.kind === 'permission' && !item.decision));
-  const activityText = `${agentLabel} is working…`;
+  const activityText = $derived(stopping ? 'Stopping…' : `${agentLabel} is working…`);
   const showPastSessions = $derived(
     pastSessions.length > 0 && (sessionPickerOpen || !items.some((item) => item.kind !== 'note')),
   );
@@ -77,6 +82,8 @@
   let processResume: string | null = null;
   // 現在のプロセスを起動した時の cwd 欄の値。過去のセッションの一覧は、このディレクトリのもの
   let processCwd = '';
+  // 中止の後にプロセスを起動し直した時、続きの会話を並べ終えてから出す注記
+  let restartNote: string | null = null;
   const unlisteners: UnlistenFn[] = [];
 
   function push(item: Item) {
@@ -138,6 +145,10 @@
         if (!current()) return;
         ready = value;
         if (value && processResume === null) loadPastSessions(id);
+        if (value && restartNote) {
+          note(restartNote);
+          restartNote = null;
+        }
       },
       setSession: (value) => current() && (session = value),
       setUsage: (value) => current() && (usage = value),
@@ -153,6 +164,12 @@
         // それまでに起動し直す時 (sandbox の切り替え) に、消した会話の続きにしない
         session = null;
         processResume = null;
+      },
+      restart: (text) => current() && restartAfterInterrupt(text),
+      interruptFailed: (text) => {
+        if (!current()) return;
+        note(text, 'error');
+        endStopping();
       },
     };
   }
@@ -228,6 +245,62 @@
     }
   }
 
+  // 中止しても止まらなかったコマンドを、プロセスごと終わらせる。同じセッションの続きとして起動し直す
+  async function restartAfterInterrupt(text: string) {
+    if (starting) return;
+    restartNote = text;
+    cwdInput = processCwd;
+    await startSession(session?.sessionId || processResume);
+  }
+
+  // 応答の途中のターンを中止する。プロセスは止めず、続けてメッセージを送れる状態に戻す
+  async function interrupt() {
+    if (!busy || stopping || !protocol) return;
+    stopping = true;
+    const id = processId;
+    const turn = turnSerial;
+    const current = protocol;
+    const sameTurn = () => id === processId && current === protocol && turn === turnSerial && busy;
+    // 返事を待っている権限確認は断っておく (エージェントが応答を待ったまま、中止を処理しないことがないように)
+    // 対象は押した時点のものに固定し、1 つ断るたびにターンが替わっていないかを見る
+    // (await の間に次のターンが始まると、そのターンの権限確認まで断ってしまう)
+    const pending = items.filter((item): item is PermissionItem => item.kind === 'permission' && !item.decision);
+    for (const item of pending) {
+      if (!sameTurn()) return;
+      await respondPermission(item, 'deny');
+    }
+    if (!sameTurn()) return;
+    if (!(await current.interrupt())) {
+      if (sameTurn()) {
+        endStopping();
+        note('Could not stop the response', 'error');
+      }
+      return;
+    }
+    // ターンの終わりが届かない時に、押し直せるように戻す
+    if (stopTimer) clearTimeout(stopTimer);
+    stopTimer = setTimeout(() => {
+      stopTimer = null;
+      if (!sameTurn() || !stopping) return;
+      stopping = false;
+      note('The agent has not stopped yet. Press Stop again, or Restart to end the process.', 'error');
+    }, INTERRUPT_TIMEOUT_MS);
+  }
+
+  // 中止待ちを解き、Stop を押し直せる状態に戻す
+  function endStopping() {
+    stopping = false;
+    if (stopTimer) {
+      clearTimeout(stopTimer);
+      stopTimer = null;
+    }
+  }
+
+  $effect(() => {
+    // ターンが終わったら (中止できても、その前に終わっても) 中止待ちを解く
+    if (!busy) endStopping();
+  });
+
   // sandbox の設定は Claude Code の外 (ターミナルの /sandbox など) からも変わるので、節目ごとに読み直す
   async function refreshSandbox() {
     if (agent !== 'claude' || remote) return;
@@ -296,7 +369,8 @@
 
   async function send() {
     const text = (editor?.getValue() ?? '').trim();
-    if (!text || !running || !ready || busy || !protocol) return;
+    // 起動し直している間 (中止の後の Codex の再起動など) は、終わらせるプロセスに書き込んでしまうので送らない
+    if (!text || !running || !ready || busy || starting || !protocol) return;
     // コマンド名を打ち切って送ると、補完の候補が開いたまま残り、入力欄を空にした時に全ての候補で開き直る
     editor.completer?.detach();
     editor.setValue('', -1);
@@ -306,6 +380,7 @@
     }
     sessionPickerOpen = false;
     sessionPickerRequest++;
+    turnSerial++;
     busy = true;
     push({ kind: 'user', text });
     await protocol.send(text);
@@ -316,6 +391,9 @@
     item.decision = decision;
     await protocol.respondPermission(item, decision);
   }
+
+  // 中止を求めてから、ターンの終わりが届くまで待つ時間
+  const INTERRUPT_TIMEOUT_MS = 10_000;
 
   // 端末の色付けなどのエスケープシーケンス (Codex のログに含まれる)
   const ANSI_ESCAPE = /\u001b\[[0-9;?]*[ -/]*[@-~]/g;
@@ -368,6 +446,20 @@
           event.preventDefault();
           event.stopPropagation();
           send();
+        } else if (
+          event.key === 'Escape' &&
+          busy &&
+          !findOpen &&
+          !editor?.completer?.activated &&
+          // IME の変換を取り消す Esc で、応答まで止めない
+          !event.isComposing &&
+          event.keyCode !== 229
+        ) {
+          // 補完の候補が開いている時の Esc は、候補を閉じるのに使う。
+          // 検索バーが開いている時は、handleWindowEscape が検索を閉じる
+          event.preventDefault();
+          event.stopPropagation();
+          interrupt();
         }
       },
       true,
@@ -489,12 +581,22 @@
 
   // Esc は window で受ける (会話や入力欄をクリックして検索バーからフォーカスが外れた後でも閉じられるように)。
   // capture ではなく bubble で受けるのは、入力欄の ACE が補完の一覧を閉じるのに使った Esc
-  // (ACE が伝播を止める) を横取りしないため
+  // (ACE が伝播を止める) を横取りしないため。
+  // 検索バーが開いていれば検索を閉じるだけにする (応答の中止は取り消せないので、後回しにする)。
+  // 閉じていて応答待ちなら、会話の上 (入力欄の外) で押した Esc で中止する。入力欄の Esc は ACE の keydown で拾う
   function handleWindowEscape(event: KeyboardEvent) {
-    if (!active || !findOpen || event.key !== 'Escape' || event.defaultPrevented) return;
+    if (!active || event.key !== 'Escape' || event.defaultPrevented) return;
     if (event.isComposing || event.keyCode === 229) return;
+    if (findOpen) {
+      event.preventDefault();
+      closeFind();
+      return;
+    }
+    if (!busy) return;
+    const target = event.target as Node | null;
+    if (target && target !== document.body && !logElement?.contains(target)) return;
     event.preventDefault();
-    closeFind();
+    interrupt();
   }
 
   // Cmd+F (macOS 以外は Ctrl+F) で開き、Cmd+G / Cmd+Shift+G で次 / 前へ。
@@ -586,6 +688,7 @@
     destroyed = true;
     window.removeEventListener('keydown', handleWindowKeydown, true);
     window.removeEventListener('keydown', handleWindowEscape);
+    if (stopTimer) clearTimeout(stopTimer);
     findObserver?.disconnect();
     // 裏にいる間に閉じられても、このタブの一致がまだ塗られていれば消す
     clearHighlights(findOwner);
@@ -772,12 +875,22 @@
 
   <div class="flex shrink-0 border-t border-[#444]">
     <div class="flex-1 min-w-0 h-[100px]" bind:this={editorElement}></div>
-    <button
-      type="button"
-      class="shrink-0 px-4 bg-[#5a3d14] hover:bg-[#6d4a19] text-white disabled:opacity-40"
-      disabled={!running || !ready || busy || !input.trim()}
-      onclick={send}
-    >Send</button>
+    {#if busy}
+      <button
+        type="button"
+        class="shrink-0 px-4 bg-[#7a2a1e] hover:bg-[#8f3424] text-white disabled:opacity-40"
+        title="Stop the response (Esc)"
+        disabled={stopping}
+        onclick={interrupt}
+      >{stopping ? 'Stopping…' : 'Stop'}</button>
+    {:else}
+      <button
+        type="button"
+        class="shrink-0 px-4 bg-[#5a3d14] hover:bg-[#6d4a19] text-white disabled:opacity-40"
+        disabled={!running || !ready || starting || !input.trim()}
+        onclick={send}
+      >Send</button>
+    {/if}
   </div>
 </div>
 

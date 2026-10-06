@@ -24,6 +24,8 @@ function createHost() {
     setCommands: (commands) => void (state.commands = commands),
     setModels: (models) => void (state.models = models),
     clear: () => void items.splice(0),
+    restart: () => {},
+    interruptFailed: () => {},
   };
   const protocol = createClaudeProtocol(host, { resume: null, readClaudeSessions: async () => '' });
   return { protocol, items, written, state };
