@@ -7,3 +7,7 @@ menu:
 
   - title: Tauri build (.app + .dmg)
     shell: pnpm tauri build
+
+  - title: Local deploy (/Applications)
+    shell: pnpm local-deploy
+    help: Build the .app, sign it with the Developer ID certificate, and move it to /Applications.

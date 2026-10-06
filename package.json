@@ -13,7 +13,8 @@
     "check": "svelte-kit sync && svelte-check --tsconfig ./tsconfig.json",
     "check:watch": "svelte-kit sync && svelte-check --tsconfig ./tsconfig.json --watch",
     "test": "vitest run",
-    "tauri": "tauri"
+    "tauri": "tauri",
+    "local-deploy": "./scripts/local-deploy.sh"
   },
   "license": "MIT",
   "dependencies": {
