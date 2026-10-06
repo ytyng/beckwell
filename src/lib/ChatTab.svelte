@@ -440,7 +440,8 @@
     findScheduled = true;
     requestAnimationFrame(() => {
       findScheduled = false;
-      if (findOpen) runFind(false);
+      // 閉じたタブで探し直すと、外された会話の DOM を指す Range をまた登録してしまう
+      if (findOpen && !destroyed) runFind(false);
     });
   }
 
