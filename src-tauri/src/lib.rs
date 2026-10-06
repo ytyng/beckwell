@@ -8,6 +8,7 @@ use tauri::menu::{MenuBuilder, MenuItemBuilder, SubmenuBuilder};
 use tauri::{AppHandle, Emitter, Manager};
 
 mod agent_process;
+mod cli;
 mod claude_sandbox;
 mod claude_sessions;
 mod target;
@@ -86,9 +87,9 @@ struct StartupTab {
     agent: target::Agent,
 }
 
-#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
-enum TabMode {
+pub(crate) enum TabMode {
     Chat,
     Terminal,
 }
@@ -444,8 +445,12 @@ fn build_menu(app: &tauri::App) -> tauri::Result<tauri::menu::Menu<tauri::Wry>> 
         .accelerator("CmdOrCtrl+Shift+[")
         .build(app)?;
 
+    let install_cli = MenuItemBuilder::with_id("install_cli", "Install cli-agent-chat CLI").build(app)?;
+
     let app_menu = SubmenuBuilder::new(app, "cli-agent-chat")
         .about(None)
+        .separator()
+        .item(&install_cli)
         .separator()
         .services()
         .separator()
@@ -486,12 +491,28 @@ fn build_menu(app: &tauri::App) -> tauri::Result<tauri::menu::Menu<tauri::Wry>> 
 // タブの操作は全てフロントが行う (タブの一覧を持っているのはフロントなので)
 fn handle_menu_event(app_handle: &AppHandle, event: tauri::menu::MenuEvent) {
     let action = event.id().as_ref();
+    if action == "install_cli" {
+        install_cli(app_handle.clone());
+        return;
+    }
     if matches!(
         action,
         "new_tab" | "new_terminal_tab" | "close_tab" | "next_tab" | "prev_tab"
     ) {
         let _ = app_handle.emit("menu_action", action);
     }
+}
+
+// パスワードの入力を待つことがあるので、メニューのイベントを処理するスレッドを塞がない
+fn install_cli(app_handle: AppHandle) {
+    use tauri_plugin_dialog::{DialogExt, MessageDialogKind};
+    std::thread::spawn(move || {
+        let (kind, title, message) = match cli::install_cli() {
+            Ok(installed) => (MessageDialogKind::Info, "Installed cli-agent-chat CLI", installed),
+            Err(e) => (MessageDialogKind::Error, "Failed to install cli-agent-chat CLI", e),
+        };
+        app_handle.dialog().message(message).title(title).kind(kind).show(|_| {});
+    });
 }
 
 // ウィンドウは非表示で作り、フロントが描画後に表示する。
@@ -507,7 +528,7 @@ fn show_window_after_timeout(window: tauri::WebviewWindow) {
 
 // 設定ファイルを読み込む。ファイルが無い・空の時は既定値。
 // 環境変数 CLI_AGENT_CHAT_CONFIG があれば、そのパスを読む (普段の設定を書き換えずに試すため)
-fn load_config() -> Result<Config, String> {
+pub(crate) fn load_config() -> Result<Config, String> {
     let path = std::env::var_os("CLI_AGENT_CHAT_CONFIG")
         .map(std::path::PathBuf::from)
         .or_else(|| dirs::home_dir().map(|home| home.join(".config").join("cli-agent-chat").join("config.yaml")));
@@ -578,19 +599,26 @@ async fn get_targets() -> TargetList {
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    if cli::invoked_via_symlink() {
+        std::process::exit(cli::run_client());
+    }
+    // 起動済みのインスタンスがあれば、この引数は single-instance がそちらへ渡し、ここで使われずに終わる
+    let initial_request = cli::request_from_args(std::env::args().skip(1).collect());
+
     tauri::Builder::default()
-        .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
-            // 既存のインスタンスがある場合、そのウィンドウを前面に表示
-            let _ = app
-                .get_webview_window("main")
-                .expect("no main window")
-                .set_focus();
+        .plugin(tauri_plugin_single_instance::init(|app, args, _cwd| {
+            cli::handle_second_instance(app, args);
         }))
         .plugin(tauri_plugin_opener::init())
+        .plugin(tauri_plugin_dialog::init())
         .manage(AppState::default())
+        .manage(cli::CliState::default())
         .manage(agent_process::AgentState::default())
         .on_menu_event(handle_menu_event)
-        .setup(|app| {
+        .setup(move |app| {
+            if let Some(request) = initial_request {
+                cli::push_request(app.handle(), request);
+            }
             let menu = build_menu(app)?;
             app.set_menu(menu)?;
 
@@ -621,6 +649,7 @@ pub fn run() {
             hide_app,
             get_targets,
             get_startup_tab,
+            cli::take_cli_requests,
             reset_shells,
             agent_process::agent_reset,
             agent_process::agent_start,

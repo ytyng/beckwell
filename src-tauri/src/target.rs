@@ -184,7 +184,7 @@ pub fn expand_home(path: &str) -> String {
     path.to_string()
 }
 
-fn sh_quote(value: &str) -> String {
+pub(crate) fn sh_quote(value: &str) -> String {
     format!("'{}'", value.replace('\'', "'\\''"))
 }
 

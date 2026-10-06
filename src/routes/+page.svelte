@@ -12,8 +12,11 @@
 
   // launcher: 何を開くかを選ぶ画面 / chat: Claude Code と JSON でやりとりするチャット / terminal: xterm のシェル
   type TabKind = 'launcher' | 'chat' | 'terminal';
-  // agent はチャットタブで起動するエージェント (ほかの種類のタブでは使わない)
-  type TabInfo = { id: number; title: string; kind: TabKind; target: string; agent: ChatAgent };
+  // agent はチャットタブで起動するエージェント (ほかの種類のタブでは使わない)。
+  // presetMessage はチャットタブの入力欄に最初から入れておく文字 (コマンドラインの --preset-message)
+  type TabInfo = { id: number; title: string; kind: TabKind; target: string; agent: ChatAgent; presetMessage?: string };
+  // コマンドラインから開くよう求められたタブ (Rust の cli::TabRequest)
+  type CliTabRequest = TabSpec & { message: string | null };
   // startPromise: start_shell が登録を終える前に close_shell を送ると空振りして孤児 PTY が残るため、閉じる時に待つ
   type TerminalResources = { terminal: TerminalSession; editorSession: any; startPromise: Promise<void> };
 
@@ -62,24 +65,24 @@
     addTab({ id, title: 'New Tab', kind: 'launcher', target: LOCAL_TARGET, agent: 'claude' });
   }
 
-  function openTab(spec: TabSpec, replaceId?: number) {
-    if (spec.mode === 'chat') createChatTab(spec.target, spec.agent === 'codex' ? 'codex' : 'claude', replaceId);
-    else createTerminalTab(spec.target, spec.agent, replaceId);
+  function openTab(spec: TabSpec, replaceId?: number, message?: string) {
+    if (spec.mode === 'chat') createChatTab(spec.target, spec.agent === 'codex' ? 'codex' : 'claude', replaceId, message);
+    else createTerminalTab(spec.target, spec.agent, replaceId, message);
   }
 
-  function createChatTab(target: string, agent: ChatAgent, replaceId?: number) {
+  function createChatTab(target: string, agent: ChatAgent, replaceId?: number, presetMessage?: string) {
     if (!ready) return;
     const id = nextTabId++;
-    addTab({ id, title: target === LOCAL_TARGET ? `Chat ${id}` : target, kind: 'chat', target, agent }, replaceId);
+    addTab({ id, title: target === LOCAL_TARGET ? `Chat ${id}` : target, kind: 'chat', target, agent, presetMessage }, replaceId);
   }
 
-  async function createTerminalTab(target: string = LOCAL_TARGET, agent: Agent = 'shell', replaceId?: number) {
+  async function createTerminalTab(target: string = LOCAL_TARGET, agent: Agent = 'shell', replaceId?: number, presetMessage = '') {
     if (!ready) return;
     const id = nextTabId++;
     const terminal = new TerminalSession(id, terminalHost);
 
     // 入力エリアの下書きと undo 履歴をタブごとに分ける
-    const editorSession = ace.createEditSession('', 'ace/mode/markdown');
+    const editorSession = ace.createEditSession(presetMessage, 'ace/mode/markdown');
     editorSession.setUseWrapMode(true);
 
     // xterm の open (モジュール読み込み) を待たずに Rust へ起動を投げる。
@@ -105,6 +108,16 @@
       // 登録まで済んでから失敗した場合に備えて、Rust 側も片付ける (未登録なら何もしない)
       startPromise.catch(() => {}).then(() => invoke('close_shell', { id }));
     }
+  }
+
+  function openCliRequest(request: CliTabRequest) {
+    openTab(request, undefined, request.message ?? undefined);
+  }
+
+  // 要求は Rust が溜めていて、取り出すと消える。通知 (cli_request) が何度届いても、同じタブを二重に開かない
+  async function openPendingCliRequests() {
+    const requests = await invoke<CliTabRequest[]>('take_cli_requests');
+    if (!destroyed) requests.forEach(openCliRequest);
   }
 
   function setTabTitle(id: number, title: string) {
@@ -291,6 +304,12 @@
         handleMenuAction(event.payload);
       }),
     );
+    // 準備が終わる前の要求は、準備が終わった時にまとめて開く
+    await subscribe(
+      listen('cli_request', () => {
+        if (ready) openPendingCliRequests();
+      }),
+    );
     if (destroyed) return;
 
     const reset = await invoke<{ nextTabId: number; generation: number }>('reset_shells');
@@ -305,9 +324,14 @@
     const targetList = startupTab
       ? await invoke<{ targets: TargetInfo[] }>('get_targets').catch(() => ({ targets: [] as TargetInfo[] }))
       : { targets: [] as TargetInfo[] };
+    // コマンドラインでタブを指定して起動した時は、起動時のタブの代わりにそのタブを開く
+    const cliRequests = await invoke<CliTabRequest[]>('take_cli_requests');
     if (destroyed) return;
     ready = true;
-    openTab(startupTab ? normalizeTabSpec(startupTab, targetList.targets) : DEFAULT_TAB_SPEC);
+    if (cliRequests.length > 0) cliRequests.forEach(openCliRequest);
+    else openTab(startupTab ? normalizeTabSpec(startupTab, targetList.targets) : DEFAULT_TAB_SPEC);
+    // 取り出してから ready にするまでの間に届いた要求
+    openPendingCliRequests();
 
     // ファイルドロップイベントのリスナーを設定
     await subscribe(
@@ -430,6 +454,7 @@
           active={tab.id === activeTabId}
           target={tab.target}
           agent={tab.agent}
+          presetMessage={tab.presetMessage}
           generation={agentGeneration}
           allocateProcessId={() => nextAgentProcessId++}
           onTitleChange={(title) => setTabTitle(tab.id, title)}
