@@ -546,9 +546,10 @@
         {/if}
       {:else if item.kind === 'tool_use'}
         <details class="rounded border border-[#3a3a3a] bg-[#1a1a1a] text-xs">
-          <summary class="flex items-center gap-2 px-3 py-1.5 cursor-pointer select-none">
-            <span class="font-semibold text-[#e0b36a]">{item.name}</span>
-            <span class="truncate font-mono text-[#aaa]">{summarizeInput(item.name, item.input)}</span>
+          <summary class="flex items-start gap-2 px-3 py-1.5 cursor-pointer select-none">
+            <span class="shrink-0 font-semibold text-[#e0b36a]">{item.name}</span>
+            <!-- 1 行に収まらなければ 3 行まで折り返し、それを超えた分だけ省略する -->
+            <span class="min-w-0 line-clamp-3 wrap-anywhere font-mono text-[#aaa]">{summarizeInput(item.name, item.input)}</span>
             <span class="ms-auto shrink-0 {item.result === null ? 'text-[#777]' : item.isError ? 'text-red-400' : 'text-emerald-400'}">
               {item.result === null ? 'running' : item.isError ? 'error' : 'done'}
             </span>
@@ -560,9 +561,9 @@
         </details>
       {:else if item.kind === 'permission'}
         <div class="rounded border px-3 py-2 text-xs {item.decision ? 'border-[#3a3a3a] bg-[#1a1a1a] text-[#888]' : 'border-amber-500 bg-[#2a1f0a]'}">
-          <div class="flex items-center gap-2">
-            <span class="font-semibold">Permission: {item.toolName}</span>
-            <span class="truncate font-mono text-[#aaa]">{item.description || summarizeInput(item.toolName, item.input)}</span>
+          <div class="flex items-start gap-2">
+            <span class="shrink-0 font-semibold">Permission: {item.toolName}</span>
+            <span class="min-w-0 line-clamp-3 wrap-anywhere font-mono text-[#aaa]">{item.description || summarizeInput(item.toolName, item.input)}</span>
             {#if item.decision}
               <span class="ms-auto shrink-0 {item.decision === 'allow' ? 'text-emerald-400' : 'text-red-400'}">{item.decision === 'allow' ? 'allowed' : 'denied'}</span>
             {:else}
