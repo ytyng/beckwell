@@ -6,7 +6,7 @@
   import { createProtocol, formatAge, modelChoices, type ChatAgent } from '$lib/chat';
   import Markdown from '$lib/chat/Markdown.svelte';
   import { isExternalLink, LINK_ATTRIBUTE } from '$lib/chat/markdown';
-  import { findMatches, revealRange } from '$lib/chat/find';
+  import { clearHighlights, findMatches, paintHighlights, revealRange } from '$lib/chat/find';
   import { openUrl } from '@tauri-apps/plugin-opener';
   import { commandCompletions, isCommandPrefix, isResumeCommand, withAppCommands } from '$lib/chat/slash-commands';
   import type { ChatHost, ChatProtocol, Item, ModelChoice, NoteLevel, PermissionDecision, PermissionItem, SessionInfo, SessionSummary, SlashCommand } from '$lib/chat/types';
@@ -401,9 +401,8 @@
 
   // 会話の中の検索 (Cmd+F)。一致は CSS Custom Highlight API で塗り、DOM には触らない
   // (Markdown の描画やストリーミングが DOM を書き換えても、検索の側でやり直すだけで済む)。
-  // ハイライトの登録はページ全体で 1 つなので、前面のタブが自分の一致で上書きする
-  const FIND_HIGHLIGHT = 'chat-find';
-  const FIND_CURRENT_HIGHLIGHT = 'chat-find-current';
+  // ハイライトの登録はページ全体で 1 つなので、前面のタブが自分の一致で上書きする。findOwner はこのタブの印
+  const findOwner = {};
   // macOS の Ctrl+F はキャレットの移動なので奪わない
   const isMac = typeof navigator !== 'undefined' && /Mac|iPhone|iPad/.test(navigator.platform);
   let findOpen = $state(false);
@@ -416,23 +415,8 @@
   let findObserver: MutationObserver | null = null;
   let findScheduled = false;
 
-  function highlights(): HighlightRegistry | null {
-    return typeof CSS !== 'undefined' && 'highlights' in CSS ? CSS.highlights : null;
-  }
-
   function paintFind() {
-    const registry = highlights();
-    if (!registry || typeof Highlight === 'undefined') return;
-    registry.set(FIND_HIGHLIGHT, new Highlight(...findRanges));
-    const current = findRanges[findIndex];
-    if (current) registry.set(FIND_CURRENT_HIGHLIGHT, new Highlight(current));
-    else registry.delete(FIND_CURRENT_HIGHLIGHT);
-  }
-
-  function clearFindPaint() {
-    const registry = highlights();
-    registry?.delete(FIND_HIGHLIGHT);
-    registry?.delete(FIND_CURRENT_HIGHLIGHT);
+    paintHighlights(findOwner, findRanges, findRanges[findIndex]);
   }
 
   // reveal: 現在の一致が見える位置までスクロールする。会話の更新に合わせた再検索ではスクロールしない
@@ -481,7 +465,7 @@
     findRanges = [];
     findCount = 0;
     findIndex = -1;
-    clearFindPaint();
+    clearHighlights(findOwner);
     if (active) editor?.focus();
   }
 
@@ -592,10 +576,9 @@
   onDestroy(() => {
     destroyed = true;
     window.removeEventListener('keydown', handleWindowKeydown, true);
-    if (findOpen) {
-      findObserver?.disconnect();
-      if (active) clearFindPaint();
-    }
+    findObserver?.disconnect();
+    // 裏にいる間に閉じられても、このタブの一致がまだ塗られていれば消す
+    clearHighlights(findOwner);
     editor?.destroy();
     unlisteners.forEach((unlisten) => unlisten());
     // 起動の応答待ちの間はまだ登録されていないことがあるので、その場合は startSession が応答後に止める

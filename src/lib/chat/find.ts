@@ -11,6 +11,37 @@ export type FindResult = {
   truncated: boolean;
 };
 
+// CSS Custom Highlight API に登録する名前 (app.css の ::highlight() と合わせる)
+const FIND_HIGHLIGHT = 'chat-find';
+const FIND_CURRENT_HIGHLIGHT = 'chat-find-current';
+
+// 登録はページ全体で 1 つなので、最後に塗ったもの (タブ) を覚えておく。
+// 閉じたタブが持ち主のまま残ると、外された会話の DOM を Range が握り続けるため
+let highlightOwner: unknown = null;
+
+function highlightRegistry(): HighlightRegistry | null {
+  return typeof CSS !== 'undefined' && 'highlights' in CSS && typeof Highlight !== 'undefined' ? CSS.highlights : null;
+}
+
+// 一致を塗る。API が無い webview では何もしない (件数と移動は呼び出し側で動く)
+export function paintHighlights(owner: unknown, ranges: Range[], current: Range | undefined): void {
+  const registry = highlightRegistry();
+  if (!registry) return;
+  highlightOwner = owner;
+  registry.set(FIND_HIGHLIGHT, new Highlight(...ranges));
+  if (current) registry.set(FIND_CURRENT_HIGHLIGHT, new Highlight(current));
+  else registry.delete(FIND_CURRENT_HIGHLIGHT);
+}
+
+// owner が塗ったものが残っていれば消す (他のタブが塗り直した後なら触らない)
+export function clearHighlights(owner: unknown): void {
+  const registry = highlightRegistry();
+  if (!registry || highlightOwner !== owner) return;
+  highlightOwner = null;
+  registry.delete(FIND_HIGHLIGHT);
+  registry.delete(FIND_CURRENT_HIGHLIGHT);
+}
+
 // 正規表現の特殊文字をエスケープする
 function escapeRegExp(text: string): string {
   return text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
