@@ -25,7 +25,7 @@ cd src-tauri && cargo check
 cd src-tauri && cargo test      # 接続先のコマンド組み立てのテスト
 ```
 
-リリースは `.github/workflows/release.yml`。`src-tauri/tauri.conf.json` の version が未公開の時だけ、`plan` → `test` (macOS で svelte-check / vitest / cargo test) → `draft` → `build` (universal dmg、Developer ID 署名 + 公証) → `publish` の順に走る。PR では `test` だけが走る。構成は cyberneura/astragal の release.yml を macOS だけにしたもの。署名と公証の Secret (`APPLE_CERTIFICATE` / `APPLE_CERTIFICATE_PASSWORD` / `APPLE_SIGNING_IDENTITY` / `APPLE_ID` / `APPLE_PASSWORD` / `APPLE_TEAM_ID`) が欠けていると `plan` で落とす (draft を作る前に止め、公証されていない dmg が公開されるのを防ぐ)。version を上げる時は `package.json` / `src-tauri/Cargo.toml` (と `Cargo.lock`・`package-lock.json`) もそろえる。
+リリースは `.github/workflows/release.yml`。`src-tauri/tauri.conf.json` の version が未公開の時だけ、`plan` → `test` (macOS で svelte-check / vitest / cargo test) → `draft` → `build` (universal dmg、Developer ID 署名 + 公証) → `publish` の順に走る。PR では `test` だけが走る。構成は cyberneura/astragal の release.yml を macOS だけにしたもの。署名と公証の Secret (`APPLE_CERTIFICATE` / `APPLE_CERTIFICATE_PASSWORD` / `APPLE_SIGNING_IDENTITY` / `APPLE_ID` / `APPLE_PASSWORD` / `APPLE_TEAM_ID`) が欠けていると `plan` で落とす (draft を作る前に止め、公証されていない dmg が公開されるのを防ぐ)。version を上げる時は `package.json` / `src-tauri/Cargo.toml` (と `Cargo.lock`・`package-lock.json`) もそろえる。ずれていると `scripts/check-versions.mjs` が `test` (PR でも走る) と `plan` で落とす。
 
 `.j-menu.yaml` に dev / build (`.app` だけ、`.app` + `.dmg`) / local deploy を登録してある。
 

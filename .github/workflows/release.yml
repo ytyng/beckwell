@@ -73,10 +73,12 @@ jobs:
         with:
           persist-credentials: false
 
+      # tauri.conf.json の version を読む。package.json / Cargo.toml などとずれていたら
+      # ここで落とす (draft を作る前に止める)
       - name: Read version
         id: version
         run: |
-          VERSION=$(node -p "require('./src-tauri/tauri.conf.json').version")
+          VERSION=$(node scripts/check-versions.mjs)
           if [ -z "$VERSION" ]; then
             echo "::error::could not read the version out of src-tauri/tauri.conf.json"
             exit 1
@@ -192,6 +194,10 @@ jobs:
         uses: Swatinem/rust-cache@e18b497796c12c097a38f9edb9d0641fb99eee32 # v2
         with:
           workspaces: src-tauri -> target
+
+      # version を上げる PR で、ファイルの上げ忘れをマージ前に見つける (plan と同じ検査)
+      - name: Check versions match
+        run: node scripts/check-versions.mjs
 
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
