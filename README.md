@@ -62,6 +62,8 @@ pnpm tauri dev
 pnpm tauri build
 ```
 
+手元で常用する `.app` は、`pnpm local-deploy` でビルド・署名して `/Applications` に置きます (Developer ID の証明書が必要です)。置き場所が変わるので、メニューの Install cli-agent-chat CLI をやり直してください。
+
 ### テスト
 
 ```bash

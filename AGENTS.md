@@ -25,7 +25,9 @@ cd src-tauri && cargo check
 cd src-tauri && cargo test      # 接続先のコマンド組み立てのテスト
 ```
 
-`.j-menu.yaml` に dev / build (`.app` だけ、`.app` + `.dmg`) を登録してある。
+`.j-menu.yaml` に dev / build (`.app` だけ、`.app` + `.dmg`) / local deploy を登録してある。
+
+`pnpm local-deploy` (`scripts/local-deploy.sh`) は `.app` をビルドし、Developer ID 証明書で署名して `/Applications` に移動する。プロジェクト内の `.app` は定期バッチで消されるため、常用するビルドはこれで置く。証明書は `SIGN_IDENTITY`、移動先は `DEST_DIR` で変えられる。 `.app` の場所が変わるので、Install cli-agent-chat CLI はやり直す。
 
 macOS 27.0 では DMG の作成が `hdiutil: create failed - Resource busy` で失敗する (`--verbose` を付けないとこのメッセージは出ない)。`hdiutil create -srcfolder` が一時ボリュームをアンマウントできないためで、このプロジェクトに固有の問題ではない。`.app` は `--bundles app` で作れる。
 
