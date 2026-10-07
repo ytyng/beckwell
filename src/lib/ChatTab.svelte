@@ -10,6 +10,7 @@
   import { clearHighlights, findMatches, paintHighlights, revealRange } from '$lib/chat/find';
   import { openUrl } from '@tauri-apps/plugin-opener';
   import { commandCompletions, isCommandPrefix, isResumeCommand, withAppCommands } from '$lib/chat/slash-commands';
+  import { attachmentMarker, extensionForMime, imageFiles, isImagePath, quotePath } from '$lib/chat/attachments';
   import type { ChatHost, ChatProtocol, Item, ModelChoice, NoteLevel, PermissionDecision, PermissionItem, QuestionItem, SessionInfo, SessionSummary, SlashCommand } from '$lib/chat/types';
 
   type Props = {
@@ -42,6 +43,8 @@
   let busy = $state(false);
   // 中止を求めて、ターンの終わりを待っている間
   let stopping = $state(false);
+  // Send を押してから、添付の完了を待っている間 (入力欄を閉じる)
+  let sending = $state(false);
   // 送ったターンの通し番号。中止の途中で await している間にターンが替わっていたら、次のターンを止めない
   let turnSerial = 0;
   let stopTimer: ReturnType<typeof setTimeout> | null = null;
@@ -370,6 +373,16 @@
   }
 
   async function send() {
+    // 添付の途中なら、印が入ってから送る (画像なしで送った後に印だけ残らないように)。
+    // 待っている間に次の添付が来ることがあるので、無くなるまで待つ。その間は入力欄を閉じ、打った文字が今の送信に混ざらないようにする
+    if (pendingBatches > 0) {
+      sending = true;
+      try {
+        while (pendingBatches > 0) await attachmentQueue;
+      } finally {
+        sending = false;
+      }
+    }
     const text = (editor?.getValue() ?? '').trim();
     // 起動し直している間 (中止の後の Codex の再起動など) は、終わらせるプロセスに書き込んでしまうので送らない
     if (!text || !running || !ready || busy || starting || !protocol) return;
@@ -448,6 +461,7 @@
       bindKey: { win: 'Ctrl-Enter', mac: 'Command-Enter' },
       exec: send,
     });
+    editorElement.addEventListener('paste', handlePaste, true);
     // ACE のコマンドに届かないことがあるので、DOM 側でも拾う (メインページと同じ)
     editorElement.addEventListener(
       'keydown',
@@ -479,7 +493,7 @@
   $effect(() => {
     // editor は $state ではないので、running を先に読んで依存に登録する
     // (editor?.setReadOnly(!running) だと、editor が無い間は running が読まれず、以後再実行されない)
-    const readOnly = !running;
+    const readOnly = !running || sending;
     editor?.setReadOnly(readOnly);
   });
 
@@ -492,13 +506,88 @@
     if (showActivity) scrollToBottom();
   });
 
-  // ウィンドウにドロップされたファイルのパスなどを入力欄の末尾に足す
-  export function insertText(text: string) {
+  // 添付は 1 つずつ順に行う (続けてペースト / ドロップしても順が入れ替わらないように)。send はこれが空くのを待つ
+  let attachmentQueue: Promise<void> = Promise.resolve();
+  // 入れる場所は、保存を待つ間に文字を打たれてもずれないよう ACE のアンカーで覚える。前の添付がまだ終わっていない間に
+  // 次のペースト / ドロップが来たら同じアンカーを使う (別に作ると同じ位置に残り、後の分が前に入る)
+  let pendingAnchor: any = null;
+  let pendingBatches = 0;
+
+  // 1 回のペースト / ドロップの分をまとめて入れる。text は入れる文字 (印、またはそのままのパス) を返す。
+  // 1 つ入れるたびにアンカーをその後ろへ進める (アンカーは入れた文字の左に残るので、進めないと順が逆になる)。
+  // 失敗したものは注記にして次へ進む
+  function insertInOrder(entries: { label: string; text: () => Promise<string> }[]) {
+    if (!editor || entries.length === 0) return;
+    if (!pendingAnchor) {
+      const { row, column } = editor.getCursorPosition();
+      pendingAnchor = editor.session.doc.createAnchor(row, column);
+    }
+    const anchor = pendingAnchor;
+    pendingBatches++;
+    const batch = async () => {
+      for (const { label, text } of entries) {
+        try {
+          const inserted = await text();
+          const position = anchor.getPosition();
+          const cursor = editor.getCursorPosition();
+          const end = editor.session.insert(position, `${inserted} `);
+          anchor.setPosition(end.row, end.column, true);
+          // カーソルが挿入位置のままなら、入れた文字の後ろへ進める
+          if (cursor.row === position.row && cursor.column === position.column) editor.moveCursorToPosition(end);
+        } catch (e) {
+          note(`Could not attach ${label}: ${e}`, 'error');
+        }
+      }
+      if (--pendingBatches === 0) {
+        anchor.detach();
+        pendingAnchor = null;
+      }
+      // 待つ間に別のタブへ移っていたら、裏にある入力欄にフォーカスを奪わせない
+      if (active) editor.focus();
+    };
+    attachmentQueue = attachmentQueue.then(batch, batch);
+  }
+
+  // ウィンドウにドロップされたファイル。ドロップされた順にカーソル位置へ入れる。画像は tmp に複製して印に、
+  // それ以外はパスのまま (空白を含めば引用符で囲む)。リモートの接続先は手元の tmp を読めないので、画像もパスのまま
+  export function insertPaths(paths: string[]) {
     if (!editor) return;
-    const current = editor.getValue();
-    editor.setValue(current.trim() ? `${current} ${text}` : text, -1);
-    editor.navigateFileEnd();
-    editor.focus();
+    if (remote && paths.some(isImagePath)) note('Images are not attached on remote targets (the path was inserted as is)');
+    insertInOrder(
+      paths.map((path) => ({
+        label: path,
+        text: !remote && isImagePath(path) ? async () => attachmentMarker(await invoke<string>('import_attachment', { path })) : async () => quotePath(path),
+      })),
+    );
+  }
+
+  // 貼り付けられた画像。ACE が文字として受け取る前に拾い、tmp に置いて印を入れる
+  function handlePaste(event: ClipboardEvent) {
+    const files = imageFiles(event.clipboardData);
+    if (files.length === 0) return;
+    event.preventDefault();
+    event.stopPropagation();
+    if (remote) {
+      note('Images cannot be pasted on remote targets');
+      return;
+    }
+    const entries = [];
+    for (const file of files) {
+      const extension = extensionForMime(file.type);
+      if (!extension) {
+        note(`Unsupported image type: ${file.type}`, 'error');
+        continue;
+      }
+      entries.push({
+        label: 'the pasted image',
+        text: async () => {
+          const bytes = new Uint8Array(await file.arrayBuffer());
+          // 本体は raw body で送る (JSON の base64 を経由しない)。形式はヘッダーで渡す
+          return attachmentMarker(await invoke<string>('save_attachment', bytes, { headers: { 'x-extension': extension } }));
+        },
+      });
+    }
+    insertInOrder(entries);
   }
 
   // 会話の中の検索 (Cmd+F)。一致は CSS Custom Highlight API で塗り、DOM には触らない
