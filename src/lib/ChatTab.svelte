@@ -5,11 +5,12 @@
   import { AGENT_LABELS, LOCAL_TARGET } from '$lib/tab-spec';
   import { createProtocol, formatAge, modelChoices, type ChatAgent } from '$lib/chat';
   import Markdown from '$lib/chat/Markdown.svelte';
+  import QuestionCard from '$lib/chat/QuestionCard.svelte';
   import { isExternalLink, LINK_ATTRIBUTE } from '$lib/chat/markdown';
   import { clearHighlights, findMatches, paintHighlights, revealRange } from '$lib/chat/find';
   import { openUrl } from '@tauri-apps/plugin-opener';
   import { commandCompletions, isCommandPrefix, isResumeCommand, withAppCommands } from '$lib/chat/slash-commands';
-  import type { ChatHost, ChatProtocol, Item, ModelChoice, NoteLevel, PermissionDecision, PermissionItem, SessionInfo, SessionSummary, SlashCommand } from '$lib/chat/types';
+  import type { ChatHost, ChatProtocol, Item, ModelChoice, NoteLevel, PermissionDecision, PermissionItem, QuestionItem, SessionInfo, SessionSummary, SlashCommand } from '$lib/chat/types';
 
   type Props = {
     active: boolean;
@@ -59,8 +60,8 @@
   let pastSessions = $state<SessionSummary[]>([]);
   // /resume で、会話の途中でも一覧を出している間
   let sessionPickerOpen = $state(false);
-  // 権限確認の返事を待っている間は利用者の番なので、エージェントが動いている表示は出さない
-  const showActivity = $derived(busy && !items.some((item) => item.kind === 'permission' && !item.decision));
+  // 権限確認や質問の返事を待っている間は利用者の番なので、エージェントが動いている表示は出さない
+  const showActivity = $derived(busy && !items.some((item) => (item.kind === 'permission' || item.kind === 'question') && !item.decision));
   const activityText = $derived(stopping ? 'Stopping…' : `${agentLabel} is working…`);
   const showPastSessions = $derived(
     pastSessions.length > 0 && (sessionPickerOpen || !items.some((item) => item.kind !== 'note')),
@@ -264,10 +265,11 @@
     // 返事を待っている権限確認は断っておく (エージェントが応答を待ったまま、中止を処理しないことがないように)
     // 対象は押した時点のものに固定し、1 つ断るたびにターンが替わっていないかを見る
     // (await の間に次のターンが始まると、そのターンの権限確認まで断ってしまう)
-    const pending = items.filter((item): item is PermissionItem => item.kind === 'permission' && !item.decision);
+    const pending = items.filter((item): item is PermissionItem | QuestionItem => (item.kind === 'permission' || item.kind === 'question') && !item.decision);
     for (const item of pending) {
       if (!sameTurn()) return;
-      await respondPermission(item, 'deny');
+      if (item.kind === 'permission') await respondPermission(item, 'deny');
+      else await answerQuestion(item, null);
     }
     if (!sameTurn()) return;
     if (!(await current.interrupt())) {
@@ -390,6 +392,14 @@
     if (item.decision || !protocol) return;
     item.decision = decision;
     await protocol.respondPermission(item, decision);
+  }
+
+  // 質問に答える。answers が null なら答えずに断る
+  async function answerQuestion(item: QuestionItem, answers: Record<string, string> | null) {
+    if (item.decision || !protocol?.answerQuestion) return;
+    item.decision = answers ? 'answered' : 'declined';
+    item.answers = answers ?? {};
+    await protocol.answerQuestion(item, answers);
   }
 
   // 中止を求めてから、ターンの終わりが届くまで待つ時間
@@ -595,6 +605,8 @@
     if (!busy) return;
     const target = event.target as Node | null;
     if (target && target !== document.body && !logElement?.contains(target)) return;
+    // 会話の中の入力欄 (質問の自由記述) で押した Esc で、ターンを止めない
+    if (target instanceof Element && target.closest('input, textarea')) return;
     event.preventDefault();
     interrupt();
   }
@@ -623,6 +635,8 @@
 
   function summarizeInput(name: string, input: Record<string, unknown>): string {
     if (typeof input.command === 'string') return input.command;
+    const firstQuestion = Array.isArray(input.questions) ? input.questions[0]?.question : undefined;
+    if (typeof firstQuestion === 'string') return firstQuestion;
     if (typeof input.file_path === 'string') return input.file_path;
     if (typeof input.pattern === 'string') return input.pattern;
     if (typeof input.description === 'string') return input.description;
@@ -833,6 +847,8 @@
             </div>
             <pre class="mt-2 overflow-x-auto max-h-48 text-[#bbb]">{JSON.stringify(item.input, null, 2)}</pre>
           </div>
+        {:else if item.kind === 'question'}
+          <QuestionCard {item} onAnswer={(answers) => answerQuestion(item, answers)} />
         {:else if item.kind === 'result'}
           <div class="text-[11px] text-[#777] font-mono">{item.summary}</div>
         {:else if item.kind === 'note'}
