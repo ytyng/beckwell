@@ -371,8 +371,9 @@
   }
 
   async function send() {
-    // 添付の途中なら、印が入ってから送る (画像なしで送った後に印だけ残らないように)
-    await attachmentQueue;
+    // 添付の途中なら、印が入ってから送る (画像なしで送った後に印だけ残らないように)。
+    // 待っている間に次の添付が来ることがあるので、無くなるまで待つ
+    while (pendingBatches > 0) await attachmentQueue;
     const text = (editor?.getValue() ?? '').trim();
     // 起動し直している間 (中止の後の Codex の再起動など) は、終わらせるプロセスに書き込んでしまうので送らない
     if (!text || !running || !ready || busy || starting || !protocol) return;
