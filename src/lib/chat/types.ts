@@ -6,11 +6,34 @@ export type Item =
   | { kind: 'thinking'; id?: string; text: string; streaming: boolean }
   | { kind: 'tool_use'; toolUseId: string; name: string; input: Record<string, unknown>; result: string | null; isError: boolean }
   | { kind: 'permission'; requestId: string | number; toolName: string; description: string; input: Record<string, unknown>; decision: PermissionDecision | null }
+  // エージェントが利用者に選択肢を示して尋ねる (Claude の AskUserQuestion)。answers は答えた後の、質問文 → 答え
+  | { kind: 'question'; requestId: string | number; input: Record<string, unknown>; title: string; questions: Question[]; decision: QuestionDecision | null; answers: Record<string, string> }
   | { kind: 'result'; summary: string }
   | { kind: 'note'; text: string; level: NoteLevel };
 
 export type PermissionDecision = 'allow' | 'deny';
 export type PermissionItem = Extract<Item, { kind: 'permission' }>;
+export type QuestionDecision = 'answered' | 'declined';
+export type QuestionItem = Extract<Item, { kind: 'question' }>;
+
+// 質問 1 つ。choice は選択肢から選ぶ (自由記述もできる)。text / number は入力欄だけ
+export type Question = {
+  question: string;
+  header: string;
+  // 質問の下に出す補助の 1 行
+  description: string;
+  kind: 'choice' | 'text' | 'number';
+  options: QuestionOption[];
+  multiSelect: boolean;
+  placeholder: string;
+  min: number | null;
+  max: number | null;
+  step: number | null;
+  unit: string;
+};
+export type QuestionOption = { label: string; description: string };
+// 1 問の答えの入力途中 (画面の状態)。selected は選んだ選択肢の label、text は自由記述 (text / number の質問はこちらだけ)
+export type QuestionDraft = { selected: string[]; text: string };
 export type NoteLevel = 'info' | 'error';
 
 // ヘッダーの下に出す、セッションの情報
@@ -73,6 +96,8 @@ export type ChatProtocol = {
   // 利用者のメッセージを送る (画面への追加と busy の設定は ChatTab が済ませている)
   send(text: string): Promise<void>;
   respondPermission(item: PermissionItem, decision: PermissionDecision): Promise<void>;
+  // 質問に答える (answers は質問文 → 答え)。null は答えずに断る。質問の項目を出すエージェントだけが持つ
+  answerQuestion?(item: QuestionItem, answers: Record<string, string> | null): Promise<void>;
   // 起動したままモデルを切り替える (できないエージェントには無い)。空文字は既定のモデル
   setModel?(model: string): Promise<void>;
   // 応答の途中のターンを中止する。プロセスは残し、続けてメッセージを送れる状態に戻す。

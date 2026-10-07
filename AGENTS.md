@@ -61,7 +61,7 @@ pgrep -P "$(pgrep -f target/debug/cli-agent-chat | head -1)"  # アプリの子�
 - `src/lib/NewTab.svelte`: 新規タブの画面。接続先・画面・起動するものを選ぶ (矢印キーと Enter で操作できる)
 - `src/lib/tab-spec.ts`: 新規タブで選ぶ内容 (`TabSpec`) の型、選べる組み合わせ、前回の選択の保存
 - `src/lib/ChatTab.svelte`: チャットタブ 1 つぶんの画面。自分の入力欄とエージェントのプロセスを持つ。通信の解釈は `src/lib/chat/` に任せる
-- `src/lib/chat/`: エージェントごとの通信の解釈。`types.ts` (画面に並べる `Item`、`ChatHost`、`ChatProtocol`)、`claude.ts` (stream-json)、`claude-sessions.ts` (Claude Code がディスクに残したセッションの記録の解釈)、`slash-commands.ts` (入力欄のスラッシュコマンドの補完)、`codex.ts` (app-server の JSON-RPC)、`index.ts` (エージェントからの選択)、`markdown.ts` (会話の Markdown を HTML にする)、`Markdown.svelte` (その表示)、`find.ts` (会話の中の検索)
+- `src/lib/chat/`: エージェントごとの通信の解釈。`types.ts` (画面に並べる `Item`、`ChatHost`、`ChatProtocol`)、`claude.ts` (stream-json)、`claude-sessions.ts` (Claude Code がディスクに残したセッションの記録の解釈)、`slash-commands.ts` (入力欄のスラッシュコマンドの補完)、`questions.ts` (AskUserQuestion の質問の解釈と答えの組み立て)、`QuestionCard.svelte` (その表示。選んでいる途中の答えはこの中に持つ)、`codex.ts` (app-server の JSON-RPC)、`index.ts` (エージェントからの選択)、`markdown.ts` (会話の Markdown を HTML にする)、`Markdown.svelte` (その表示)、`find.ts` (会話の中の検索)
 - `src/lib/terminal-session.ts`: ターミナルタブ 1 つぶんの xterm (アダプティブレンダリング、リサイズ、スクロールポーリング、リンク、入力キュー)
 - `src/lib/show-window.ts`: 初回描画後にウィンドウを表示する処理
 - `src-tauri/src/lib.rs`: PTY セッション管理、ネイティブメニュー、設定ファイル読み込み
@@ -137,6 +137,7 @@ Rust (`agent_process.rs`) はエージェントを子プロセスとして起動
 Claude (`claude.ts`):
 
 - ツールの権限確認は `control_request` (`can_use_tool`) で届き、画面の Allow / Deny から `control_response` を返す。未対応の `control_request` にはエラーを返す (返さないと Claude Code が待ち続ける)
+- 利用者への質問 (`AskUserQuestion`) も `can_use_tool` で届く (`tool_name` が `AskUserQuestion`)。`questions.ts` が `input.questions` を解釈して `question` の項目にし (解釈できなければ普通の `permission` の項目)、画面で選んだ答えを `updatedInput` の `answers` (質問文 → 答え。複数選択は `, ` 区切り、自由記述はその文字) に足して `allow` で返す。Decline は `deny`。単一選択では自由記述が選択肢の代わりになる (両方は送らない)。選択式 (`choice`) のほか、`kind` が `text` / `number` の質問 (入力欄だけ。`number` は `min`..`max` の外では送れない) にも対応している。質問の補助行は `description`、数値の初期値は `defaultValue` (Claude Code 2.1.292 のスキーマ)。中止 (Stop) の時は、返事待ちの質問も Decline で返してから `interrupt` を送る
 
 - 起動直後に `control_request` の `initialize` を送る。応答に、使えるスラッシュコマンド (スキルを含む。`name` / `description` / `argumentHint`) とモデルの一覧が入っている。init イベントにも `slash_commands` はあるが、最初のメッセージを送るまで届かない。`initialize` を送った後も、権限確認は `can_use_tool` で届く
 - スラッシュコマンドは、利用者のメッセージとしてそのまま送れば Claude Code が処理する (`/model <名前>`、`/compact`、`/context`、`/usage`、`/clear`、スキル)。結果はアシスタントの応答として届く。存在しないコマンドは、ただの文章としてモデルに渡る

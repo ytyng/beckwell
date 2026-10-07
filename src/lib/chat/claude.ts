@@ -1,6 +1,7 @@
 // Claude Code の stream-json (`claude -p --input-format stream-json --output-format stream-json`) の解釈
 import { parseHistory, parseSessionList, userText } from './claude-sessions';
-import { finishInterruptedTurn, stringifyContent, type ChatHost, type ChatProtocol, type PermissionDecision, type PermissionItem, type ProtocolOptions } from './types';
+import { parseQuestions } from './questions';
+import { finishInterruptedTurn, stringifyContent, type ChatHost, type ChatProtocol, type PermissionDecision, type PermissionItem, type ProtocolOptions, type QuestionItem } from './types';
 
 // 自分が送る control_request の ID
 const INITIALIZE_REQUEST_ID = 'initialize';
@@ -92,12 +93,27 @@ export function createClaudeProtocol(host: ChatHost, options: ProtocolOptions): 
   function handleControlRequest(event: any) {
     const request = event.request;
     if (request?.subtype === 'can_use_tool') {
+      const input = request.input ?? {};
+      // 利用者への質問も権限確認の形で届く。答えは updatedInput の answers で返す
+      const questions = request.tool_name === 'AskUserQuestion' ? parseQuestions(input) : null;
+      if (questions) {
+        host.push({
+          kind: 'question',
+          requestId: event.request_id,
+          input,
+          title: typeof input.title === 'string' ? input.title : '',
+          questions,
+          decision: null,
+          answers: {},
+        });
+        return;
+      }
       host.push({
         kind: 'permission',
         requestId: event.request_id,
         toolName: request.tool_name,
         description: request.description ?? '',
-        input: request.input ?? {},
+        input,
         decision: null,
       });
       return;
@@ -297,6 +313,17 @@ export function createClaudeProtocol(host: ChatHost, options: ProtocolOptions): 
         response: { subtype: 'success', request_id: item.requestId, response },
       });
       // 応答が届かないと Claude Code は待ち続けるので、もう一度押せるように戻す
+      if (!written) item.decision = null;
+    },
+
+    async answerQuestion(item: QuestionItem, answers: Record<string, string> | null) {
+      const response = answers
+        ? { behavior: 'allow', updatedInput: { ...item.input, answers } }
+        : { behavior: 'deny', message: 'The user declined to answer.' };
+      const written = await host.write({
+        type: 'control_response',
+        response: { subtype: 'success', request_id: item.requestId, response },
+      });
       if (!written) item.decision = null;
     },
   };
