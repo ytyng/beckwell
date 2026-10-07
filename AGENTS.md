@@ -178,7 +178,7 @@ sandbox の状態 (ローカルの Claude だけ):
 
 画像の添付 (`attachments.ts`、`attachments.rs`):
 
-- 入力欄への画像のペーストは、ACE より先に `editorElement` の capture の `paste` で拾う (`clipboardData.items` の `image/*`。ACE の `paste` イベントは文字列だけ)。本体は `invoke('save_attachment', Uint8Array, { headers: { 'x-extension': ... } })` の raw body で Rust に渡し (`tauri::ipc::Request` の `InvokeBody::Raw`。JSON の base64 を経由しない)、Rust が `std::env::temp_dir()/cli-agent-chat/attachments/<ミリ秒>-<pid>-<連番>.<拡張子>` に書く (2 階層とも 0700 で、symlink や他人のものなら使わない。ファイルは `create_new` + 0600)。印 `[@<パス>] ` は、保存を待つ間に文字を打たれてもずれないよう ACE のアンカーで覚えた位置に入れる。添付は 1 つずつ順に処理し、`send` はその完了を待つ
+- 入力欄への画像のペーストは、ACE より先に `editorElement` の capture の `paste` で拾う (`clipboardData.items` の `image/*`。ACE の `paste` イベントは文字列だけ)。本体は `invoke('save_attachment', Uint8Array, { headers: { 'x-extension': ... } })` の raw body で Rust に渡し (`tauri::ipc::Request` の `InvokeBody::Raw`。JSON の base64 を経由しない)、Rust が `std::env::temp_dir()/cli-agent-chat/attachments/<ミリ秒>-<pid>-<連番>.<拡張子>` に書く (2 階層とも 0700 で、symlink や他人のものなら使わない。ファイルは `create_new` + 0600)。印 `[@<パス>] ` は、保存を待つ間に文字を打たれてもずれないよう ACE のアンカーで覚えた位置に入れ、1 つ入れるたびにアンカーをその後ろへ進める (アンカーは入れた文字の左に残るので、進めないと複数の画像の順が逆になる)。添付は 1 つずつ順に処理し、`send` はその完了を待つ
 - ウィンドウへのドロップは `+page.svelte` の `onDragDropEvent` が受け (Tauri の `dragDropEnabled` が既定で有効なので、HTML の drop イベントは来ない)、チャットタブなら `ChatTab.insertPaths` に渡す。画像 (png / jpg / jpeg / gif / webp) は `import_attachment` で tmp に複製して印を入れ、それ以外はパスをそのまま (空白を含めば引用符で囲んで) 末尾に足す
 - リモートの接続先は手元の tmp を読めないので、画像を複製せずパスのまま足し、ペーストは注記だけ出す
 - tmp の画像は消さない (OS の一時ディレクトリの掃除に任せる)

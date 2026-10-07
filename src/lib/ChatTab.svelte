@@ -511,20 +511,30 @@
     attachmentQueue = attachmentQueue.then(task, task);
   }
 
-  // 印を入れる場所は、保存を待つ間に文字を打たれてもずれないよう ACE のアンカーで覚える
-  function markInsertionPoint() {
+  // 1 回のペースト / ドロップの画像をまとめて添付する。印を入れる場所は、保存を待つ間に文字を打たれても
+  // ずれないよう ACE のアンカーで覚え、1 つ入れるたびにその後ろへ進める (アンカーは入れた文字の左に残るので、
+  // 進めないと 2 つ目以降が前に入って順が逆になる)。失敗したものは注記にして次へ進む
+  function attachImages(saves: { label: string; save: () => Promise<string> }[]) {
+    if (!editor || saves.length === 0) return;
     const { row, column } = editor.getCursorPosition();
-    return editor.session.doc.createAnchor(row, column);
-  }
-
-  function insertAttachment(anchor: any, path: string) {
-    const position = anchor.getPosition();
-    anchor.detach();
-    const cursor = editor.getCursorPosition();
-    const end = editor.session.insert(position, `${attachmentMarker(path)} `);
-    // カーソルが挿入位置のままなら、入れた印の後ろへ進める
-    if (cursor.row === position.row && cursor.column === position.column) editor.moveCursorToPosition(end);
-    editor.focus();
+    const anchor = editor.session.doc.createAnchor(row, column);
+    queueAttachment(async () => {
+      for (const { label, save } of saves) {
+        try {
+          const path = await save();
+          const position = anchor.getPosition();
+          const cursor = editor.getCursorPosition();
+          const end = editor.session.insert(position, `${attachmentMarker(path)} `);
+          anchor.setPosition(end.row, end.column, true);
+          // カーソルが挿入位置のままなら、入れた印の後ろへ進める
+          if (cursor.row === position.row && cursor.column === position.column) editor.moveCursorToPosition(end);
+        } catch (e) {
+          note(`Could not attach ${label}: ${e}`, 'error');
+        }
+      }
+      anchor.detach();
+      editor.focus();
+    });
   }
 
   // ウィンドウにドロップされたファイル。画像は tmp に複製して印を入れ、それ以外はパスをそのまま足す。
@@ -535,17 +545,7 @@
     const plain = paths.filter((path) => !images.includes(path)).map(quotePath);
     if (plain.length > 0) insertText(plain.join(' '));
     if (remote && paths.some(isImagePath)) note('Images are not attached on remote targets (the path was inserted as is)');
-    for (const path of images) {
-      const anchor = markInsertionPoint();
-      queueAttachment(async () => {
-        try {
-          insertAttachment(anchor, await invoke<string>('import_attachment', { path }));
-        } catch (e) {
-          anchor.detach();
-          note(`Could not attach ${path}: ${e}`, 'error');
-        }
-      });
-    }
+    attachImages(images.map((path) => ({ label: path, save: () => invoke<string>('import_attachment', { path }) })));
   }
 
   // 貼り付けられた画像。ACE が文字として受け取る前に拾い、tmp に置いて印を入れる
@@ -558,24 +558,23 @@
       note('Images cannot be pasted on remote targets');
       return;
     }
+    const saves = [];
     for (const file of files) {
       const extension = extensionForMime(file.type);
       if (!extension) {
         note(`Unsupported image type: ${file.type}`, 'error');
         continue;
       }
-      const anchor = markInsertionPoint();
-      queueAttachment(async () => {
-        try {
+      saves.push({
+        label: 'the pasted image',
+        save: async () => {
           const bytes = new Uint8Array(await file.arrayBuffer());
           // 本体は raw body で送る (JSON の base64 を経由しない)。形式はヘッダーで渡す
-          insertAttachment(anchor, await invoke<string>('save_attachment', bytes, { headers: { 'x-extension': extension } }));
-        } catch (e) {
-          anchor.detach();
-          note(`Could not attach the pasted image: ${e}`, 'error');
-        }
+          return invoke<string>('save_attachment', bytes, { headers: { 'x-extension': extension } });
+        },
       });
     }
+    attachImages(saves);
   }
 
   // 会話の中の検索 (Cmd+F)。一致は CSS Custom Highlight API で塗り、DOM には触らない
