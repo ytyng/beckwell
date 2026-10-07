@@ -136,6 +136,21 @@ describe('answers', () => {
     expect(formatAnswer(question, draft)).toBe('Detailed');
   });
 
+  it('keeps a question named __proto__ as an own property of the answers', () => {
+    // Arrange
+    const raw = { questions: [{ question: '__proto__', header: 'Odd', options: [{ label: 'A' }, { label: 'B' }] }] };
+    const questions = parseQuestions(raw)!;
+    const drafts = questions.map((question) => emptyDraft(question, raw));
+    toggleOption(questions[0], drafts[0], 'B');
+
+    // Act
+    const answers = collectAnswers(questions, drafts)!;
+
+    // Assert
+    expect(Object.hasOwn(answers, '__proto__')).toBe(true);
+    expect(JSON.parse(JSON.stringify(answers))).toEqual({ ['__proto__']: 'B' });
+  });
+
   it('accepts a number answer only within min..max', () => {
     // Arrange
     const raw = { questions: [{ question: 'Width?', header: 'Width', kind: 'number', min: 1, max: 10 }] };

@@ -65,7 +65,8 @@ export function formatAnswer(question: Question, draft: QuestionDraft): string |
 
 // 全問の答え (drafts は questions と同じ並び)。答えていない質問があれば null
 export function collectAnswers(questions: Question[], drafts: QuestionDraft[]): Record<string, string> | null {
-  const answers: Record<string, string> = {};
+  // キーは質問文そのもの。"__proto__" という質問でも own property になるよう、プロトタイプの無いオブジェクトに入れる
+  const answers: Record<string, string> = Object.create(null);
   for (const [index, question] of questions.entries()) {
     const answer = formatAnswer(question, drafts[index]);
     if (answer === null) return null;
