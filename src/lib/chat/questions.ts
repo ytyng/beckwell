@@ -20,8 +20,11 @@ export function parseQuestions(input: Record<string, unknown>): Question[] | nul
           .filter((option: any) => option && typeof option.label === 'string' && option.label)
           .map((option: any) => ({ label: option.label as string, description: typeof option.description === 'string' ? option.description : '' }))
       : [];
-    // 選択式なのに選択肢が無い質問は、Claude Code 自身も拒否する
+    // 選択式なのに選択肢が無い質問と、重複する質問文・選択肢は、Claude Code 自身も拒否する
+    // (答えは質問文をキーにして返すので、重複があると片方の答えが消える)
     if (kind === 'choice' && options.length === 0) return null;
+    if (questions.some((other) => other.question === entry.question)) return null;
+    if (new Set(options.map((option: { label: string }) => option.label)).size !== options.length) return null;
     questions.push({
       question: entry.question,
       header: typeof entry.header === 'string' ? entry.header : '',

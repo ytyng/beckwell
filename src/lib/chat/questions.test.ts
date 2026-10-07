@@ -90,6 +90,10 @@ describe('parseQuestions', () => {
     expect(parseQuestions({ questions: [] })).toBeNull();
     expect(parseQuestions({ questions: [{ header: 'x' }] })).toBeNull();
     expect(parseQuestions({ questions: [{ question: 'Pick', options: [] }] })).toBeNull();
+    // 答えは質問文をキーにするので、重複した質問文や選択肢は受け付けない (Claude Code 自身も拒否する)
+    const two = { question: 'Same?', header: 'A', options: [{ label: 'X' }, { label: 'Y' }] };
+    expect(parseQuestions({ questions: [two, { ...two, header: 'B' }] })).toBeNull();
+    expect(parseQuestions({ questions: [{ question: 'Dup?', options: [{ label: 'X' }, { label: 'X' }] }] })).toBeNull();
   });
 });
 
