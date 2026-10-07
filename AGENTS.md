@@ -53,6 +53,8 @@ pgrep -P "$(pgrep -f target/debug/cli-agent-chat | head -1)"  # アプリの子�
 
 タブを開く / 閉じる / Quit のたびにプロセス数を数えると、プロセスの取りこぼしを確認できる。WebView へのキー入力は `key code` で送れる (123 ←、124 →、125 ↓、126 ↑、36 return。`keystroke "文字列"` で入力欄に文字を打てる)。新規タブの画面は矢印キーと Enter だけで操作できる。
 
+キー入力は前面のアプリに届くので、利用者が別のアプリを使っていると外れる。WebView の中のボタンは、System Events の `click at {x, y}` (ウィンドウの位置 + スクリーンショットの座標 / 2) か、`entire contents of window 1` から `class of e is button and name of e is "Submit"` のように名前で探して `click e` すれば、前面に出さずに押せる。
+
 スクリーンショットは `screencapture -x -o -l <ウィンドウ ID>` で撮る。撮る前に一度アプリを前面に出す (`set frontmost to true`)。一度も前面に出ていないウィンドウは WebView が描画されておらず、灰色の画面が撮れる。ウィンドウ ID は `CGWindowListCopyWindowInfo` で引き、所有者が `cli-agent-chat`・layer 0 のうち面積が最大のものを選ぶ (同じ所有者の小さな補助ウィンドウが先に見つかることがある)。
 
 ## 構成
