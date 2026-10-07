@@ -10,6 +10,7 @@
   import { clearHighlights, findMatches, paintHighlights, revealRange } from '$lib/chat/find';
   import { openUrl } from '@tauri-apps/plugin-opener';
   import { commandCompletions, isCommandPrefix, isResumeCommand, withAppCommands } from '$lib/chat/slash-commands';
+  import { attachmentMarker, extensionForMime, imageFiles, isImagePath, quotePath } from '$lib/chat/attachments';
   import type { ChatHost, ChatProtocol, Item, ModelChoice, NoteLevel, PermissionDecision, PermissionItem, QuestionItem, SessionInfo, SessionSummary, SlashCommand } from '$lib/chat/types';
 
   type Props = {
@@ -370,6 +371,8 @@
   }
 
   async function send() {
+    // 添付の途中なら、印が入ってから送る (画像なしで送った後に印だけ残らないように)
+    await attachmentQueue;
     const text = (editor?.getValue() ?? '').trim();
     // 起動し直している間 (中止の後の Codex の再起動など) は、終わらせるプロセスに書き込んでしまうので送らない
     if (!text || !running || !ready || busy || starting || !protocol) return;
@@ -448,6 +451,7 @@
       bindKey: { win: 'Ctrl-Enter', mac: 'Command-Enter' },
       exec: send,
     });
+    editorElement.addEventListener('paste', handlePaste, true);
     // ACE のコマンドに届かないことがあるので、DOM 側でも拾う (メインページと同じ)
     editorElement.addEventListener(
       'keydown',
@@ -499,6 +503,79 @@
     editor.setValue(current.trim() ? `${current} ${text}` : text, -1);
     editor.navigateFileEnd();
     editor.focus();
+  }
+
+  // 画像の添付は 1 つずつ順に行う (続けてペースト / ドロップしても印の順が入れ替わらないように)。send はこれが空くのを待つ
+  let attachmentQueue: Promise<void> = Promise.resolve();
+  function queueAttachment(task: () => Promise<void>) {
+    attachmentQueue = attachmentQueue.then(task, task);
+  }
+
+  // 印を入れる場所は、保存を待つ間に文字を打たれてもずれないよう ACE のアンカーで覚える
+  function markInsertionPoint() {
+    const { row, column } = editor.getCursorPosition();
+    return editor.session.doc.createAnchor(row, column);
+  }
+
+  function insertAttachment(anchor: any, path: string) {
+    const position = anchor.getPosition();
+    anchor.detach();
+    const cursor = editor.getCursorPosition();
+    const end = editor.session.insert(position, `${attachmentMarker(path)} `);
+    // カーソルが挿入位置のままなら、入れた印の後ろへ進める
+    if (cursor.row === position.row && cursor.column === position.column) editor.moveCursorToPosition(end);
+    editor.focus();
+  }
+
+  // ウィンドウにドロップされたファイル。画像は tmp に複製して印を入れ、それ以外はパスをそのまま足す。
+  // リモートの接続先は手元の tmp を読めないので、画像も複製せずパスのまま足す
+  export function insertPaths(paths: string[]) {
+    if (!editor) return;
+    const images = remote ? [] : paths.filter(isImagePath);
+    const plain = paths.filter((path) => !images.includes(path)).map(quotePath);
+    if (plain.length > 0) insertText(plain.join(' '));
+    if (remote && paths.some(isImagePath)) note('Images are not attached on remote targets (the path was inserted as is)');
+    for (const path of images) {
+      const anchor = markInsertionPoint();
+      queueAttachment(async () => {
+        try {
+          insertAttachment(anchor, await invoke<string>('import_attachment', { path }));
+        } catch (e) {
+          anchor.detach();
+          note(`Could not attach ${path}: ${e}`, 'error');
+        }
+      });
+    }
+  }
+
+  // 貼り付けられた画像。ACE が文字として受け取る前に拾い、tmp に置いて印を入れる
+  function handlePaste(event: ClipboardEvent) {
+    const files = imageFiles(event.clipboardData);
+    if (files.length === 0) return;
+    event.preventDefault();
+    event.stopPropagation();
+    if (remote) {
+      note('Images cannot be pasted on remote targets');
+      return;
+    }
+    for (const file of files) {
+      const extension = extensionForMime(file.type);
+      if (!extension) {
+        note(`Unsupported image type: ${file.type}`, 'error');
+        continue;
+      }
+      const anchor = markInsertionPoint();
+      queueAttachment(async () => {
+        try {
+          const bytes = new Uint8Array(await file.arrayBuffer());
+          // 本体は raw body で送る (JSON の base64 を経由しない)。形式はヘッダーで渡す
+          insertAttachment(anchor, await invoke<string>('save_attachment', bytes, { headers: { 'x-extension': extension } }));
+        } catch (e) {
+          anchor.detach();
+          note(`Could not attach the pasted image: ${e}`, 'error');
+        }
+      });
+    }
   }
 
   // 会話の中の検索 (Cmd+F)。一致は CSS Custom Highlight API で塗り、DOM には触らない

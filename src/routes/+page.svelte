@@ -6,6 +6,7 @@
   import { TerminalSession, TERMINAL_BG_COLOR } from '$lib/terminal-session';
   import { showWindowAfterFirstPaint } from '$lib/show-window';
   import ChatTab from '$lib/ChatTab.svelte';
+  import { quotePath } from '$lib/chat/attachments';
   import NewTab from '$lib/NewTab.svelte';
   import { DEFAULT_TAB_SPEC, LOCAL_TARGET, normalizeTabSpec, type Agent, type TabSpec, type TargetInfo } from '$lib/tab-spec';
   import type { ChatAgent } from '$lib/chat';
@@ -339,18 +340,14 @@
         if (event.payload.type === 'drop') {
           // ドロップされたファイルのパス配列を取得
           const paths = event.payload.paths;
-
-          // パスにスペースが含まれる場合はクォートで囲む
-          const quotedPaths = paths.map(path =>
-            path.includes(' ') ? `"${path}"` : path
-          );
-
-          const pathText = quotedPaths.join(' ');
           const chatTab = activeTabId === null ? undefined : chatTabs[activeTabId];
           if (chatTab) {
-            chatTab.insertText(pathText);
+            // 画像は tmp に複製して印を入れる (ChatTab 側で判断する)
+            void chatTab.insertPaths(paths);
             return;
           }
+
+          const pathText = paths.map(quotePath).join(' ');
           // 入力エリアは、ターミナルタブが前面にある時だけそのタブの下書きを指している
           if (activeTabId === null || !terminalResources.has(activeTabId)) return;
 

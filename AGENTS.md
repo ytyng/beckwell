@@ -63,7 +63,7 @@ pgrep -P "$(pgrep -f target/debug/cli-agent-chat | head -1)"  # アプリの子�
 - `src/lib/NewTab.svelte`: 新規タブの画面。接続先・画面・起動するものを選ぶ (矢印キーと Enter で操作できる)
 - `src/lib/tab-spec.ts`: 新規タブで選ぶ内容 (`TabSpec`) の型、選べる組み合わせ、前回の選択の保存
 - `src/lib/ChatTab.svelte`: チャットタブ 1 つぶんの画面。自分の入力欄とエージェントのプロセスを持つ。通信の解釈は `src/lib/chat/` に任せる
-- `src/lib/chat/`: エージェントごとの通信の解釈。`types.ts` (画面に並べる `Item`、`ChatHost`、`ChatProtocol`)、`claude.ts` (stream-json)、`claude-sessions.ts` (Claude Code がディスクに残したセッションの記録の解釈)、`slash-commands.ts` (入力欄のスラッシュコマンドの補完)、`questions.ts` (AskUserQuestion の質問の解釈と答えの組み立て)、`QuestionCard.svelte` (その表示。選んでいる途中の答えはこの中に持つ)、`codex.ts` (app-server の JSON-RPC)、`index.ts` (エージェントからの選択)、`markdown.ts` (会話の Markdown を HTML にする)、`Markdown.svelte` (その表示)、`find.ts` (会話の中の検索)
+- `src/lib/chat/`: エージェントごとの通信の解釈。`types.ts` (画面に並べる `Item`、`ChatHost`、`ChatProtocol`)、`claude.ts` (stream-json)、`claude-sessions.ts` (Claude Code がディスクに残したセッションの記録の解釈)、`slash-commands.ts` (入力欄のスラッシュコマンドの補完)、`questions.ts` (AskUserQuestion の質問の解釈と答えの組み立て)、`attachments.ts` (画像の貼り付け / ドロップの判定と入力欄に入れる印)、`QuestionCard.svelte` (その表示。選んでいる途中の答えはこの中に持つ)、`codex.ts` (app-server の JSON-RPC)、`index.ts` (エージェントからの選択)、`markdown.ts` (会話の Markdown を HTML にする)、`Markdown.svelte` (その表示)、`find.ts` (会話の中の検索)
 - `src/lib/terminal-session.ts`: ターミナルタブ 1 つぶんの xterm (アダプティブレンダリング、リサイズ、スクロールポーリング、リンク、入力キュー)
 - `src/lib/show-window.ts`: 初回描画後にウィンドウを表示する処理
 - `src-tauri/src/lib.rs`: PTY セッション管理、ネイティブメニュー、設定ファイル読み込み
@@ -71,6 +71,7 @@ pgrep -P "$(pgrep -f target/debug/cli-agent-chat | head -1)"  # アプリの子�
 - `src-tauri/src/agent_process.rs`: チャットタブのエージェントの子プロセスの起動・中継・終了 (JSON の中身は解釈しない)
 - `src-tauri/src/claude_sessions.rs`: Claude Code の過去のセッションの記録を、接続先の側で読む (JSON の中身は解釈しない)
 - `src-tauri/src/claude_sandbox.rs`: Claude Code の sandbox の設定 (`sandbox.enabled`) の読み書き (ローカルの接続先だけ)
+- `src-tauri/src/attachments.rs`: チャットタブに貼り付け / ドロップされた画像を tmp に置く (`save_attachment` は raw body、`import_attachment` はパスの複製)
 - `src-tauri/src/target.rs`: 接続先 (ローカル / SSH / Kubernetes) の設定の検証と、接続先ごとのコマンドの組み立て
 - 設定ファイル: `~/.config/cli-agent-chat/config.yaml` (`startupCommand`、`workingDirectory`、`targets`、`startupTab`)。環境変数 `CLI_AGENT_CHAT_CONFIG` で別のパスを読ませられる
 
@@ -174,6 +175,13 @@ sandbox の状態 (ローカルの Claude だけ):
 - `Sandbox` をクリックすると、`claude_sandbox_disable` が、今の値を決めている設定と同じディレクトリの `.claude/settings.local.json` (値を決めているのが `~/.claude/settings.json` の時は、cwd に近い既存の `.claude/settings.local.json`。無ければ `<cwd>/.claude/settings.local.json` を作る) に `sandbox.enabled = false` を書き (他のキーは残す。JSON として読めないファイルは上書きしない。別名で書いてから置き換える)、同じセッションの続き (`--resume`。まだ会話が無ければ新しいセッション) としてプロセスを起動し直す。起動済みの claude が設定の変更を拾うかは確かめていないので、起動時に読ませている
 - 応答待ちの間は押せない (起動し直すと、実行中のターンが止まる)
 - リモートの接続先は、設定ファイルが手元に無いので対象外
+
+画像の添付 (`attachments.ts`、`attachments.rs`):
+
+- 入力欄への画像のペーストは、ACE より先に `editorElement` の capture の `paste` で拾う (`clipboardData.items` の `image/*`。ACE の `paste` イベントは文字列だけ)。本体は `invoke('save_attachment', Uint8Array, { headers: { 'x-extension': ... } })` の raw body で Rust に渡し (`tauri::ipc::Request` の `InvokeBody::Raw`。JSON の base64 を経由しない)、Rust が `std::env::temp_dir()/cli-agent-chat/attachments/<ミリ秒>-<pid>-<連番>.<拡張子>` に書く (2 階層とも 0700 で、symlink や他人のものなら使わない。ファイルは `create_new` + 0600)。印 `[@<パス>] ` は、保存を待つ間に文字を打たれてもずれないよう ACE のアンカーで覚えた位置に入れる。添付は 1 つずつ順に処理し、`send` はその完了を待つ
+- ウィンドウへのドロップは `+page.svelte` の `onDragDropEvent` が受け (Tauri の `dragDropEnabled` が既定で有効なので、HTML の drop イベントは来ない)、チャットタブなら `ChatTab.insertPaths` に渡す。画像 (png / jpg / jpeg / gif / webp) は `import_attachment` で tmp に複製して印を入れ、それ以外はパスをそのまま (空白を含めば引用符で囲んで) 末尾に足す
+- リモートの接続先は手元の tmp を読めないので、画像を複製せずパスのまま足し、ペーストは注記だけ出す
+- tmp の画像は消さない (OS の一時ディレクトリの掃除に任せる)
 
 スラッシュコマンドの補完 (`slash-commands.ts`):
 
@@ -284,6 +292,7 @@ macOS の WKWebView は初回描画まで白く、wry は `backgroundColor` を 
 - チャットタブで続きから始めたセッションは、長い会話の古い部分と、巨大な行 (画像を貼ったメッセージ、長いツールの結果) が画面に出ない。エージェントの側の文脈には残っている
 - Claude の過去のセッションの一覧は、作業ディレクトリのパスに ASCII 以外の文字があると出ないことがある (記録のディレクトリ名を sh で組み立てていて、Claude Code の名前の付け方と文字の数え方が違う)
 - チャットタブは、権限確認の取り消し (`control_cancel_request`) に未対応
+- 添付した画像の一時ファイルは消さない。リモートの接続先には画像を添付できない
 - リモートの接続先の Codex で応答を中止した時、実行中だったコマンドが残ることがある (起動し直しで止まるのは手元の `ssh` / `kubectl` で、相手の codex がコマンドを終わらせるかは確かめていない)
 - ターミナルタブごとに WebGL コンテキストを使うので、16 枚程度を超えると古いタブの描画が消えることがある
 

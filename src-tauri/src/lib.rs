@@ -8,6 +8,7 @@ use tauri::menu::{MenuBuilder, MenuItemBuilder, SubmenuBuilder};
 use tauri::{AppHandle, Emitter, Manager};
 
 mod agent_process;
+mod attachments;
 mod cli;
 mod claude_sandbox;
 mod claude_sessions;
@@ -658,6 +659,8 @@ pub fn run() {
             claude_sessions::claude_sessions,
             claude_sandbox::claude_sandbox_status,
             claude_sandbox::claude_sandbox_disable,
+            attachments::save_attachment,
+            attachments::import_attachment,
             terminal_input,
             terminal_resize,
         ])
