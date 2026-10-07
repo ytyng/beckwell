@@ -105,8 +105,9 @@ fn copy_image(dir: &Path, source: &Path) -> Result<String, String> {
     Ok(path.to_string_lossy().into_owned())
 }
 
-// 貼り付けられた画像。本体は raw body、形式は x-extension ヘッダー (JSON の base64 を経由しない)
-#[tauri::command]
+// 貼り付けられた画像。本体は raw body、形式は x-extension ヘッダー (JSON の base64 を経由しない)。
+// 同期のコマンドはメインスレッドで走って画面が止まるので、async を付けて別スレッドで実行させる
+#[tauri::command(async)]
 pub fn save_attachment(request: Request<'_>) -> Result<String, String> {
     let extension = request
         .headers()
@@ -121,8 +122,8 @@ pub fn save_attachment(request: Request<'_>) -> Result<String, String> {
     save_bytes(&attachments_dir(), &extension, bytes)
 }
 
-// ドロップされた画像ファイル。tmp に複製してそのパスを返す
-#[tauri::command]
+// ドロップされた画像ファイル。tmp に複製してそのパスを返す (大きなファイルの複製で画面を止めないよう別スレッド)
+#[tauri::command(async)]
 pub fn import_attachment(path: String) -> Result<String, String> {
     copy_image(&attachments_dir(), Path::new(&path))
 }
