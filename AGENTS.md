@@ -71,7 +71,7 @@ pgrep -P "$(pgrep -f target/debug/cli-agent-chat | head -1)"  # アプリの子�
 - `src-tauri/src/agent_process.rs`: チャットタブのエージェントの子プロセスの起動・中継・終了 (JSON の中身は解釈しない)
 - `src-tauri/src/claude_sessions.rs`: Claude Code の過去のセッションの記録を、接続先の側で読む (JSON の中身は解釈しない)
 - `src-tauri/src/claude_sandbox.rs`: Claude Code の sandbox の設定 (`sandbox.enabled`) の読み書き (ローカルの接続先だけ)
-- `src-tauri/src/attachments.rs`: チャットタブに貼り付け / ドロップされた画像を tmp に置く (`save_attachment` は raw body、`import_attachment` はパスの複製)
+- `src-tauri/src/attachments.rs`: チャットタブに貼り付け / ドロップされた画像を tmp に置く (`save_attachment` は raw body、`import_attachment` はパスの複製。丸ごと読まずに `io::copy` で流す)
 - `src-tauri/src/target.rs`: 接続先 (ローカル / SSH / Kubernetes) の設定の検証と、接続先ごとのコマンドの組み立て
 - 設定ファイル: `~/.config/cli-agent-chat/config.yaml` (`startupCommand`、`workingDirectory`、`targets`、`startupTab`)。環境変数 `CLI_AGENT_CHAT_CONFIG` で別のパスを読ませられる
 
@@ -178,7 +178,7 @@ sandbox の状態 (ローカルの Claude だけ):
 
 画像の添付 (`attachments.ts`、`attachments.rs`):
 
-- 入力欄への画像のペーストは、ACE より先に `editorElement` の capture の `paste` で拾う (`clipboardData.items` の `image/*`。ACE の `paste` イベントは文字列だけ)。本体は `invoke('save_attachment', Uint8Array, { headers: { 'x-extension': ... } })` の raw body で Rust に渡し (`tauri::ipc::Request` の `InvokeBody::Raw`。JSON の base64 を経由しない)、Rust が `std::env::temp_dir()/cli-agent-chat/attachments/<ミリ秒>-<pid>-<連番>.<拡張子>` に書く (2 階層とも 0700 で、symlink や他人のものなら使わない。ファイルは `create_new` + 0600)。印 `[@<パス>] ` は、保存を待つ間に文字を打たれてもずれないよう ACE のアンカーで覚えた位置に入れ、1 つ入れるたびにアンカーをその後ろへ進める (アンカーは入れた文字の左に残るので、進めないと複数の画像の順が逆になる)。前の添付が終わる前に次のペースト / ドロップが来た時は同じアンカーを使う。添付は 1 つずつ順に処理し、`send` はその完了を待つ。終わった時にタブが前面でなければフォーカスを戻さない
+- 入力欄への画像のペーストは、ACE より先に `editorElement` の capture の `paste` で拾う (`clipboardData.items` の `image/*`。ACE の `paste` イベントは文字列だけ)。本体は `invoke('save_attachment', Uint8Array, { headers: { 'x-extension': ... } })` の raw body で Rust に渡し (`tauri::ipc::Request` の `InvokeBody::Raw`。JSON の base64 を経由しない)、Rust が `std::env::temp_dir()/cli-agent-chat/attachments/<ミリ秒>-<pid>-<連番>.<拡張子>` に書く (2 階層とも 0700 で、symlink や他人のものなら使わない。ファイルは `create_new` + 0600)。印 `[@<パス>] ` は、保存を待つ間に文字を打たれてもずれないよう ACE のアンカーで覚えた位置に入れ、1 つ入れるたびにアンカーをその後ろへ進める (アンカーは入れた文字の左に残るので、進めないと複数の画像の順が逆になる)。前の添付が終わる前に次のペースト / ドロップが来た時は同じアンカーを使う。添付は 1 つずつ順に処理し、`send` はその完了を待つ (待つ間は入力欄を読み取り専用にして、打った文字が今の送信に混ざらないようにする)。終わった時にタブが前面でなければフォーカスを戻さない
 - ウィンドウへのドロップは `+page.svelte` の `onDragDropEvent` が受け (Tauri の `dragDropEnabled` が既定で有効なので、HTML の drop イベントは来ない)、チャットタブなら `ChatTab.insertPaths` に渡す。ドロップされた順にカーソル位置へ入れ、画像 (png / jpg / jpeg / gif / webp) は `import_attachment` で tmp に複製して印に、それ以外はパスのまま (空白を含めば引用符で囲む)
 - リモートの接続先は手元の tmp を読めないので、画像を複製せずパスのまま足し、ペーストは注記だけ出す
 - tmp の画像は消さない (OS の一時ディレクトリの掃除に任せる)

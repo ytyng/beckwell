@@ -92,13 +92,17 @@ fn save_bytes(dir: &Path, extension: &str, bytes: &[u8]) -> Result<String, Strin
     write_image(dir, extension, bytes)
 }
 
+// ドロップされたファイルは丸ごと読み込まず、開いた先へ流す (大きなファイルでメモリを使い切らないように)
 fn copy_image(dir: &Path, source: &Path) -> Result<String, String> {
     let extension = image_extension(source).ok_or_else(|| format!("Not an image: {}", source.display()))?;
-    let bytes = std::fs::read(source).map_err(|e| format!("Failed to read {}: {}", source.display(), e))?;
-    if bytes.is_empty() {
-        return Err(format!("{} is empty", source.display()));
+    let mut input = std::fs::File::open(source).map_err(|e| format!("Failed to read {}: {}", source.display(), e))?;
+    let metadata = input.metadata().map_err(|e| format!("Failed to read {}: {}", source.display(), e))?;
+    if !metadata.is_file() || metadata.len() == 0 {
+        return Err(format!("{} is not a readable image file", source.display()));
     }
-    write_image(dir, &extension, &bytes)
+    let (path, mut file) = create_file(dir, &extension)?;
+    std::io::copy(&mut input, &mut file).map_err(|e| format!("Failed to copy {}: {}", source.display(), e))?;
+    Ok(path.to_string_lossy().into_owned())
 }
 
 // 貼り付けられた画像。本体は raw body、形式は x-extension ヘッダー (JSON の base64 を経由しない)

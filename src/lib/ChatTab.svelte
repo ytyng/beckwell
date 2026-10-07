@@ -43,6 +43,8 @@
   let busy = $state(false);
   // 中止を求めて、ターンの終わりを待っている間
   let stopping = $state(false);
+  // Send を押してから、添付の完了を待っている間 (入力欄を閉じる)
+  let sending = $state(false);
   // 送ったターンの通し番号。中止の途中で await している間にターンが替わっていたら、次のターンを止めない
   let turnSerial = 0;
   let stopTimer: ReturnType<typeof setTimeout> | null = null;
@@ -372,8 +374,15 @@
 
   async function send() {
     // 添付の途中なら、印が入ってから送る (画像なしで送った後に印だけ残らないように)。
-    // 待っている間に次の添付が来ることがあるので、無くなるまで待つ
-    while (pendingBatches > 0) await attachmentQueue;
+    // 待っている間に次の添付が来ることがあるので、無くなるまで待つ。その間は入力欄を閉じ、打った文字が今の送信に混ざらないようにする
+    if (pendingBatches > 0) {
+      sending = true;
+      try {
+        while (pendingBatches > 0) await attachmentQueue;
+      } finally {
+        sending = false;
+      }
+    }
     const text = (editor?.getValue() ?? '').trim();
     // 起動し直している間 (中止の後の Codex の再起動など) は、終わらせるプロセスに書き込んでしまうので送らない
     if (!text || !running || !ready || busy || starting || !protocol) return;
@@ -484,7 +493,7 @@
   $effect(() => {
     // editor は $state ではないので、running を先に読んで依存に登録する
     // (editor?.setReadOnly(!running) だと、editor が無い間は running が読まれず、以後再実行されない)
-    const readOnly = !running;
+    const readOnly = !running || sending;
     editor?.setReadOnly(readOnly);
   });
 
