@@ -1,0 +1,58 @@
+<script lang="ts">
+  // 応答待ちの間に送られた指示の列。送られるまで書き換えられ、↑+ で 1 つ上の指示に連結できる。
+  // 列は親の状態なので、ここでは書き換えずにコールバックで頼む
+  import { rowsFor, type QueuedMessage } from './queue';
+
+  type Props = {
+    queue: QueuedMessage[];
+    // Stop / Restart の後。Resume を押すまで送らない
+    held: boolean;
+    onEdit: (index: number, text: string) => void;
+    onMerge: (index: number) => void;
+    onRemove: (index: number) => void;
+    onResume: () => void;
+  };
+  let { queue, held, onEdit, onMerge, onRemove, onResume }: Props = $props();
+</script>
+
+<div class="shrink-0 border-t border-[#444] bg-[#1a1208] text-xs" data-annotate="message-queue">
+  <div class="flex items-center gap-2 px-3 py-1 text-[#999]">
+    <span class="font-semibold text-[#c9a56a]">Queued ({queue.length})</span>
+    {#if held}
+      <span class="text-amber-400">held</span>
+      <button type="button" class="px-2 py-0.5 rounded bg-[#5a3d14] hover:bg-[#6d4a19] text-white" title="Send the queued messages in order when the agent is idle" onclick={onResume}>Resume</button>
+    {:else}
+      <span>sent in order when the agent is idle</span>
+    {/if}
+  </div>
+  <div class="max-h-56 overflow-y-auto">
+    {#each queue as entry, index (entry.id)}
+      <div class="flex items-start gap-1 px-3 py-1 border-t border-[#333]">
+        <span class="shrink-0 w-4 pt-1 text-right font-mono text-[#666]" aria-hidden="true">{index + 1}</span>
+        <textarea
+          class="flex-1 min-w-0 resize-y rounded border border-[#333] bg-[#141414] px-2 py-1 font-mono text-[#ddd] focus:outline-none focus:border-[#666]"
+          rows={rowsFor(entry.text)}
+          aria-label="Queued message {index + 1}"
+          spellcheck="false"
+          value={entry.text}
+          oninput={(event) => onEdit(index, event.currentTarget.value)}
+        ></textarea>
+        <button
+          type="button"
+          class="shrink-0 px-1.5 py-0.5 rounded hover:bg-[#333] text-[#ccc] disabled:opacity-30"
+          title="Append to the message above"
+          aria-label="Append queued message {index + 1} to the one above"
+          disabled={index === 0}
+          onclick={() => onMerge(index)}
+        >↑+</button>
+        <button
+          type="button"
+          class="shrink-0 px-1.5 py-0.5 rounded hover:bg-[#333] text-[#ccc]"
+          title="Remove"
+          aria-label="Remove queued message {index + 1}"
+          onclick={() => onRemove(index)}
+        >✕</button>
+      </div>
+    {/each}
+  </div>
+</div>

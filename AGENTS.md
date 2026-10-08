@@ -63,7 +63,7 @@ pgrep -P "$(pgrep -f target/debug/cli-agent-chat | head -1)"  # アプリの子�
 - `src/lib/NewTab.svelte`: 新規タブの画面。接続先・画面・起動するものを選ぶ (矢印キーと Enter で操作できる)
 - `src/lib/tab-spec.ts`: 新規タブで選ぶ内容 (`TabSpec`) の型、選べる組み合わせ、前回の選択の保存
 - `src/lib/ChatTab.svelte`: チャットタブ 1 つぶんの画面。自分の入力欄とエージェントのプロセスを持つ。通信の解釈は `src/lib/chat/` に任せる
-- `src/lib/chat/`: エージェントごとの通信の解釈。`types.ts` (画面に並べる `Item`、`ChatHost`、`ChatProtocol`)、`claude.ts` (stream-json)、`claude-sessions.ts` (Claude Code がディスクに残したセッションの記録の解釈)、`slash-commands.ts` (入力欄のスラッシュコマンドの補完)、`questions.ts` (AskUserQuestion の質問の解釈と答えの組み立て)、`attachments.ts` (画像の貼り付け / ドロップの判定と入力欄に入れる印)、`QuestionCard.svelte` (その表示。選んでいる途中の答えはこの中に持つ)、`codex.ts` (app-server の JSON-RPC)、`index.ts` (エージェントからの選択)、`markdown.ts` (会話の Markdown を HTML にする)、`Markdown.svelte` (その表示)、`find.ts` (会話の中の検索)
+- `src/lib/chat/`: エージェントごとの通信の解釈。`types.ts` (画面に並べる `Item`、`ChatHost`、`ChatProtocol`)、`claude.ts` (stream-json)、`claude-sessions.ts` (Claude Code がディスクに残したセッションの記録の解釈)、`slash-commands.ts` (入力欄のスラッシュコマンドの補完)、`questions.ts` (AskUserQuestion の質問の解釈と答えの組み立て)、`attachments.ts` (画像の貼り付け / ドロップの判定と入力欄に入れる印)、`QuestionCard.svelte` (その表示。選んでいる途中の答えはこの中に持つ)、`codex.ts` (app-server の JSON-RPC)、`index.ts` (エージェントからの選択)、`markdown.ts` (会話の Markdown を HTML にする)、`Markdown.svelte` (その表示)、`find.ts` (会話の中の検索)、`queue.ts` / `MessageQueue.svelte` (応答待ちの間に溜めた指示の列)
 - `src/lib/terminal-session.ts`: ターミナルタブ 1 つぶんの xterm (アダプティブレンダリング、リサイズ、スクロールポーリング、リンク、入力キュー)
 - `src/lib/show-window.ts`: 初回描画後にウィンドウを表示する処理
 - `src-tauri/src/lib.rs`: PTY セッション管理、ネイティブメニュー、設定ファイル読み込み
@@ -218,6 +218,13 @@ Markdown の表示 (`markdown.ts`):
 - Codex: `turn/interrupt` (`threadId` + `turnId`) を送る。`turnId` は `turn/start` の応答か `turn/started` で届く。届く前に押された時は、届いてから送る。ターンは `turn/completed` (`status: interrupted`) で終わる。**`turn/interrupt` は実行中のコマンドを止めない** (codex 0.156 で、`python3 -c 'time.sleep(45)'` が中止後も残ることを確認)。始まって終わっていないコマンドがあった時は、同じスレッドの続き (`thread/resume`) としてプロセスを起動し直す (`ChatHost.restart`)。codex は SIGTERM で自分のコマンドも終わらせる
 - 中止したターンの、ストリーミング中の項目と結果の無いツールは閉じる (`finishInterruptedTurn`)
 - 10 秒たってもターンの終わりが届かなければ、押し直せるように戻して、Restart を促す注記を出す
+
+指示の列 (`queue.ts`、`MessageQueue.svelte`):
+
+- 応答待ち (`busy`) の間に Cmd+Enter か Queue ボタンで送った文は、送らずに `queue` に積む (`send` が分岐する)。列は入力欄の上に `MessageQueue` が出し、各項目は textarea で送られるまで書き換えられる。`↑+` はその項目を 1 つ上の項目の末尾に空行を挟んで連結する (`mergeUp`)、`✕` は取り除く
+- 送るのは `ChatTab` の `$effect` で、`canDispatch` (列が空でない / 保留でない / `busy` でない / `ready` / `running` / `starting` でない / `sending` でない) が通るたびに `takeNext` で先頭を 1 つ取り出して `dispatch` に渡す。送ると `busy` になるので、次は応答が終わってから。空にされた項目は送らずに捨てる。`dispatch` は入力欄から直接送る時と同じ処理 (`/resume` の横取りを含む) で、`send` もこれを呼ぶ
+- Stop (`interrupt`) と Start / Restart (`startSession`) は `queueHeld` を立て、列を自動では送らない (止めたのは次の指示を差し込むためなので、ターンの終わりで溜まっていた指示が走り出すと困る)。列の見出しに `held` と Resume ボタンが出る。解くのは Resume か、入力欄から直接送った時。空の列に積む時も解く (前の Stop の保留を、次に溜め始めた列が引きずらないように)
+- 列は画面の状態だけで、プロセスを起動し直しても (`/clear` でも) 消えない。項目は `MessageQueue` の中では書き換えず、コールバックで `ChatTab` が書き換える
 
 共通:
 
