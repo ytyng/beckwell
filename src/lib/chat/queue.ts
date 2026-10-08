@@ -39,11 +39,10 @@ export type DispatchState = {
   ready: boolean;
   running: boolean;
   starting: boolean;
-  sending: boolean;
 };
 
 export function canDispatch(state: DispatchState): boolean {
-  return state.queued > 0 && !state.held && !state.busy && state.ready && state.running && !state.starting && !state.sending;
+  return state.queued > 0 && !state.held && !state.busy && state.ready && state.running && !state.starting;
 }
 
 // textarea の高さ (行数)。1 行の指示が多いので小さく始め、長いものは 6 行で止めてスクロールさせる

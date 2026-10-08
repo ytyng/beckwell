@@ -399,8 +399,10 @@
     // コマンド名を打ち切って送ると、補完の候補が開いたまま残り、入力欄を空にした時に全ての候補で開き直る
     editor.completer?.detach();
     editor.setValue('', -1);
-    if (busy) {
-      // 応答待ちの間は列に積む。空の列に積む時は、前の Stop / Restart の保留を引きずらない
+    // 応答待ちの間は列に積む。添付を待つ間に応答が終わっていても、送られる前の列があればその後ろに積む
+    // (直接送ると、先に積んだ指示を追い越す)。保留中の列は、直接の送信が再開の合図なので追い越してよい
+    if (busy || (queue.length > 0 && !queueHeld)) {
+      // 空の列に積む時は、前の Stop / Restart の保留を引きずらない
       // (保留は Stop の時点で溜まっていた指示のためのもの。Stop してから打った指示は、止まり次第送ってよい)
       if (queue.length === 0) queueHeld = false;
       queue.push(createQueued(text));
@@ -431,7 +433,7 @@
 
   // エージェントが受け付けられる状態になったら、列の先頭を送る。送ると busy になるので、次は応答が終わってから
   $effect(() => {
-    if (!canDispatch({ queued: queue.length, held: queueHeld, busy, ready, running, starting, sending })) return;
+    if (!canDispatch({ queued: queue.length, held: queueHeld, busy, ready, running, starting })) return;
     const text = takeNext(queue);
     if (text) untrack(() => dispatch(text));
   });

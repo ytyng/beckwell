@@ -221,8 +221,8 @@ Markdown の表示 (`markdown.ts`):
 
 指示の列 (`queue.ts`、`MessageQueue.svelte`):
 
-- 応答待ち (`busy`) の間に Cmd+Enter か Queue ボタンで送った文は、送らずに `queue` に積む (`send` が分岐する)。列は入力欄の上に `MessageQueue` が出し、各項目は textarea で送られるまで書き換えられる。`↑+` はその項目を 1 つ上の項目の末尾に空行を挟んで連結する (`mergeUp`)、`✕` は取り除く
-- 送るのは `ChatTab` の `$effect` で、`canDispatch` (列が空でない / 保留でない / `busy` でない / `ready` / `running` / `starting` でない / `sending` でない) が通るたびに `takeNext` で先頭を 1 つ取り出して `dispatch` に渡す。送ると `busy` になるので、次は応答が終わってから。空にされた項目は送らずに捨てる。`dispatch` は入力欄から直接送る時と同じ処理 (`/resume` の横取りを含む) で、`send` もこれを呼ぶ。`/resume` は busy にならないので、`dispatch` は列を保留にしてから一覧を出す (そうしないと列の続きがすぐ送られ、`sessionPickerRequest` が進んで一覧が消える)
+- 応答待ち (`busy`) の間に Cmd+Enter か Queue ボタンで送った文は、送らずに `queue` に積む (`send` が分岐する)。添付の保存を待つ間に応答が終わっていても、送られる前の列が残っていればその後ろに積む (直接送ると先に積んだ指示を追い越す)。列は入力欄の上に `MessageQueue` が出し、各項目は textarea で送られるまで書き換えられる。`↑+` はその項目を 1 つ上の項目の末尾に空行を挟んで連結する (`mergeUp`)、`✕` は取り除く
+- 送るのは `ChatTab` の `$effect` で、`canDispatch` (列が空でない / 保留でない / `busy` でない / `ready` / `running` / `starting` でない) が通るたびに `takeNext` で先頭を 1 つ取り出して `dispatch` に渡す。送ると `busy` になるので、次は応答が終わってから。空にされた項目は送らずに捨てる。`dispatch` は入力欄から直接送る時と同じ処理 (`/resume` の横取りを含む) で、`send` もこれを呼ぶ。`/resume` は busy にならないので、`dispatch` は列を保留にしてから一覧を出す (そうしないと列の続きがすぐ送られ、`sessionPickerRequest` が進んで一覧が消える)
 - Stop (`interrupt`) と Start / Restart (`startSession`) は `queueHeld` を立て、列を自動では送らない (止めたのは次の指示を差し込むためなので、ターンの終わりで溜まっていた指示が走り出すと困る)。列の見出しに `held` と Resume ボタンが出る。解くのは Resume か、入力欄から直接送った時。空の列に積む時も解く (前の Stop の保留を、次に溜め始めた列が引きずらないように)
 - 列は画面の状態だけで、プロセスを起動し直しても (`/clear` でも) 消えない。項目は `MessageQueue` の中では書き換えず、コールバックで `ChatTab` が書き換える
 

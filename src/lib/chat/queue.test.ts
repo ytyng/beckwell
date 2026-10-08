@@ -86,7 +86,7 @@ describe('takeNext', () => {
 });
 
 describe('canDispatch', () => {
-  const idle: DispatchState = { queued: 1, held: false, busy: false, ready: true, running: true, starting: false, sending: false };
+  const idle: DispatchState = { queued: 1, held: false, busy: false, ready: true, running: true, starting: false };
 
   it('sends when the agent is running, ready and idle', () => {
     expect(canDispatch(idle)).toBe(true);
@@ -99,7 +99,6 @@ describe('canDispatch', () => {
     ['the agent is not ready yet', { ready: false }],
     ['the process is not running', { running: false }],
     ['the process is being restarted', { starting: true }],
-    ['an attachment is still being saved', { sending: true }],
   ])('does not send while %s', (_label, change) => {
     expect(canDispatch({ ...idle, ...change })).toBe(false);
   });
