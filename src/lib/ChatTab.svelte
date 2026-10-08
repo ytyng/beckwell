@@ -51,6 +51,13 @@
   let queue = $state<QueuedMessage[]>([]);
   // Stop / Restart の後は、列を自動では送らない (止めた直後に次の指示が走り出さないように)。Resume か直接の送信で解く
   let queueHeld = $state(false);
+  // 保留にした回数。Queue を押してから添付を待つ間に Stop / Restart があったかを、送る時に見分ける
+  let holdSerial = 0;
+
+  function holdQueue() {
+    queueHeld = true;
+    holdSerial++;
+  }
   // 送ったターンの通し番号。中止の途中で await している間にターンが替わっていたら、次のターンを止めない
   let turnSerial = 0;
   let stopTimer: ReturnType<typeof setTimeout> | null = null;
@@ -198,7 +205,7 @@
     if (starting) return;
     starting = true;
     // 起動し直した後に、溜まっていた指示を黙って送り始めない
-    queueHeld = true;
+    holdQueue();
     try {
       if (running) {
         await invoke('agent_stop', { id: processId });
@@ -270,7 +277,7 @@
     if (!busy || stopping || !protocol) return;
     stopping = true;
     // 止めるのは次の指示を差し込むためなので、溜まっていた指示をターンの終わりで送り始めない
-    queueHeld = true;
+    holdQueue();
     const id = processId;
     const turn = turnSerial;
     const current = protocol;
@@ -383,6 +390,10 @@
   }
 
   async function send() {
+    // 押した時点の状態。添付を待つ間に応答が終わったり Stop されたりしても、押した時の意図 (応答中なら列に積む、
+    // Stop の前に書いた指示なら保留のまま) で扱う
+    const pressedBusy = busy;
+    const pressedHold = holdSerial;
     // 添付の途中なら、印が入ってから送る (画像なしで送った後に印だけ残らないように)。
     // 待っている間に次の添付が来ることがあるので、無くなるまで待つ。その間は入力欄を閉じ、打った文字が今の送信に混ざらないようにする
     if (pendingBatches > 0) {
@@ -401,10 +412,11 @@
     editor.setValue('', -1);
     // 応答待ちの間は列に積む。添付を待つ間に応答が終わっていても、送られる前の列があればその後ろに積む
     // (直接送ると、先に積んだ指示を追い越す)。保留中の列は、直接の送信が再開の合図なので追い越してよい
-    if (busy || (queue.length > 0 && !queueHeld)) {
+    if (pressedBusy || busy || (queue.length > 0 && !queueHeld)) {
       // 空の列に積む時は、前の Stop / Restart の保留を引きずらない
-      // (保留は Stop の時点で溜まっていた指示のためのもの。Stop してから打った指示は、止まり次第送ってよい)
-      if (queue.length === 0) queueHeld = false;
+      // (保留は Stop の時点で溜まっていた指示のためのもの。Stop してから打った指示は、止まり次第送ってよい)。
+      // 押した後に Stop された指示は、Stop の前に書いたものなので保留のままにする
+      if (queue.length === 0 && pressedHold === holdSerial) queueHeld = false;
       queue.push(createQueued(text));
       return;
     }
@@ -419,7 +431,7 @@
     if (isResumeCommand(text)) {
       // 一覧を出している間は busy にならないので、列の続きを送らない (送ると sessionPickerRequest が進んで一覧が消える)。
       // 選べば startSession が保留を続け、選ばずに進めるなら Resume か直接の送信で解く
-      queueHeld = true;
+      holdQueue();
       await openSessionPicker();
       return;
     }
