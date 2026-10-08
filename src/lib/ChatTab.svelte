@@ -1,11 +1,13 @@
 <script lang="ts">
-  import { onMount, onDestroy, tick } from 'svelte';
+  import { onMount, onDestroy, tick, untrack } from 'svelte';
   import { invoke } from '@tauri-apps/api/core';
   import { listen, type UnlistenFn } from '@tauri-apps/api/event';
   import { AGENT_LABELS, LOCAL_TARGET } from '$lib/tab-spec';
   import { createProtocol, formatAge, modelChoices, type ChatAgent } from '$lib/chat';
   import Markdown from '$lib/chat/Markdown.svelte';
   import QuestionCard from '$lib/chat/QuestionCard.svelte';
+  import MessageQueue from '$lib/chat/MessageQueue.svelte';
+  import { canDispatch, createQueued, mergeUp, takeNext, type QueuedMessage } from '$lib/chat/queue';
   import { isExternalLink, LINK_ATTRIBUTE } from '$lib/chat/markdown';
   import { clearHighlights, findMatches, paintHighlights, revealRange } from '$lib/chat/find';
   import { openUrl } from '@tauri-apps/plugin-opener';
@@ -45,6 +47,17 @@
   let stopping = $state(false);
   // Send を押してから、添付の完了を待っている間 (入力欄を閉じる)
   let sending = $state(false);
+  // 応答待ちの間に送られた指示。エージェントが受け付けられる状態になるたびに、古いものから 1 つずつ送る
+  let queue = $state<QueuedMessage[]>([]);
+  // Stop / Restart の後は、列を自動では送らない (止めた直後に次の指示が走り出さないように)。Resume か直接の送信で解く
+  let queueHeld = $state(false);
+  // 保留にした回数。Queue を押してから添付を待つ間に Stop / Restart があったかを、送る時に見分ける
+  let holdSerial = 0;
+
+  function holdQueue() {
+    queueHeld = true;
+    holdSerial++;
+  }
   // 送ったターンの通し番号。中止の途中で await している間にターンが替わっていたら、次のターンを止めない
   let turnSerial = 0;
   let stopTimer: ReturnType<typeof setTimeout> | null = null;
@@ -191,6 +204,8 @@
   async function startSession(resume: string | null = null) {
     if (starting) return;
     starting = true;
+    // 起動し直した後に、溜まっていた指示を黙って送り始めない
+    holdQueue();
     try {
       if (running) {
         await invoke('agent_stop', { id: processId });
@@ -261,6 +276,8 @@
   async function interrupt() {
     if (!busy || stopping || !protocol) return;
     stopping = true;
+    // 止めるのは次の指示を差し込むためなので、溜まっていた指示をターンの終わりで送り始めない
+    holdQueue();
     const id = processId;
     const turn = turnSerial;
     const current = protocol;
@@ -373,6 +390,10 @@
   }
 
   async function send() {
+    // 押した時点の状態。添付を待つ間に応答が終わったり Stop されたりしても、押した時の意図 (応答中なら列に積む、
+    // Stop の前に書いた指示なら保留のまま) で扱う
+    const pressedBusy = busy;
+    const pressedHold = holdSerial;
     // 添付の途中なら、印が入ってから送る (画像なしで送った後に印だけ残らないように)。
     // 待っている間に次の添付が来ることがあるので、無くなるまで待つ。その間は入力欄を閉じ、打った文字が今の送信に混ざらないようにする
     if (pendingBatches > 0) {
@@ -385,11 +406,32 @@
     }
     const text = (editor?.getValue() ?? '').trim();
     // 起動し直している間 (中止の後の Codex の再起動など) は、終わらせるプロセスに書き込んでしまうので送らない
-    if (!text || !running || !ready || busy || starting || !protocol) return;
+    if (!text || !running || !ready || starting || !protocol) return;
     // コマンド名を打ち切って送ると、補完の候補が開いたまま残り、入力欄を空にした時に全ての候補で開き直る
     editor.completer?.detach();
     editor.setValue('', -1);
+    // 応答待ちの間は列に積む。添付を待つ間に応答が終わっていても、送られる前の列があればその後ろに積む
+    // (直接送ると、先に積んだ指示を追い越す)。保留中の列は、直接の送信が再開の合図なので追い越してよい
+    if (pressedBusy || busy || (queue.length > 0 && !queueHeld)) {
+      // 空の列に積む時は、前の Stop / Restart の保留を引きずらない
+      // (保留は Stop の時点で溜まっていた指示のためのもの。Stop してから打った指示は、止まり次第送ってよい)。
+      // 押した後に Stop された指示は、Stop の前に書いたものなので保留のままにする
+      if (queue.length === 0 && pressedHold === holdSerial) queueHeld = false;
+      queue.push(createQueued(text));
+      return;
+    }
+    // 自分で送った以上、次の指示に進んでよい
+    queueHeld = false;
+    await dispatch(text);
+  }
+
+  // 利用者のメッセージを送る (入力欄から直接、または列の先頭)
+  async function dispatch(text: string) {
+    if (!protocol) return;
     if (isResumeCommand(text)) {
+      // 一覧を出している間は busy にならないので、列の続きを送らない (送ると sessionPickerRequest が進んで一覧が消える)。
+      // 選べば startSession が保留を続け、選ばずに進めるなら Resume か直接の送信で解く
+      holdQueue();
       await openSessionPicker();
       return;
     }
@@ -399,6 +441,29 @@
     busy = true;
     push({ kind: 'user', text });
     await protocol.send(text);
+  }
+
+  // エージェントが受け付けられる状態になったら、列の先頭を送る。送ると busy になるので、次は応答が終わってから
+  $effect(() => {
+    if (!canDispatch({ queued: queue.length, held: queueHeld, busy, ready, running, starting })) return;
+    const text = takeNext(queue);
+    if (text) untrack(() => dispatch(text));
+  });
+
+  function editQueued(index: number, text: string) {
+    if (queue[index]) queue[index].text = text;
+  }
+
+  function mergeQueued(index: number) {
+    mergeUp(queue, index);
+  }
+
+  function removeQueued(index: number) {
+    queue.splice(index, 1);
+  }
+
+  function resumeQueue() {
+    queueHeld = false;
   }
 
   async function respondPermission(item: PermissionItem, decision: PermissionDecision) {
@@ -978,16 +1043,30 @@
     </div>
   </div>
 
+  {#if queue.length > 0}
+    <MessageQueue {queue} held={queueHeld} onEdit={editQueued} onMerge={mergeQueued} onRemove={removeQueued} onResume={resumeQueue} />
+  {/if}
+
   <div class="flex shrink-0 border-t border-[#444]">
     <div class="flex-1 min-w-0 h-[100px]" bind:this={editorElement}></div>
     {#if busy}
-      <button
-        type="button"
-        class="shrink-0 px-4 bg-[#7a2a1e] hover:bg-[#8f3424] text-white disabled:opacity-40"
-        title="Stop the response (Esc)"
-        disabled={stopping}
-        onclick={interrupt}
-      >{stopping ? 'Stopping…' : 'Stop'}</button>
+      <!-- 応答待ちの間も入力は受け付け、Queue (または Cmd+Enter) で列に積む -->
+      <div class="flex flex-col shrink-0">
+        <button
+          type="button"
+          class="flex-1 px-4 bg-[#7a2a1e] hover:bg-[#8f3424] text-white disabled:opacity-40"
+          title="Stop the response (Esc)"
+          disabled={stopping}
+          onclick={interrupt}
+        >{stopping ? 'Stopping…' : 'Stop'}</button>
+        <button
+          type="button"
+          class="flex-1 px-4 bg-[#5a3d14] hover:bg-[#6d4a19] text-white disabled:opacity-40"
+          title="Queue the message. It is sent when the agent is idle (⌘Enter)"
+          disabled={starting || !input.trim()}
+          onclick={send}
+        >Queue</button>
+      </div>
     {:else}
       <button
         type="button"
