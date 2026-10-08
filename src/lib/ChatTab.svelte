@@ -415,6 +415,9 @@
   async function dispatch(text: string) {
     if (!protocol) return;
     if (isResumeCommand(text)) {
+      // 一覧を出している間は busy にならないので、列の続きを送らない (送ると sessionPickerRequest が進んで一覧が消える)。
+      // 選べば startSession が保留を続け、選ばずに進めるなら Resume か直接の送信で解く
+      queueHeld = true;
       await openSessionPicker();
       return;
     }
