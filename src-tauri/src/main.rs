@@ -2,5 +2,5 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 fn main() {
-    cli_agent_chat_lib::run()
+    beckwell_lib::run()
 }

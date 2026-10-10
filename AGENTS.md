@@ -29,18 +29,18 @@ cd src-tauri && cargo test      # 接続先のコマンド組み立てのテス�
 
 `.j-menu.yaml` に dev / build (`.app` だけ、`.app` + `.dmg`) / local deploy を登録してある。
 
-`pnpm local-deploy` (`scripts/local-deploy.sh`) は `.app` をビルドし、Developer ID 証明書で署名して `/Applications` に移動する。プロジェクト内の `.app` は定期バッチで消されるため、常用するビルドはこれで置く。証明書は `SIGN_IDENTITY`、移動先は `DEST_DIR` で変えられる。 `.app` の場所が変わるので、Install cli-agent-chat CLI はやり直す。
+`pnpm local-deploy` (`scripts/local-deploy.sh`) は `.app` をビルドし、Developer ID 証明書で署名して `/Applications` に移動する。プロジェクト内の `.app` は定期バッチで消されるため、常用するビルドはこれで置く。証明書は `SIGN_IDENTITY`、移動先は `DEST_DIR` で変えられる。 `.app` の場所が変わるので、Install beckwell CLI はやり直す。
 
 macOS 27.0 では DMG の作成が `hdiutil: create failed - Resource busy` で失敗する (`--verbose` を付けないとこのメッセージは出ない)。`hdiutil create -srcfolder` が一時ボリュームをアンマウントできないためで、このプロジェクトに固有の問題ではない。`.app` は `--bundles app` で作れる。
 
 ## 実機での確認
 
-`CLI_AGENT_CHAT_CONFIG=<パス> pnpm tauri dev` で、普段の設定を書き換えずに別の `config.yaml` を試せる。起動する前に `pgrep -f cli-agent-chat` とポート 1420 を見て、ユーザーが既に起動していないことを確かめる (シングルインスタンスなので、起動済みならそのインスタンスを操作してしまう)。
+`BECKWELL_CONFIG=<パス> pnpm tauri dev` で、普段の設定を書き換えずに別の `config.yaml` を試せる。起動する前に `pgrep -f beckwell` とポート 1420 を見て、ユーザーが既に起動していないことを確かめる (シングルインスタンスなので、起動済みならそのインスタンスを操作してしまう)。
 
-WebView の中のボタンは外から確実には操作できないが、ネイティブメニューは System Events から押せる。プロセス名は実行バイナリ名の `cli-agent-chat`。
+WebView の中のボタンは外から確実には操作できないが、ネイティブメニューは System Events から押せる。プロセス名は実行バイナリ名の `beckwell` (`.app` から起動した時は CFBundleName の `Beckwell`)。
 
 ```bash
-osascript -e 'tell application "System Events" to tell process "cli-agent-chat"
+osascript -e 'tell application "System Events" to tell process "beckwell"
 set frontmost to true
 delay 0.4
 click menu item "New Chat Tab" of menu "Shell" of menu bar 1
@@ -48,14 +48,14 @@ end tell'
 
 pgrep -f 'input-format stream-json' | wc -l                  # チャットタブの claude の数
 pgrep -f 'codex app-server' | wc -l                          # チャットタブの codex の数
-pgrep -P "$(pgrep -f target/debug/cli-agent-chat | head -1)"  # アプリの子プロセス (シェルと claude)
+pgrep -P "$(pgrep -f target/debug/beckwell | head -1)"  # アプリの子プロセス (シェルと claude)
 ```
 
 タブを開く / 閉じる / Quit のたびにプロセス数を数えると、プロセスの取りこぼしを確認できる。WebView へのキー入力は `key code` で送れる (123 ←、124 →、125 ↓、126 ↑、36 return。`keystroke "文字列"` で入力欄に文字を打てる)。新規タブの画面は矢印キーと Enter だけで操作できる。
 
 キー入力は前面のアプリに届くので、利用者が別のアプリを使っていると外れる。WebView の中のボタンは、System Events の `click at {x, y}` (ウィンドウの位置 + スクリーンショットの座標 / 2) か、`entire contents of window 1` から `class of e is button and name of e is "Submit"` のように名前で探して `click e` すれば、前面に出さずに押せる。
 
-スクリーンショットは `screencapture -x -o -l <ウィンドウ ID>` で撮る。撮る前に一度アプリを前面に出す (`set frontmost to true`)。一度も前面に出ていないウィンドウは WebView が描画されておらず、灰色の画面が撮れる。ウィンドウ ID は `CGWindowListCopyWindowInfo` で引き、所有者が `cli-agent-chat`・layer 0 のうち面積が最大のものを選ぶ (同じ所有者の小さな補助ウィンドウが先に見つかることがある)。
+スクリーンショットは `screencapture -x -o -l <ウィンドウ ID>` で撮る。撮る前に一度アプリを前面に出す (`set frontmost to true`)。一度も前面に出ていないウィンドウは WebView が描画されておらず、灰色の画面が撮れる。ウィンドウ ID は `CGWindowListCopyWindowInfo` で引き、所有者が `beckwell`・layer 0 のうち面積が最大のものを選ぶ (同じ所有者の小さな補助ウィンドウが先に見つかることがある)。
 
 ## 構成
 
@@ -73,7 +73,7 @@ pgrep -P "$(pgrep -f target/debug/cli-agent-chat | head -1)"  # アプリの子�
 - `src-tauri/src/claude_sandbox.rs`: Claude Code の sandbox の設定 (`sandbox.enabled`) の読み書き (ローカルの接続先だけ)
 - `src-tauri/src/attachments.rs`: チャットタブに貼り付け / ドロップされた画像を tmp に置く (`save_attachment` は raw body、`import_attachment` はパスの複製。丸ごと読まずに `io::copy` で流す)
 - `src-tauri/src/target.rs`: 接続先 (ローカル / SSH / Kubernetes) の設定の検証と、接続先ごとのコマンドの組み立て
-- 設定ファイル: `~/.config/cli-agent-chat/config.yaml` (`startupCommand`、`workingDirectory`、`targets`、`startupTab`)。環境変数 `CLI_AGENT_CHAT_CONFIG` で別のパスを読ませられる
+- 設定ファイル: `~/.config/beckwell/config.yaml` (`startupCommand`、`workingDirectory`、`targets`、`startupTab`)。環境変数 `BECKWELL_CONFIG` で別のパスを読ませられる
 
 ## 設計上の要点
 
@@ -178,7 +178,7 @@ sandbox の状態 (ローカルの Claude だけ):
 
 画像の添付 (`attachments.ts`、`attachments.rs`):
 
-- 入力欄への画像のペーストは、ACE より先に `editorElement` の capture の `paste` で拾う (`clipboardData.items` の `image/*`。ACE の `paste` イベントは文字列だけ)。本体は `invoke('save_attachment', Uint8Array, { headers: { 'x-extension': ... } })` の raw body で Rust に渡し (`tauri::ipc::Request` の `InvokeBody::Raw`。JSON の base64 を経由しない)、Rust が `std::env::temp_dir()/cli-agent-chat/attachments/<ミリ秒>-<pid>-<連番>.<拡張子>` に書く (2 階層とも 0700 で、symlink や他人のものなら使わない。ファイルは `create_new` + 0600)。印 `[@<パス>] ` は、保存を待つ間に文字を打たれてもずれないよう ACE のアンカーで覚えた位置に入れ、1 つ入れるたびにアンカーをその後ろへ進める (アンカーは入れた文字の左に残るので、進めないと複数の画像の順が逆になる)。前の添付が終わる前に次のペースト / ドロップが来た時は同じアンカーを使う。添付は 1 つずつ順に処理し、`send` はその完了を待つ (待つ間は入力欄を読み取り専用にして、打った文字が今の送信に混ざらないようにする)。終わった時にタブが前面でなければフォーカスを戻さない
+- 入力欄への画像のペーストは、ACE より先に `editorElement` の capture の `paste` で拾う (`clipboardData.items` の `image/*`。ACE の `paste` イベントは文字列だけ)。本体は `invoke('save_attachment', Uint8Array, { headers: { 'x-extension': ... } })` の raw body で Rust に渡し (`tauri::ipc::Request` の `InvokeBody::Raw`。JSON の base64 を経由しない)、Rust が `std::env::temp_dir()/beckwell/attachments/<ミリ秒>-<pid>-<連番>.<拡張子>` に書く (2 階層とも 0700 で、symlink や他人のものなら使わない。ファイルは `create_new` + 0600)。印 `[@<パス>] ` は、保存を待つ間に文字を打たれてもずれないよう ACE のアンカーで覚えた位置に入れ、1 つ入れるたびにアンカーをその後ろへ進める (アンカーは入れた文字の左に残るので、進めないと複数の画像の順が逆になる)。前の添付が終わる前に次のペースト / ドロップが来た時は同じアンカーを使う。添付は 1 つずつ順に処理し、`send` はその完了を待つ (待つ間は入力欄を読み取り専用にして、打った文字が今の送信に混ざらないようにする)。終わった時にタブが前面でなければフォーカスを戻さない
 - ウィンドウへのドロップは `+page.svelte` の `onDragDropEvent` が受け (Tauri の `dragDropEnabled` が既定で有効なので、HTML の drop イベントは来ない)、チャットタブなら `ChatTab.insertPaths` に渡す。ドロップされた順にカーソル位置へ入れ、画像 (png / jpg / jpeg / gif / webp) は `import_attachment` で tmp に複製して印に、それ以外はパスのまま (空白を含めば引用符で囲む)
 - リモートの接続先は手元の tmp を読めないので、画像を複製せずパスのまま足し、ペーストは注記だけ出す
 - tmp の画像は消さない (OS の一時ディレクトリの掃除に任せる)
@@ -251,13 +251,13 @@ Tauri 標準メニューの Cmd+W は「ウィンドウを閉じる」で WebVie
 
 ウィンドウの閉じるボタンはアプリを隠す (`CloseRequested` を止めて `app_handle.hide()`)。
 
-アプリのメニューの Install cli-agent-chat CLI (`install_cli`) は、フロントを通さず Rust が処理する (`cli::install_cli`)。
+アプリのメニューの Install beckwell CLI (`install_cli`) は、フロントを通さず Rust が処理する (`cli::install_cli`)。
 
 ### コマンドライン
 
-`cli-agent-chat [-p TEXT | -t] [--target NAME] [--mode chat|terminal] [--agent claude|codex|shell]`。使い方は README にある。
+`beckwell [-p TEXT | -t] [--target NAME] [--mode chat|terminal] [--agent claude|codex|shell]`。使い方は README にある。
 
-- 実行ファイルが symlink 経由で実行された時 (`current_exe()` の最後の要素が symlink。Install cli-agent-chat CLI が作る `/usr/local/bin/cli-agent-chat`) は、`run()` の先頭でクライアントとして動いて終わる (`cli::run_client`)。引数と config.yaml を検証し、標準入力を `--preset-message` に変え、`open -n <.app> --args ...` で起動させる。`.app` の実行ファイルをシェルから直接動かすと、GUI がターミナルにぶら下がる (閉じると SIGHUP で落ちる) ため
+- 実行ファイルが symlink 経由で実行された時 (`current_exe()` の最後の要素が symlink。Install beckwell CLI が作る `/usr/local/bin/beckwell`) は、`run()` の先頭でクライアントとして動いて終わる (`cli::run_client`)。引数と config.yaml を検証し、標準入力を `--preset-message` に変え、`open -n <.app> --args ...` で起動させる。`.app` の実行ファイルをシェルから直接動かすと、GUI がターミナルにぶら下がる (閉じると SIGHUP で落ちる) ため
 - 起動済みのインスタンスには、`tauri-plugin-single-instance` が 2 つ目のプロセスの `std::env::args()` だけを渡す。標準入力は渡らないので、クライアントが読んで引数にする。`open` は起動済みのアプリに引数を渡さず前面に出すだけなので、引数がある時は `-n` で新しいプロセスを起動させ、それが plugin 経由で引数を渡して終わる。引数が無い時は `open <.app>` だけ (起動済みなら前面に出す)
 - 標準入力は、`-p` も `-t` も無く、パイプか通常のファイルの時だけ読む。ほかのプログラムから起動されると、閉じられないソケットが標準入力に付いていることがあり (Claude Code の Bash ツールで起きた)、読むと終わらない
 - 引数で渡すので、メッセージは ARG_MAX (macOS は 1MB) 程度まで。超えると `open` が E2BIG で失敗する
@@ -266,7 +266,7 @@ Tauri 標準メニューの Cmd+W は「ウィンドウを閉じる」で WebVie
 - `--target` などを省略した時は `local` / `chat` / `claude` (startupTab や新規タブの画面の前回の選択には従わない。スクリプトから使った時に結果が変わらないように)
 - 2 つ目のプロセスから要求が届いた時は、隠したアプリも出す (`app.show()` + ウィンドウの `unminimize` / `show` / `set_focus`)
 - 開発中のビルド (`.app` の外) を symlink 経由で実行した時は、`open` の代わりに実行ファイルを直接起動する
-- `pnpm tauri dev` は実行ファイルを直接動かすので、クライアントとしては動かない。試す時は、`target/release/bundle/macos/cli-agent-chat.app/Contents/MacOS/cli-agent-chat` への symlink を一時ディレクトリに作って実行する
+- `pnpm tauri dev` は実行ファイルを直接動かすので、クライアントとしては動かない。試す時は、`target/release/bundle/macos/Beckwell.app/Contents/MacOS/beckwell` への symlink を一時ディレクトリに作って実行する
 
 ### 起動時の白フラッシュ
 

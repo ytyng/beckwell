@@ -110,7 +110,7 @@ mod tests {
     use super::*;
 
     fn fixture(name: &str) -> (PathBuf, PathBuf) {
-        let root = std::env::temp_dir().join(format!("cli-agent-chat-sandbox-{}-{}", name, std::process::id()));
+        let root = std::env::temp_dir().join(format!("beckwell-sandbox-{}-{}", name, std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         let project = root.join("project");
         let home = root.join("home");

@@ -25,7 +25,7 @@ Command + Enter で入力内容がCLIターミナル送信され、送信され�
 
 # 設定ファイル
 
-${HOME}/.config/cli-agent-chat/config.yaml
+${HOME}/.config/beckwell/config.yaml
 
 に設定ファイルが保存されます。
 

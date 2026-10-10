@@ -262,12 +262,12 @@ jobs:
             id="$drafts"
             # 名前と prerelease も作成時と同じ値に揃える (手で触られた draft をそのまま公開しない)
             gh api -X PATCH "repos/${GH_REPO}/releases/${id}" \
-              -f name="cli-agent-chat ${TAG}" -F prerelease=false \
+              -f name="Beckwell ${TAG}" -F prerelease=false \
               -f target_commitish="${GITHUB_SHA}" --silent
             echo "Reusing draft ${id} for ${TAG} (target set to ${GITHUB_SHA})."
           else
             id=$(gh api -X POST "repos/${GH_REPO}/releases" \
-              -f tag_name="${TAG}" -f name="cli-agent-chat ${TAG}" \
+              -f tag_name="${TAG}" -f name="Beckwell ${TAG}" \
               -F draft=true -F prerelease=false \
               -f target_commitish="${GITHUB_SHA}" --jq '.id')
             echo "Created draft ${id} for ${TAG}."

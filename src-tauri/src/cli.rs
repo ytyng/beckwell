@@ -8,10 +8,10 @@ use tauri::{AppHandle, Emitter, Manager};
 use crate::target::{self, Agent, Target};
 use crate::TabMode;
 
-pub const CLI_LINK_PATH: &str = "/usr/local/bin/cli-agent-chat";
+pub const CLI_LINK_PATH: &str = "/usr/local/bin/beckwell";
 
 const USAGE: &str = "\
-Usage: cli-agent-chat [options]
+Usage: beckwell [options]
 
 Without options, brings the window to the front.
 
@@ -196,7 +196,7 @@ pub fn run_client() -> i32 {
     match client_main() {
         Ok(()) => 0,
         Err(e) => {
-            eprintln!("cli-agent-chat: {}", e);
+            eprintln!("beckwell: {}", e);
             2
         }
     }
@@ -220,7 +220,7 @@ fn client_main() -> Result<(), String> {
         }
     }
     if !options.opens_tab() && options.has_tab_spec() {
-        eprintln!("cli-agent-chat: --target / --mode / --agent are ignored without --preset-message or --new-tab");
+        eprintln!("beckwell: --target / --mode / --agent are ignored without --preset-message or --new-tab");
     }
 
     let request = resolve_request(&options, configured_targets)?;
@@ -325,7 +325,7 @@ fn app_bundle(executable: &Path) -> Option<PathBuf> {
     is_bundle.then(|| bundle.to_path_buf())
 }
 
-// メニューの Install cli-agent-chat CLI。/usr/local/bin は root の持ち物のことが多いので、
+// メニューの Install beckwell CLI。/usr/local/bin は root の持ち物のことが多いので、
 // 書けなければ管理者のパスワードを尋ねて作る
 pub fn install_cli() -> Result<String, String> {
     let executable = std::env::current_exe()
@@ -516,16 +516,16 @@ mod tests {
     #[test]
     fn app_bundle_finds_the_enclosing_app() {
         assert_eq!(
-            app_bundle(Path::new("/Applications/cli-agent-chat.app/Contents/MacOS/cli-agent-chat")),
-            Some(PathBuf::from("/Applications/cli-agent-chat.app"))
+            app_bundle(Path::new("/Applications/Beckwell.app/Contents/MacOS/beckwell")),
+            Some(PathBuf::from("/Applications/Beckwell.app"))
         );
-        assert_eq!(app_bundle(Path::new("/repo/src-tauri/target/debug/cli-agent-chat")), None);
+        assert_eq!(app_bundle(Path::new("/repo/src-tauri/target/debug/beckwell")), None);
     }
 
     #[test]
     fn install_script_quotes_paths_for_applescript_and_sh() {
         // Arrange: パスに空白と引用符がある
-        let executable = Path::new("/Applications/My \"Agent\" Chat's.app/Contents/MacOS/cli-agent-chat");
+        let executable = Path::new("/Applications/My \"Agent\" Chat's.app/Contents/MacOS/beckwell");
 
         // Act
         let script = install_script(executable);
@@ -534,7 +534,7 @@ mod tests {
         // Assert: AppleScript の文字列の中で、" と \ がそのまま終端や逃がしとして読まれない
         assert_eq!(
             script,
-            "mkdir -p '/usr/local/bin' && ln -sfn '/Applications/My \"Agent\" Chat'\\''s.app/Contents/MacOS/cli-agent-chat' '/usr/local/bin/cli-agent-chat'"
+            "mkdir -p '/usr/local/bin' && ln -sfn '/Applications/My \"Agent\" Chat'\\''s.app/Contents/MacOS/beckwell' '/usr/local/bin/beckwell'"
         );
         assert!(!escaped.replace("\\\\", "").replace("\\\"", "").contains(['"', '\\']));
     }

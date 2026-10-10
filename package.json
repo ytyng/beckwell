@@ -1,6 +1,6 @@
 {
-  "name": "cli-agent-chat",
-  "version": "0.17.0",
+  "name": "beckwell",
+  "version": "0.18.0",
   "description": "",
   "type": "module",
   "engines": {

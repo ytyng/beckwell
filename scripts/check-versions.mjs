@@ -32,7 +32,7 @@ const found = {
   'src-tauri/Cargo.toml': tomlVersion(read('src-tauri/Cargo.toml'), (t) => t[0] === '[package]'),
   'src-tauri/Cargo.lock': tomlVersion(
     read('src-tauri/Cargo.lock'),
-    (t) => t[0] === '[[package]]' && t.includes('name = "cli-agent-chat"'),
+    (t) => t[0] === '[[package]]' && t.includes('name = "beckwell"'),
   ),
 };
 

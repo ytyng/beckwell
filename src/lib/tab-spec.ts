@@ -33,7 +33,7 @@ export function normalizeTabSpec(spec: TabSpec, targets: TargetInfo[]): TabSpec 
   return { target: target?.name ?? LOCAL_TARGET, mode: spec.mode, agent };
 }
 
-const STORAGE_KEY = 'cli-agent-chat:last-tab-spec';
+const STORAGE_KEY = 'beckwell:last-tab-spec';
 
 export function loadLastTabSpec(): TabSpec {
   try {
