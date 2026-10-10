@@ -80,9 +80,10 @@
     </div>
   {/each}
   {#if !item.decision}
-    <div class="mt-2 flex gap-2 justify-end">
-      <button type="button" class="px-3 py-1 rounded bg-sky-700 hover:bg-sky-600 text-white disabled:opacity-40 disabled:hover:bg-sky-700" disabled={collectAnswers(item.questions, drafts) === null} onclick={() => submit()}>Submit</button>
+    <!-- 押し間違えないよう、Decline は左端・Submit は右端に離して置く -->
+    <div class="mt-2 flex gap-2 justify-between">
       <button type="button" class="px-3 py-1 rounded bg-[#444] hover:bg-[#555] text-white" onclick={() => onAnswer(null)}>Decline</button>
+      <button type="button" class="px-3 py-1 rounded bg-sky-700 hover:bg-sky-600 text-white disabled:opacity-40 disabled:hover:bg-sky-700" disabled={collectAnswers(item.questions, drafts) === null} onclick={() => submit()}>Submit</button>
     </div>
   {/if}
 </div>
