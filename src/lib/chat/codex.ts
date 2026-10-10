@@ -305,7 +305,7 @@ export function createCodexProtocol(host: ChatHost, options: ProtocolOptions): C
       const fail = (message: string) => host.note(`Failed to start the Codex thread: ${message}`, 'error');
       request(
         'initialize',
-        { clientInfo: { name: 'cli-agent-chat', title: 'CLI Agent Chat', version: '0' } },
+        { clientInfo: { name: 'beckwell', title: 'Beckwell', version: '0' } },
         {
           onResult: async () => {
             // invoke は並行に投げると到着順が保証されないので、initialized が書かれてから thread/start を送る

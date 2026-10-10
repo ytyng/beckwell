@@ -446,9 +446,9 @@ fn build_menu(app: &tauri::App) -> tauri::Result<tauri::menu::Menu<tauri::Wry>> 
         .accelerator("CmdOrCtrl+Shift+[")
         .build(app)?;
 
-    let install_cli = MenuItemBuilder::with_id("install_cli", "Install cli-agent-chat CLI").build(app)?;
+    let install_cli = MenuItemBuilder::with_id("install_cli", "Install beckwell CLI").build(app)?;
 
-    let app_menu = SubmenuBuilder::new(app, "cli-agent-chat")
+    let app_menu = SubmenuBuilder::new(app, "Beckwell")
         .about(None)
         .separator()
         .item(&install_cli)
@@ -509,8 +509,8 @@ fn install_cli(app_handle: AppHandle) {
     use tauri_plugin_dialog::{DialogExt, MessageDialogKind};
     std::thread::spawn(move || {
         let (kind, title, message) = match cli::install_cli() {
-            Ok(installed) => (MessageDialogKind::Info, "Installed cli-agent-chat CLI", installed),
-            Err(e) => (MessageDialogKind::Error, "Failed to install cli-agent-chat CLI", e),
+            Ok(installed) => (MessageDialogKind::Info, "Installed beckwell CLI", installed),
+            Err(e) => (MessageDialogKind::Error, "Failed to install beckwell CLI", e),
         };
         app_handle.dialog().message(message).title(title).kind(kind).show(|_| {});
     });
@@ -528,11 +528,11 @@ fn show_window_after_timeout(window: tauri::WebviewWindow) {
 }
 
 // 設定ファイルを読み込む。ファイルが無い・空の時は既定値。
-// 環境変数 CLI_AGENT_CHAT_CONFIG があれば、そのパスを読む (普段の設定を書き換えずに試すため)
+// 環境変数 BECKWELL_CONFIG があれば、そのパスを読む (普段の設定を書き換えずに試すため)
 pub(crate) fn load_config() -> Result<Config, String> {
-    let path = std::env::var_os("CLI_AGENT_CHAT_CONFIG")
+    let path = std::env::var_os("BECKWELL_CONFIG")
         .map(std::path::PathBuf::from)
-        .or_else(|| dirs::home_dir().map(|home| home.join(".config").join("cli-agent-chat").join("config.yaml")));
+        .or_else(|| dirs::home_dir().map(|home| home.join(".config").join("beckwell").join("config.yaml")));
     let Some(path) = path else {
         return Ok(Config::default());
     };

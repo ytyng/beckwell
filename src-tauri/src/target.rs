@@ -226,7 +226,7 @@ fn launch_script(working_directory: Option<&str>, argv: &[String]) -> String {
         "s=\"", login_shell!(), "\"\n",
         "if \"$s\" -lic ': >&3' </dev/null; then f=-lic\n",
         "elif \"$s\" -lc ': >&3' </dev/null; then f=-lc\n",
-        "else echo \"cli-agent-chat: the login shell $s cannot start the command\" >&4; exit 1\n",
+        "else echo \"beckwell: the login shell $s cannot start the command\" >&4; exit 1\n",
         "fi\n",
         "exec \"$s\" \"$f\" 'cd -- \"$1\" 2>&4 || exit 1; shift; exec \"$@\" 0<&5 1>&3 2>&4 3>&- 4>&- 5<&-' sh \"$PWD\"",
     ));
@@ -421,7 +421,7 @@ mod tests {
     #[test]
     fn launch_script_runs_argv_and_hides_rc_output() {
         // Arrange: rc ファイルの代わりに、標準出力と標準エラーへ書いてから argv を exec する偽のシェルを使う
-        let dir = std::env::temp_dir().join(format!("cli-agent-chat-test-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("beckwell-test-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         // macOS の一時ディレクトリはシンボリックリンクの先にあるので、pwd -P と比べられる形にしておく
         let dir = std::fs::canonicalize(&dir).unwrap();
@@ -459,7 +459,7 @@ mod tests {
     #[test]
     fn launch_script_works_with_real_login_shells() {
         // Arrange: rc ファイルの無い HOME を使い、利用者の rc に左右されないようにする
-        let home = std::env::temp_dir().join(format!("cli-agent-chat-home-{}", std::process::id()));
+        let home = std::env::temp_dir().join(format!("beckwell-home-{}", std::process::id()));
         std::fs::create_dir_all(&home).unwrap();
         let shells: Vec<&str> = ["/bin/zsh", "/bin/bash", "/bin/dash", "/bin/sh"]
             .into_iter()
@@ -482,7 +482,7 @@ mod tests {
         for shell in shells {
             // Act
             let ok = run(shell, &["sh", "-c", "printf out; printf err >&2"]);
-            let missing = run(shell, &["cli-agent-chat-no-such-command"]);
+            let missing = run(shell, &["beckwell-no-such-command"]);
 
             // Assert: 出力はそのまま届き、コマンドが無い時は理由が標準エラーに出る
             assert_eq!(String::from_utf8_lossy(&ok.stdout), "out", "stdout with {}", shell);
@@ -508,7 +508,7 @@ mod tests {
     #[test]
     fn launch_script_fails_when_working_directory_is_missing() {
         // Arrange
-        let script = launch_script(Some("/nonexistent/cli-agent-chat"), &strings(&["echo", "started"]));
+        let script = launch_script(Some("/nonexistent/beckwell"), &strings(&["echo", "started"]));
 
         // Act
         let output = Command::new("sh").arg("-c").arg(&script).output().unwrap();
@@ -522,10 +522,10 @@ mod tests {
     #[test]
     fn pipe_command_finds_local_command_through_interactive_login_shell() {
         // Arrange: 対話シェルの rc (.zshrc) でだけ PATH を通す HOME を作る
-        let home = std::env::temp_dir().join(format!("cli-agent-chat-pipe-{}", std::process::id()));
+        let home = std::env::temp_dir().join(format!("beckwell-pipe-{}", std::process::id()));
         let bin = home.join("bin");
         std::fs::create_dir_all(&bin).unwrap();
-        let tool = bin.join("cli-agent-chat-test-tool");
+        let tool = bin.join("beckwell-test-tool");
         std::fs::write(&tool, "#!/bin/sh\nprintf 'tool:%s' \"$1\"\n").unwrap();
         #[cfg(unix)]
         {
@@ -538,7 +538,7 @@ mod tests {
         }
 
         // Act
-        let output = pipe_command(&Target::local(None), None, &strings(&["cli-agent-chat-test-tool", "a b"]))
+        let output = pipe_command(&Target::local(None), None, &strings(&["beckwell-test-tool", "a b"]))
             .env_clear()
             .env("HOME", &home)
             .env("SHELL", "/bin/zsh")
@@ -554,7 +554,7 @@ mod tests {
 
     // .zshrc でだけ PATH を通し、cd と標準入力の読み取りも行う HOME。bin に置いたコマンドが PATH から見つかる
     fn home_with_interfering_rc(name: &str, commands: &[(&str, &str)]) -> std::path::PathBuf {
-        let home = std::env::temp_dir().join(format!("cli-agent-chat-{}-{}", name, std::process::id()));
+        let home = std::env::temp_dir().join(format!("beckwell-{}-{}", name, std::process::id()));
         let bin = home.join("bin");
         std::fs::create_dir_all(&bin).unwrap();
         for (command, body) in commands {
@@ -775,7 +775,7 @@ mod tests {
     #[test]
     fn remote_pty_script_runs_agent_then_login_shell_in_working_directory() {
         // Arrange: 呼ばれた時のディレクトリと引数を記録するだけの偽のシェル
-        let dir = std::env::temp_dir().join(format!("cli-agent-chat-pty-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("beckwell-pty-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let dir = std::fs::canonicalize(&dir).unwrap();
         let log = dir.join("log");
@@ -804,7 +804,7 @@ mod tests {
         let with_agent = run(Some(here), Agent::Claude);
         let shell_only = run(Some(here), Agent::Shell);
         let without_directory = run(None, Agent::Codex);
-        let missing_directory = run(Some("/nonexistent/cli-agent-chat"), Agent::Claude);
+        let missing_directory = run(Some("/nonexistent/beckwell"), Agent::Claude);
 
         // Assert
         assert_eq!(with_agent, (true, format!("{0}|-lic claude\n{0}|-l\n", here)));

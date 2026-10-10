@@ -16,7 +16,7 @@ pub fn image_extension(path: &Path) -> Option<String> {
 }
 
 fn attachments_dir() -> PathBuf {
-    std::env::temp_dir().join("cli-agent-chat").join("attachments")
+    std::env::temp_dir().join("beckwell").join("attachments")
 }
 
 // 置き場所の 1 階層を、自分だけが読める権限で作る。既にあるものは symlink でなく自分のものであることを確かめ、
@@ -52,7 +52,7 @@ fn ensure_private_dir(dir: &Path) -> Result<(), String> {
     }
 }
 
-// temp_dir の下の 2 階層 (cli-agent-chat / attachments) を順に確かめる。recursive な create_dir_all だと親を検査できない
+// temp_dir の下の 2 階層 (beckwell / attachments) を順に確かめる。recursive な create_dir_all だと親を検査できない
 fn ensure_dir(dir: &Path) -> Result<(), String> {
     let parent = dir.parent().ok_or_else(|| format!("{} has no parent", dir.display()))?;
     ensure_private_dir(parent)?;
@@ -133,7 +133,7 @@ mod tests {
     use super::*;
 
     fn fixture(name: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!("cli-agent-chat-attachments-{}-{}", name, std::process::id()));
+        let dir = std::env::temp_dir().join(format!("beckwell-attachments-{}-{}", name, std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         dir
     }

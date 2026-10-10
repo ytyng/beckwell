@@ -133,7 +133,7 @@ mod tests {
 
     // 記録のディレクトリを持つ設定ディレクトリと、作業ディレクトリを作る
     fn fixture(name: &str) -> (std::path::PathBuf, std::path::PathBuf, std::path::PathBuf) {
-        let root = std::env::temp_dir().join(format!("cli-agent-chat-sessions-{}-{}", name, std::process::id()));
+        let root = std::env::temp_dir().join(format!("beckwell-sessions-{}-{}", name, std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         let work = root.join("work.dir");
         std::fs::create_dir_all(&work).unwrap();

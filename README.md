@@ -1,6 +1,8 @@
-# CLI Agent Chat
+# Beckwell
 
 Claude Code などの CLI エージェントを使いやすくするための Tauri アプリケーションです。
+
+名前は "at one's beck and call" (呼べばすぐ来る) から取っています。
 
 ## 概要
 
@@ -16,7 +18,7 @@ Claude Code などの CLI エージェントを使いやすくするための Ta
 - **ダークテーマ**: 起動時の白フラッシュなし
 - **Tailwind CSS 4 によるモダンな UI**
 - **シングルインスタンス**: 複数起動を防止し、既存のウィンドウを前面に表示
-- **コマンドライン**: `cli-agent-chat -p "メッセージ"` で、入力欄にメッセージを入れたタブを開く
+- **コマンドライン**: `beckwell -p "メッセージ"` で、入力欄にメッセージを入れたタブを開く
 - **動的なリサイズ対応**: ResizeObserver によるターミナルサイズの自動調整
 
 ## 技術スタック
@@ -62,7 +64,7 @@ pnpm tauri dev
 pnpm tauri build
 ```
 
-手元で常用する `.app` は、`pnpm local-deploy` でビルド・署名して `/Applications` に置きます (Developer ID の証明書が必要です)。置き場所が変わるので、メニューの Install cli-agent-chat CLI をやり直してください。
+手元で常用する `.app` は、`pnpm local-deploy` でビルド・署名して `/Applications` に置きます (Developer ID の証明書が必要です)。置き場所が変わるので、メニューの Install beckwell CLI をやり直してください。
 
 ### テスト
 
@@ -89,7 +91,7 @@ cd src-tauri && cargo test   # Rust のユニットテスト
 ## プロジェクト構造
 
 ```
-cli-agent-chat/
+beckwell/
 ├── src/                      # フロントエンドのソースコード
 │   ├── routes/              # SvelteKit のルート
 │   │   ├── +page.svelte    # メインページ (タブ・ターミナル用の入力エリア)
@@ -185,14 +187,14 @@ Agent に Claude / Codex を選ぶと、そのコマンドを実行します (�
 
 ### コマンドライン
 
-メニューの cli-agent-chat → Install cli-agent-chat CLI で、`/usr/local/bin/cli-agent-chat` にアプリの実行ファイルへの symlink を作ります (書き込めない時は管理者のパスワードを尋ねます)。`.app` を移動したら、もう一度インストールしてください。
+メニューの Beckwell → Install beckwell CLI で、`/usr/local/bin/beckwell` にアプリの実行ファイルへの symlink を作ります (書き込めない時は管理者のパスワードを尋ねます)。`.app` を移動したら、もう一度インストールしてください。
 
 ```bash
-cli-agent-chat                                   # ウィンドウを前面に出すだけ
-cli-agent-chat -p "この PR をレビューして"          # 新しいタブを開き、入力欄にメッセージを入れる
-git diff | cli-agent-chat                        # 標準入力の内容をメッセージにする
-cli-agent-chat -t --target amedeo --agent codex  # 入力欄が空の新しいタブを開く
-cli-agent-chat -p "ls -la" --mode terminal --agent shell
+beckwell                                   # ウィンドウを前面に出すだけ
+beckwell -p "この PR をレビューして"          # 新しいタブを開き、入力欄にメッセージを入れる
+git diff | beckwell                        # 標準入力の内容をメッセージにする
+beckwell -t --target amedeo --agent codex  # 入力欄が空の新しいタブを開く
+beckwell -p "ls -la" --mode terminal --agent shell
 ```
 
 | オプション | 内容 |
@@ -214,14 +216,14 @@ cli-agent-chat -p "ls -la" --mode terminal --agent shell
 以下の場所に設定ファイルを配置できます:
 
 ```
-${HOME}/.config/cli-agent-chat/config.yaml
+${HOME}/.config/beckwell/config.yaml
 ```
 
 ### 設定例
 
 ```yaml
 # ローカルのシェルのターミナルタブを開いた時に自動実行するコマンド
-startupCommand: echo "Hello, CLI Agent Chat!"
+startupCommand: echo "Hello, Beckwell!"
 
 # ローカルのチャットタブで claude を起動するディレクトリ
 workingDirectory: ~/workspace/my-project

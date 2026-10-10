@@ -1,8 +1,8 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
-  "productName": "cli-agent-chat",
-  "version": "0.17.0",
-  "identifier": "com.ytyng.cli-agent-chat",
+  "productName": "Beckwell",
+  "version": "0.18.0",
+  "identifier": "com.ytyng.beckwell",
   "build": {
     "beforeDevCommand": "pnpm dev",
     "devUrl": "http://localhost:1420",
@@ -12,7 +12,7 @@
   "app": {
     "windows": [
       {
-        "title": "cli-agent-chat",
+        "title": "Beckwell",
         "width": 700,
         "height": 700,
         "visible": false,
