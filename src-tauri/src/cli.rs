@@ -14,7 +14,7 @@ const USAGE: &str = "\
 Usage: beckwell [options] [DIRECTORY]
 
 Without options, brings the window to the front.
-DIRECTORY with --new-tab sets the working directory (relative to the caller).
+DIRECTORY with --new-tab sets the local working directory (relative to the caller).
 
 Options:
   -p, --preset-message <TEXT>  Open a new tab with TEXT in the message input
@@ -135,6 +135,9 @@ pub fn resolve_request(
     if matches!(mode, TabMode::Chat) && agent == Agent::Shell {
         return Err("--agent shell can be used only with --mode terminal".to_string());
     }
+    if target_name != target::LOCAL_TARGET && options.cwd.is_some() {
+        return Err("DIRECTORY is supported only for --target local; configure workingDirectory for remote targets".to_string());
+    }
     if target_name != target::LOCAL_TARGET {
         let found = targets()?
             .into_iter()
@@ -146,9 +149,6 @@ pub fn resolve_request(
         .cwd
         .as_ref()
         .map(|cwd| {
-            if target_name != target::LOCAL_TARGET {
-                return Ok(cwd.clone());
-            }
             let path = PathBuf::from(target::expand_home(cwd));
             let path = path.canonicalize().map_err(|e| format!("Invalid working directory {}: {}", cwd, e))?;
             if !path.is_dir() {
@@ -525,6 +525,7 @@ mod tests {
         assert!(resolve(&["-t", "--agent", "shell"]).is_err());
         assert!(resolve(&["-t", "--target", "york", "--mode", "terminal", "--agent", "shell"]).is_ok());
         assert!(resolve(&["-p", "hi", "--target", "york"]).is_ok());
+        assert!(resolve(&["--new-tab", ".", "--target", "york"]).is_err());
         // 設定が読めない時、ローカル以外はその理由で失敗する
         let broken = resolve_request(&parse_args(args(&["-t", "--target", "york"])).unwrap(), || {
             Err("broken config.yaml".to_string())
@@ -540,7 +541,7 @@ mod tests {
             mode: TabMode::Terminal,
             agent: Agent::Shell,
             message: Some("--agent=codex\nline 2 = x".to_string()),
-            cwd: Some("/workspace/my project".to_string()),
+            cwd: None,
         };
 
         // Act
