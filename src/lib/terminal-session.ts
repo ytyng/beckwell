@@ -181,8 +181,8 @@ export class TerminalSession {
 
   // Rust 側でシェルを起動する。以後の入力は起動完了を待ってから送られる。
   // invoke はキューの continuation に乗せず同期的に投げ、以後の入力をその後ろに並べる
-  start(generation: number, target: string, agent: Agent): Promise<void> {
-    const started = invoke('start_shell', { id: this.id, generation, target, agent }).then(async () => {
+  start(generation: number, target: string, agent: Agent, cwd?: string): Promise<void> {
+    const started = invoke('start_shell', { id: this.id, generation, target, agent, cwd }).then(async () => {
       // 起動前に飛んだ terminal_resize は未登録のセッション宛てで捨てられているので、現在のサイズを送り直す。
       // ここで失敗してもシェルは動いているので、起動失敗にはしない
       if (this.terminal) {
