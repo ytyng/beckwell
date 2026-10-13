@@ -11,9 +11,10 @@ use crate::TabMode;
 pub const CLI_LINK_PATH: &str = "/usr/local/bin/beckwell";
 
 const USAGE: &str = "\
-Usage: beckwell [options]
+Usage: beckwell [options] [DIRECTORY]
 
 Without options, brings the window to the front.
+DIRECTORY with --new-tab sets the local working directory (relative to the caller).
 
 Options:
   -p, --preset-message <TEXT>  Open a new tab with TEXT in the message input
@@ -33,6 +34,7 @@ pub struct Options {
     pub help: bool,
     pub new_tab: bool,
     pub message: Option<String>,
+    pub cwd: Option<String>,
     pub target: Option<String>,
     pub mode: Option<TabMode>,
     pub agent: Option<Agent>,
@@ -55,6 +57,7 @@ pub struct TabRequest {
     pub mode: TabMode,
     pub agent: Agent,
     pub message: Option<String>,
+    pub cwd: Option<String>,
 }
 
 // フロントが受け取る前に届いた要求 (起動時の引数と、起動済みのインスタンスに渡された引数)
@@ -75,20 +78,25 @@ pub fn parse_args<I: IntoIterator<Item = String>>(args: I) -> Result<Options, St
         match name.as_str() {
             "-h" | "--help" => options.help = true,
             "-t" | "--new-tab" => options.new_tab = true,
-            "-p" | "--preset-message" | "--target" | "--mode" | "--agent" => {
+            "-p" | "--preset-message" | "--target" | "--mode" | "--agent" | "--cwd" => {
                 let value = match inline_value {
                     Some(value) => value,
                     None => args.next().ok_or_else(|| format!("{} requires a value", name))?,
                 };
                 match name.as_str() {
+                    "--cwd" => options.cwd = Some(value),
                     "--target" => options.target = Some(value),
                     "--mode" => options.mode = Some(parse_mode(&value)?),
                     "--agent" => options.agent = Some(parse_agent(&value)?),
                     _ => options.message = Some(value),
                 }
             }
+            _ if !arg.starts_with('-') && options.cwd.is_none() => options.cwd = Some(arg),
             _ => return Err(format!("Unknown argument: {}", arg)),
         }
+    }
+    if options.cwd.is_some() && !options.new_tab {
+        return Err("DIRECTORY requires --new-tab".to_string());
     }
     Ok(options)
 }
@@ -127,6 +135,9 @@ pub fn resolve_request(
     if matches!(mode, TabMode::Chat) && agent == Agent::Shell {
         return Err("--agent shell can be used only with --mode terminal".to_string());
     }
+    if target_name != target::LOCAL_TARGET && options.cwd.is_some() {
+        return Err("DIRECTORY is supported only for --target local; configure workingDirectory for remote targets".to_string());
+    }
     if target_name != target::LOCAL_TARGET {
         let found = targets()?
             .into_iter()
@@ -134,11 +145,24 @@ pub fn resolve_request(
             .ok_or_else(|| format!("Target \"{}\" is not defined in config.yaml", target_name))?;
         found.check_agent(agent)?;
     }
+    let cwd = options
+        .cwd
+        .as_ref()
+        .map(|cwd| {
+            let path = PathBuf::from(target::expand_home(cwd));
+            let path = path.canonicalize().map_err(|e| format!("Invalid working directory {}: {}", cwd, e))?;
+            if !path.is_dir() {
+                return Err(format!("Not a directory: {}", cwd));
+            }
+            Ok(path.to_string_lossy().into_owned())
+        })
+        .transpose()?;
     Ok(Some(TabRequest {
         target: target_name,
         mode,
         agent,
         message: options.message.clone(),
+        cwd,
     }))
 }
 
@@ -148,8 +172,16 @@ fn configured_targets() -> Result<Vec<Target>, String> {
 
 // 起動したインスタンスが受け取った引数 (自分の起動時の引数、または 2 つ目のプロセスから渡されたもの)
 // からタブの要求を作る。クライアントが検証済みのはずなので、ここでの失敗はログに出して捨てる
-pub fn request_from_args(args: Vec<String>) -> Option<TabRequest> {
-    let resolved = parse_args(args).and_then(|options| resolve_request(&options, configured_targets));
+pub fn request_from_args(args: Vec<String>, caller_cwd: Option<&str>) -> Option<TabRequest> {
+    let resolved = parse_args(args).and_then(|mut options| {
+        if options.target.as_deref().unwrap_or(target::LOCAL_TARGET) == target::LOCAL_TARGET {
+            if let (Some(cwd), Some(base)) = (&options.cwd, caller_cwd) {
+                let path = PathBuf::from(target::expand_home(cwd));
+                options.cwd = Some(Path::new(base).join(path).to_string_lossy().into_owned());
+            }
+        }
+        resolve_request(&options, configured_targets)
+    });
     resolved.unwrap_or_else(|e| {
         eprintln!("Ignored command line arguments: {}", e);
         None
@@ -161,8 +193,8 @@ pub fn push_request(app: &AppHandle, request: TabRequest) {
 }
 
 // 2 つ目のプロセスが起動された時 (single-instance のコールバック)
-pub fn handle_second_instance(app: &AppHandle, args: Vec<String>) {
-    if let Some(request) = request_from_args(args.into_iter().skip(1).collect()) {
+pub fn handle_second_instance(app: &AppHandle, args: Vec<String>, cwd: &str) {
+    if let Some(request) = request_from_args(args.into_iter().skip(1).collect(), Some(cwd)) {
         push_request(app, request);
         let _ = app.emit("cli_request", ());
     }
@@ -255,6 +287,9 @@ fn request_args(request: &TabRequest) -> Vec<String> {
         format!("--mode={}", mode_name(request.mode)),
         format!("--agent={}", agent_name(request.agent)),
     ];
+    if let Some(cwd) = &request.cwd {
+        args.push(format!("--cwd={}", cwd));
+    }
     if let Some(message) = &request.message {
         args.push(format!("--preset-message={}", message));
     }
@@ -415,6 +450,7 @@ mod tests {
                 help: false,
                 new_tab: true,
                 message: Some("hello".to_string()),
+                cwd: None,
                 target: Some("york".to_string()),
                 mode: Some(TabMode::Terminal),
                 agent: Some(Agent::Codex),
@@ -473,6 +509,7 @@ mod tests {
                 mode: TabMode::Chat,
                 agent: Agent::Claude,
                 message: None,
+                cwd: None,
             })
         );
     }
@@ -488,6 +525,7 @@ mod tests {
         assert!(resolve(&["-t", "--agent", "shell"]).is_err());
         assert!(resolve(&["-t", "--target", "york", "--mode", "terminal", "--agent", "shell"]).is_ok());
         assert!(resolve(&["-p", "hi", "--target", "york"]).is_ok());
+        assert!(resolve(&["--new-tab", ".", "--target", "york"]).is_err());
         // 設定が読めない時、ローカル以外はその理由で失敗する
         let broken = resolve_request(&parse_args(args(&["-t", "--target", "york"])).unwrap(), || {
             Err("broken config.yaml".to_string())
@@ -503,6 +541,7 @@ mod tests {
             mode: TabMode::Terminal,
             agent: Agent::Shell,
             message: Some("--agent=codex\nline 2 = x".to_string()),
+            cwd: None,
         };
 
         // Act
@@ -511,6 +550,37 @@ mod tests {
 
         // Assert
         assert_eq!(resolved, Some(request));
+    }
+
+    #[test]
+    fn new_tab_resolves_dot_to_callers_directory() {
+        let options = parse_args(args(&["--new-tab", "."])).unwrap();
+        let request = resolve_request(&options, || Ok(vec![])).unwrap().unwrap();
+        let expected = std::env::current_dir().unwrap().canonicalize().unwrap();
+        assert_eq!(request.cwd.as_deref(), expected.to_str());
+        let forwarded = parse_args(request_args(&request)).unwrap();
+        assert_eq!(resolve_request(&forwarded, || Ok(vec![])).unwrap(), Some(request));
+    }
+
+    #[test]
+    fn second_instance_resolves_relative_path_from_caller() {
+        // Arrange: アプリと呼び出し元の cwd が違う
+        let base = std::env::temp_dir().canonicalize().unwrap();
+
+        // Act
+        let request = request_from_args(args(&["--new-tab", "."]), base.to_str()).unwrap();
+
+        // Assert
+        assert_eq!(request.cwd.as_deref(), base.to_str());
+    }
+
+    #[test]
+    fn new_tab_rejects_missing_directory_and_multiple_paths() {
+        assert!(parse_args(args(&["--new-tab", ".", "."])).is_err());
+        let options = parse_args(args(&["--new-tab", "/beckwell-missing-directory"])).unwrap();
+        assert!(resolve_request(&options, || Ok(vec![])).is_err());
+        let options = parse_args(args(&["--new-tab", "Cargo.toml"])).unwrap();
+        assert!(resolve_request(&options, || Ok(vec![])).is_err());
     }
 
     #[test]

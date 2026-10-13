@@ -176,6 +176,7 @@ async fn start_shell(
     generation: u64,
     target: Option<String>,
     agent: Option<target::Agent>,
+    cwd: Option<String>,
     app_handle: AppHandle,
 ) -> Result<(), String> {
     let state = app_handle.state::<AppState>();
@@ -191,7 +192,7 @@ async fn start_shell(
         sessions.highest_tab_id = sessions.highest_tab_id.max(id);
     }
 
-    spawn_shell(id, generation, target, agent.unwrap_or(target::Agent::Shell), &app_handle).await
+    spawn_shell(id, generation, target, agent.unwrap_or(target::Agent::Shell), cwd, &app_handle).await
 }
 
 async fn spawn_shell(
@@ -199,12 +200,17 @@ async fn spawn_shell(
     generation: u64,
     target: Option<String>,
     agent: target::Agent,
+    cwd: Option<String>,
     app_handle: &AppHandle,
 ) -> Result<(), String> {
     let state = app_handle.state::<AppState>();
 
-    let (target, config) = resolve_target(target.as_deref())?;
+    let (mut target, config) = resolve_target(target.as_deref())?;
     target.check_agent(agent)?;
+    let explicit_cwd = cwd.is_some();
+    if explicit_cwd {
+        target.working_directory = agent_process::resolve_cwd(&target, cwd)?;
+    }
 
     // PTY システムを初期化
     let pty_system = portable_pty::native_pty_system();
@@ -224,6 +230,11 @@ async fn spawn_shell(
 
     // シェルコマンドを構築
     let mut cmd = target::pty_command(&target, agent);
+    if explicit_cwd && target.is_local() {
+        if let Some(directory) = &target.working_directory {
+            cmd.cwd(directory);
+        }
+    }
 
     // 環境変数を設定
     cmd.env("TERM", "xterm-256color");
@@ -243,7 +254,9 @@ async fn spawn_shell(
     let (input_tx, input_rx) = mpsc::sync_channel::<Vec<u8>>(INPUT_QUEUE_CAPACITY);
 
     // ローカルでは、選んだエージェントのコマンドか startupCommand を最初の入力として送る
-    if let Some(input) = target::pty_initial_input(&target, agent, config.startup_command.as_deref()) {
+    // rc が cd していても、コマンドを実行する前に CLI で指定した cwd に戻す。
+    let initial_cwd = explicit_cwd.then_some(target.working_directory.as_deref()).flatten();
+    if let Some(input) = target::pty_initial_input(&target, agent, config.startup_command.as_deref(), initial_cwd) {
         let _ = input_tx.send(format!("{}\n", input).into_bytes());
     }
 
@@ -604,11 +617,11 @@ pub fn run() {
         std::process::exit(cli::run_client());
     }
     // 起動済みのインスタンスがあれば、この引数は single-instance がそちらへ渡し、ここで使われずに終わる
-    let initial_request = cli::request_from_args(std::env::args().skip(1).collect());
+    let initial_request = cli::request_from_args(std::env::args().skip(1).collect(), None);
 
     tauri::Builder::default()
-        .plugin(tauri_plugin_single_instance::init(|app, args, _cwd| {
-            cli::handle_second_instance(app, args);
+        .plugin(tauri_plugin_single_instance::init(|app, args, cwd| {
+            cli::handle_second_instance(app, args, &cwd);
         }))
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_dialog::init())

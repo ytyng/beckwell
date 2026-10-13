@@ -342,13 +342,23 @@ pub fn pty_command(target: &Target, agent: Agent) -> CommandBuilder {
 // ローカルのシェルが開いた後に、最初の入力として送るコマンド行。
 // startupCommand は素のシェル用で、エージェントを選んだ時はそのコマンドだけを実行する。
 // リモートでは pty_command が起動時のコマンドとして渡すので、何も送らない
-pub fn pty_initial_input(target: &Target, agent: Agent, startup_command: Option<&str>) -> Option<String> {
+pub fn pty_initial_input(target: &Target, agent: Agent, startup_command: Option<&str>, cwd: Option<&str>) -> Option<String> {
     if !target.is_local() {
         return None;
     }
-    match agent.command() {
+    let input = match agent.command() {
         Some(command) => Some(command.to_string()),
         None => startup_command.map(|c| c.to_string()),
+    };
+    match cwd {
+        Some(directory) => {
+            let cd = format!("cd -- {}", sh_quote(directory));
+            Some(match input {
+                Some(input) => format!("{} && {}", cd, input),
+                None => cd,
+            })
+        }
+        None => input,
     }
 }
 
@@ -765,11 +775,29 @@ mod tests {
         let remote = kubernetes_target();
 
         // Act / Assert
-        assert_eq!(pty_initial_input(&local, Agent::Shell, Some("echo hi")), Some("echo hi".to_string()));
-        assert_eq!(pty_initial_input(&local, Agent::Shell, None), None);
-        assert_eq!(pty_initial_input(&local, Agent::Claude, Some("echo hi")), Some("claude".to_string()));
-        assert_eq!(pty_initial_input(&remote, Agent::Codex, Some("echo hi")), None);
-        assert_eq!(pty_initial_input(&remote, Agent::Shell, Some("echo hi")), None);
+        assert_eq!(pty_initial_input(&local, Agent::Shell, Some("echo hi"), None), Some("echo hi".to_string()));
+        assert_eq!(pty_initial_input(&local, Agent::Shell, None, None), None);
+        assert_eq!(pty_initial_input(&local, Agent::Claude, Some("echo hi"), None), Some("claude".to_string()));
+        assert_eq!(pty_initial_input(&remote, Agent::Codex, Some("echo hi"), None), None);
+        assert_eq!(pty_initial_input(&remote, Agent::Shell, Some("echo hi"), None), None);
+    }
+
+    #[test]
+    fn pty_initial_input_restores_explicit_directory_before_agent() {
+        // Arrange: rc ファイルが移動した後のシェルを再現する
+        let local = Target::local(None);
+        let directory = std::env::temp_dir().canonicalize().unwrap();
+        let directory = directory.to_str().unwrap();
+
+        // Act: エージェントの代わりに pwd を実行する
+        let input = pty_initial_input(&local, Agent::Shell, Some("pwd"), Some(directory)).unwrap();
+        let output = Command::new("/bin/sh").args(["-c", &input]).current_dir("/").output().unwrap();
+
+        // Assert
+        assert!(output.status.success());
+        assert_eq!(String::from_utf8_lossy(&output.stdout).trim(), directory);
+        assert_eq!(pty_initial_input(&local, Agent::Codex, None, Some("/a b")), Some("cd -- '/a b' && codex".to_string()));
+        assert_eq!(pty_initial_input(&local, Agent::Shell, None, Some("/a b")), Some("cd -- '/a b'".to_string()));
     }
 
     #[test]

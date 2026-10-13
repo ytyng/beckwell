@@ -15,9 +15,9 @@
   type TabKind = 'launcher' | 'chat' | 'terminal';
   // agent はチャットタブで起動するエージェント (ほかの種類のタブでは使わない)。
   // presetMessage はチャットタブの入力欄に最初から入れておく文字 (コマンドラインの --preset-message)
-  type TabInfo = { id: number; title: string; kind: TabKind; target: string; agent: ChatAgent; presetMessage?: string };
+  type TabInfo = { id: number; title: string; kind: TabKind; target: string; agent: ChatAgent; presetMessage?: string; cwd?: string };
   // コマンドラインから開くよう求められたタブ (Rust の cli::TabRequest)
-  type CliTabRequest = TabSpec & { message: string | null };
+  type CliTabRequest = TabSpec & { message: string | null; cwd: string | null };
   // startPromise: start_shell が登録を終える前に close_shell を送ると空振りして孤児 PTY が残るため、閉じる時に待つ
   type TerminalResources = { terminal: TerminalSession; editorSession: any; startPromise: Promise<void> };
 
@@ -66,18 +66,18 @@
     addTab({ id, title: 'New Tab', kind: 'launcher', target: LOCAL_TARGET, agent: 'claude' });
   }
 
-  function openTab(spec: TabSpec, replaceId?: number, message?: string) {
-    if (spec.mode === 'chat') createChatTab(spec.target, spec.agent === 'codex' ? 'codex' : 'claude', replaceId, message);
-    else createTerminalTab(spec.target, spec.agent, replaceId, message);
+  function openTab(spec: TabSpec, replaceId?: number, message?: string, cwd?: string) {
+    if (spec.mode === 'chat') createChatTab(spec.target, spec.agent === 'codex' ? 'codex' : 'claude', replaceId, message, cwd);
+    else createTerminalTab(spec.target, spec.agent, replaceId, message, cwd);
   }
 
-  function createChatTab(target: string, agent: ChatAgent, replaceId?: number, presetMessage?: string) {
+  function createChatTab(target: string, agent: ChatAgent, replaceId?: number, presetMessage?: string, cwd?: string) {
     if (!ready) return;
     const id = nextTabId++;
-    addTab({ id, title: target === LOCAL_TARGET ? `Chat ${id}` : target, kind: 'chat', target, agent, presetMessage }, replaceId);
+    addTab({ id, title: target === LOCAL_TARGET ? `Chat ${id}` : target, kind: 'chat', target, agent, presetMessage, cwd }, replaceId);
   }
 
-  async function createTerminalTab(target: string = LOCAL_TARGET, agent: Agent = 'shell', replaceId?: number, presetMessage = '') {
+  async function createTerminalTab(target: string = LOCAL_TARGET, agent: Agent = 'shell', replaceId?: number, presetMessage = '', cwd?: string) {
     if (!ready) return;
     const id = nextTabId++;
     const terminal = new TerminalSession(id, terminalHost);
@@ -88,7 +88,7 @@
 
     // xterm の open (モジュール読み込み) を待たずに Rust へ起動を投げる。
     // open 前に届いた出力は TerminalSession が溜めておく
-    const startPromise = terminal.start(shellGeneration, target, agent);
+    const startPromise = terminal.start(shellGeneration, target, agent, cwd);
     terminalResources.set(id, { terminal, editorSession, startPromise });
     // ID は単調増加なので、閉じたタブの番号が再利用されず表示名が重複しない
     addTab({ id, title: target === LOCAL_TARGET ? `Tab ${id}` : target, kind: 'terminal', target, agent: 'claude' }, replaceId);
@@ -112,7 +112,7 @@
   }
 
   function openCliRequest(request: CliTabRequest) {
-    openTab(request, undefined, request.message ?? undefined);
+    openTab(request, undefined, request.message ?? undefined, request.cwd ?? undefined);
   }
 
   // 要求は Rust が溜めていて、取り出すと消える。通知 (cli_request) が何度届いても、同じタブを二重に開かない
@@ -444,6 +444,7 @@
           target={tab.target}
           agent={tab.agent}
           presetMessage={tab.presetMessage}
+          initialCwd={tab.cwd}
           generation={agentGeneration}
           allocateProcessId={() => nextAgentProcessId++}
           onTitleChange={(title) => setTabTitle(tab.id, title)}

@@ -255,10 +255,11 @@ Tauri 標準メニューの Cmd+W は「ウィンドウを閉じる」で WebVie
 
 ### コマンドライン
 
-`beckwell [-p TEXT | -t] [--target NAME] [--mode chat|terminal] [--agent claude|codex|shell]`。使い方は README にある。
+`beckwell [-p TEXT | -t] [--target NAME] [--mode chat|terminal] [--agent claude|codex|shell] [DIRECTORY]`。使い方は README にある。
 
+- `--new-tab DIRECTORY` は指定した cwd でタブを開く。ローカルの相対パスはクライアント側で絶対パスに解決してから渡す (`.` は CLI を実行したディレクトリ)。フォルダ引数はローカルだけ。リモートでは接続先の workingDirectory を使う
 - 実行ファイルが symlink 経由で実行された時 (`current_exe()` の最後の要素が symlink。Install beckwell CLI が作る `/usr/local/bin/beckwell`) は、`run()` の先頭でクライアントとして動いて終わる (`cli::run_client`)。引数と config.yaml を検証し、標準入力を `--preset-message` に変え、`open -n <.app> --args ...` で起動させる。`.app` の実行ファイルをシェルから直接動かすと、GUI がターミナルにぶら下がる (閉じると SIGHUP で落ちる) ため
-- 起動済みのインスタンスには、`tauri-plugin-single-instance` が 2 つ目のプロセスの `std::env::args()` だけを渡す。標準入力は渡らないので、クライアントが読んで引数にする。`open` は起動済みのアプリに引数を渡さず前面に出すだけなので、引数がある時は `-n` で新しいプロセスを起動させ、それが plugin 経由で引数を渡して終わる。引数が無い時は `open <.app>` だけ (起動済みなら前面に出す)
+- 起動済みのインスタンスには、`tauri-plugin-single-instance` が 2 つ目のプロセスの引数と cwd を渡す。相対パスはその cwd から解決する。標準入力は渡らないので、クライアントが読んで引数にする。`open` は起動済みのアプリに引数を渡さず前面に出すだけなので、引数がある時は `-n` で新しいプロセスを起動させ、それが plugin 経由で引数を渡して終わる。引数が無い時は `open <.app>` だけ (起動済みなら前面に出す)
 - 標準入力は、`-p` も `-t` も無く、パイプか通常のファイルの時だけ読む。ほかのプログラムから起動されると、閉じられないソケットが標準入力に付いていることがあり (Claude Code の Bash ツールで起きた)、読むと終わらない
 - 引数で渡すので、メッセージは ARG_MAX (macOS は 1MB) 程度まで。超えると `open` が E2BIG で失敗する
 - 受け取った側 (`cli::request_from_args`) は、要求を `CliState` に溜め、`cli_request` イベントで知らせる。フロントは `take_cli_requests` で取り出して開く (取り出すと消えるので、通知が重なっても二重に開かない)。起動時の引数も同じ経路で、フロントは初期化の時に要求があれば、起動時のタブ (`startupTab`) の代わりにそれを開く

@@ -23,13 +23,14 @@
     agent: ChatAgent;
     // 入力欄に最初から入れておく文字
     presetMessage?: string;
+    initialCwd?: string;
     // agent_reset が返した世代。agent_start に添え、再読み込み前のページが送った起動要求と区別させる
     generation: number;
     // プロセス ID はページ全体で採番する (タブをまたいで重複させず、再利用もしない)
     allocateProcessId: () => number;
     onTitleChange: (title: string) => void;
   };
-  let { active, target, agent, presetMessage, generation, allocateProcessId, onTitleChange }: Props = $props();
+  let { active, target, agent, presetMessage, initialCwd, generation, allocateProcessId, onTitleChange }: Props = $props();
   const remote = target !== LOCAL_TARGET;
   const agentLabel = AGENT_LABELS[agent];
   // 起動するとエージェントが報告した一覧に置き換わる (Claude)
@@ -40,7 +41,7 @@
   let items = $state<Item[]>([]);
   // ACE の内容。Send ボタンの活性判定用に change イベントで同期する
   let input = $state('');
-  let cwdInput = $state('');
+  let cwdInput = $state(initialCwd ?? '');
   let model = $state('');
   let busy = $state(false);
   // 中止を求めて、ターンの終わりを待っている間
