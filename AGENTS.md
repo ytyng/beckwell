@@ -137,13 +137,14 @@ Rust (`agent_process.rs`) はエージェントを子プロセスとして起動
 
 | エージェント | 起動するコマンド | 通信 |
 |---|---|---|
-| Claude | `claude -p --input-format stream-json --output-format stream-json --verbose --include-partial-messages --permission-prompt-tool stdio` | stream-json |
+| Claude | `claude -p --input-format stream-json --output-format stream-json --verbose --include-partial-messages --permission-prompt-tool stdio` (ローカルでは `--chrome` も) | stream-json |
 | Codex | `codex app-server` | stdio の JSON-RPC (改行区切り。`jsonrpc` フィールドは無い) |
 
 `ChatTab` は起動のたびに `ChatProtocol` を作り直す (スレッド ID など、プロセスごとの状態を持つため)。`ChatProtocol` に渡す `ChatHost` はプロセス ID を覚えていて、再起動後に届いた前のプロセスの応答では画面の状態を書き換えない。
 
 Claude (`claude.ts`):
 
+- ローカルの接続先では `--chrome` を付ける (`agent_argv`)。`-p` モードでは Claude in Chrome が既定で無効で、付けた時だけ MCP の `claude-in-chrome` が `connected` になり `mcp__claude-in-chrome__*` のツールが載る (2.1.305 で確認)。リモートには手元の Chrome 拡張が届かないので付けない。ターミナルタブは対話セッションなので既定で有効
 - ツールの権限確認は `control_request` (`can_use_tool`) で届き、画面の Allow / Deny から `control_response` を返す。未対応の `control_request` にはエラーを返す (返さないと Claude Code が待ち続ける)
 - 利用者への質問 (`AskUserQuestion`) も `can_use_tool` で届く (`tool_name` が `AskUserQuestion`)。`questions.ts` が `input.questions` を解釈して `question` の項目にし (解釈できなければ普通の `permission` の項目)、画面で選んだ答えを `updatedInput` の `answers` (質問文 → 答え。複数選択は `, ` 区切り、自由記述はその文字) に足して `allow` で返す。Decline は `deny`。単一選択では自由記述が選択肢の代わりになる (両方は送らない)。選択式 (`choice`) のほか、`kind` が `text` / `number` の質問 (入力欄だけ。`number` は `min`..`max` の外では送れない) にも対応している。質問の補助行は `description`、数値の初期値は `defaultValue` (Claude Code 2.1.292 のスキーマ)。中止 (Stop) の時は、返事待ちの質問も Decline で返してから `interrupt` を送る
 
