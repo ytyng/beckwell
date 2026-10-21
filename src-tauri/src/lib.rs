@@ -105,6 +105,9 @@ struct TargetInfo {
     kind: &'static str,
     // その接続先で使えるエージェント
     agents: Vec<target::Agent>,
+    // 権限確認を飛ばして起動する接続先 (新規タブの画面が Yolo の印を出す)
+    #[serde(rename = "skipPermissions")]
+    skip_permissions: bool,
 }
 
 #[derive(Clone, Serialize)]
@@ -592,6 +595,7 @@ async fn get_targets() -> TargetList {
         name: local.name,
         kind: "local",
         agents: local.agents,
+        skip_permissions: local.skip_permissions,
     };
     match load_config().and_then(|config| target::build_targets(&config.targets)) {
         Ok(targets) => TargetList {
@@ -600,6 +604,7 @@ async fn get_targets() -> TargetList {
                     name: t.name.clone(),
                     kind: t.kind(),
                     agents: t.agents.clone(),
+                    skip_permissions: t.skip_permissions,
                 }))
                 .collect(),
             error: None,

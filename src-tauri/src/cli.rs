@@ -432,6 +432,7 @@ mod tests {
             }),
             working_directory: None,
             agents,
+            skip_permissions: false,
         }
     }
 

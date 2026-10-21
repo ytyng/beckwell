@@ -15,6 +15,9 @@ pub struct TargetConfig {
     pub working_directory: Option<String>,
     // その接続先で使えるエージェント (claude / codex)。省略時は両方。入っていないものは新規タブの画面で選べない
     pub agents: Option<Vec<Agent>>,
+    // 権限確認を飛ばしてエージェントを起動する (Claude は --dangerously-skip-permissions、Codex は承認なし・サンドボックスなし)
+    #[serde(default)]
+    pub skip_permissions: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -42,6 +45,7 @@ pub struct Target {
     pub working_directory: Option<String>,
     // この接続先で使えるエージェント (Shell は含めない。Shell は常に開ける)
     pub agents: Vec<Agent>,
+    pub skip_permissions: bool,
 }
 
 impl Target {
@@ -51,6 +55,8 @@ impl Target {
             connection: Connection::Local,
             working_directory,
             agents: ALL_AGENTS.to_vec(),
+            // ローカルは config.yaml の targets に書けないので、手元で権限確認を飛ばす経路は無い
+            skip_permissions: false,
         }
     }
 
@@ -88,12 +94,38 @@ pub enum Agent {
 // 接続先の agents を省略した時に使えるエージェント
 const ALL_AGENTS: [Agent; 2] = [Agent::Claude, Agent::Codex];
 
+// 権限確認を飛ばす時に足す引数。チャットの `codex app-server` にはターミナルの `--dangerously-bypass-approvals-and-sandbox`
+// に当たるフラグが無いので、設定の上書き (-c) で渡す (thread/start の既定の承認方針とサンドボックスになる。codex 0.162 で確認)
+const CLAUDE_SKIP_PERMISSIONS: &[&str] = &["--dangerously-skip-permissions"];
+const CODEX_TERMINAL_SKIP_PERMISSIONS: &[&str] = &["--dangerously-bypass-approvals-and-sandbox"];
+const CODEX_CHAT_SKIP_PERMISSIONS: &[&str] = &["-c", "approval_policy=\"never\"", "-c", "sandbox_mode=\"danger-full-access\""];
+
 impl Agent {
     fn command(self) -> Option<&'static str> {
         match self {
             Agent::Claude => Some("claude"),
             Agent::Codex => Some("codex"),
             Agent::Shell => None,
+        }
+    }
+
+    // ターミナルタブでエージェントを起動するコマンド行 (シェルに打ち込む)
+    fn terminal_command(self, skip_permissions: bool) -> Option<String> {
+        let command = self.command()?;
+        let args: &[&str] = match (self, skip_permissions) {
+            (Agent::Claude, true) => CLAUDE_SKIP_PERMISSIONS,
+            (Agent::Codex, true) => CODEX_TERMINAL_SKIP_PERMISSIONS,
+            _ => &[],
+        };
+        Some(std::iter::once(command).chain(args.iter().copied()).collect::<Vec<_>>().join(" "))
+    }
+
+    // チャットタブで権限確認を飛ばす時に、起動コマンドに足す引数
+    pub fn chat_skip_permissions_args(self) -> &'static [&'static str] {
+        match self {
+            Agent::Claude => CLAUDE_SKIP_PERMISSIONS,
+            Agent::Codex => CODEX_CHAT_SKIP_PERMISSIONS,
+            Agent::Shell => &[],
         }
     }
 }
@@ -170,6 +202,7 @@ pub fn build_targets(configs: &[TargetConfig]) -> Result<Vec<Target>, String> {
             connection,
             working_directory: config.working_directory.clone().filter(|d| !d.trim().is_empty()),
             agents,
+            skip_permissions: config.skip_permissions,
         });
     }
     Ok(targets)
@@ -305,14 +338,14 @@ pub fn pipe_command(target: &Target, working_directory: Option<&str>, argv: &[St
 // 対話ログインシェル経由で実行し、それが終わったらログインシェルに移る。
 // シェルが開いてからコマンドを打ち込む方法は取らない。ssh がパスワードやホスト鍵の確認を尋ねた時、
 // 先に送った入力がその応答として読まれてしまう
-fn remote_pty_script(working_directory: Option<&str>, agent: Agent) -> String {
+fn remote_pty_script(working_directory: Option<&str>, agent: Agent, skip_permissions: bool) -> String {
     let mut script = String::new();
     if let Some(directory) = working_directory {
         script.push_str(&format!("cd -- {} || exit 1\n", cd_argument(directory)));
     }
     script.push_str(concat!("s=\"", login_shell!(), "\"\n"));
-    if let Some(command) = agent.command() {
-        script.push_str(&format!("\"$s\" -lic {}\n", sh_quote(command)));
+    if let Some(command) = agent.terminal_command(skip_permissions) {
+        script.push_str(&format!("\"$s\" -lic {}\n", sh_quote(&command)));
     }
     script.push_str("exec \"$s\" -l");
     script
@@ -324,7 +357,7 @@ pub fn pty_command(target: &Target, agent: Agent) -> CommandBuilder {
     let remote_command = vec![
         "sh".to_string(),
         "-c".to_string(),
-        remote_pty_script(target.working_directory.as_deref(), agent),
+        remote_pty_script(target.working_directory.as_deref(), agent, target.skip_permissions),
     ];
     match connector(target, true, &remote_command) {
         Some(args) => {
@@ -346,8 +379,8 @@ pub fn pty_initial_input(target: &Target, agent: Agent, startup_command: Option<
     if !target.is_local() {
         return None;
     }
-    let input = match agent.command() {
-        Some(command) => Some(command.to_string()),
+    let input = match agent.terminal_command(target.skip_permissions) {
+        Some(command) => Some(command),
         None => startup_command.map(|c| c.to_string()),
     };
     match cwd {
@@ -373,6 +406,7 @@ mod tests {
             kubernetes: None,
             working_directory: None,
             agents: None,
+            skip_permissions: false,
         }
     }
 
@@ -388,6 +422,7 @@ mod tests {
             }),
             working_directory: Some("/workspace".to_string()),
             agents: ALL_AGENTS.to_vec(),
+            skip_permissions: false,
         }
     }
 
@@ -645,6 +680,7 @@ mod tests {
             connection: Connection::Ssh("user@host".to_string()),
             working_directory: None,
             agents: ALL_AGENTS.to_vec(),
+            skip_permissions: false,
         };
         let argument = "it's \"a\" $HOME `id` ; b";
         let command = pipe_command(&target, Some(home.to_str().unwrap()), &strings(&["report", argument]));
@@ -668,6 +704,7 @@ mod tests {
             connection: Connection::Ssh("user@host".to_string()),
             working_directory: None,
             agents: ALL_AGENTS.to_vec(),
+            skip_permissions: false,
         };
         let remote_command = strings(&["sh", "-c", "echo 'a b'"]);
 
@@ -769,6 +806,39 @@ mod tests {
     }
 
     #[test]
+    fn skip_permissions_is_read_per_target_and_off_by_default() {
+        // Arrange
+        let on = TargetConfig { skip_permissions: true, ..ssh_config("a", "host") };
+        let off = ssh_config("b", "host");
+
+        // Act
+        let targets = build_targets(&[on, off]).unwrap();
+
+        // Assert
+        assert!(targets[0].skip_permissions);
+        assert!(!targets[1].skip_permissions);
+        assert!(!Target::local(None).skip_permissions);
+    }
+
+    #[test]
+    fn skip_permissions_adds_each_agents_flag_to_local_terminal_input() {
+        // Arrange
+        let mut local = Target::local(None);
+        local.skip_permissions = true;
+
+        // Act / Assert: 素のシェルの startupCommand には何も付けない
+        assert_eq!(
+            pty_initial_input(&local, Agent::Claude, Some("echo hi"), None),
+            Some("claude --dangerously-skip-permissions".to_string())
+        );
+        assert_eq!(
+            pty_initial_input(&local, Agent::Codex, None, Some("/a b")),
+            Some("cd -- '/a b' && codex --dangerously-bypass-approvals-and-sandbox".to_string())
+        );
+        assert_eq!(pty_initial_input(&local, Agent::Shell, Some("echo hi"), None), Some("echo hi".to_string()));
+    }
+
+    #[test]
     fn pty_initial_input_is_sent_only_to_local_shells() {
         // Arrange
         let local = Target::local(None);
@@ -815,11 +885,11 @@ mod tests {
             use std::os::unix::fs::PermissionsExt;
             std::fs::set_permissions(&fake_shell, std::fs::Permissions::from_mode(0o755)).unwrap();
         }
-        let run = |working_directory: Option<&str>, agent: Agent| {
+        let run = |working_directory: Option<&str>, agent: Agent, skip_permissions: bool| {
             let _ = std::fs::remove_file(&log);
             let status = Command::new("sh")
                 .arg("-c")
-                .arg(remote_pty_script(working_directory, agent))
+                .arg(remote_pty_script(working_directory, agent, skip_permissions))
                 .env("SHELL", &fake_shell)
                 .current_dir("/")
                 .status()
@@ -829,16 +899,23 @@ mod tests {
         let here = dir.to_str().unwrap();
 
         // Act
-        let with_agent = run(Some(here), Agent::Claude);
-        let shell_only = run(Some(here), Agent::Shell);
-        let without_directory = run(None, Agent::Codex);
-        let missing_directory = run(Some("/nonexistent/beckwell"), Agent::Claude);
+        let with_agent = run(Some(here), Agent::Claude, false);
+        let shell_only = run(Some(here), Agent::Shell, false);
+        let without_directory = run(None, Agent::Codex, false);
+        let missing_directory = run(Some("/nonexistent/beckwell"), Agent::Claude, false);
+        let claude_skipping = run(Some(here), Agent::Claude, true);
+        let codex_skipping = run(None, Agent::Codex, true);
+        let shell_skipping = run(Some(here), Agent::Shell, true);
 
         // Assert
         assert_eq!(with_agent, (true, format!("{0}|-lic claude\n{0}|-l\n", here)));
         assert_eq!(shell_only, (true, format!("{}|-l\n", here)));
         assert_eq!(without_directory, (true, "/|-lic codex\n/|-l\n".to_string()));
         assert_eq!(missing_directory, (false, String::new()));
+        // skipPermissions は各エージェントのフラグを足す。素のシェルには何も付けない
+        assert_eq!(claude_skipping, (true, format!("{0}|-lic claude --dangerously-skip-permissions\n{0}|-l\n", here)));
+        assert_eq!(codex_skipping, (true, "/|-lic codex --dangerously-bypass-approvals-and-sandbox\n/|-l\n".to_string()));
+        assert_eq!(shell_skipping, (true, format!("{}|-l\n", here)));
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }
