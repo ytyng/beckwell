@@ -1,0 +1,27 @@
+// タブバーの見た目のうち、状態で変わる部分 (CYBERNEURA-DEV-1105)。
+//
+// 文字列を組み立てるだけの関数にしてあるのは、+page.svelte が Tauri に依存していて vitest で mount
+// できないため。タブの色は 3 段: 前面 / 裏 / 利用者の返事待ち。返事待ちは前面でも裏でも同じ琥珀色で、
+// 裏にあるタブが Allow / Deny を待っていることをタブバーで分かるようにする。
+
+/** 返事待ちのタブに出すバッヂの文字。`title` 属性の説明と対で使う */
+export const WAITING_BADGE = '!';
+export const WAITING_TITLE_SUFFIX = ' — waiting for your input';
+
+/**
+ * タブ 1 つの文字色・背景のクラス。
+ *
+ * クラス名は完全な文字列で書く (Tailwind はソースを文字列で走査するので、`text-[${color}]` のように
+ * 組み立てると CSS が生成されない)。琥珀色 `#e3b341` は +page.svelte のバッヂの背景と同じ値。
+ */
+export function tabClasses(active: boolean, waiting: boolean): string {
+  if (waiting) {
+    return active ? 'text-[#e3b341]' : 'text-[#e3b341] bg-[#2a2410] hover:bg-[#33300f]';
+  }
+  return active ? 'text-[#e5e5e5]' : 'text-[#8a8a8a] hover:text-[#c5c5c5] hover:bg-[#1d1d1d]';
+}
+
+/** `title` 属性 (ホバーで出る説明)。返事待ちの時はその旨を足す */
+export function tabTitle(title: string, waiting: boolean): string {
+  return waiting ? `${title}${WAITING_TITLE_SUFFIX}` : title;
+}

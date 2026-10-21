@@ -9,13 +9,15 @@
   import { quotePath } from '$lib/chat/attachments';
   import NewTab from '$lib/NewTab.svelte';
   import { DEFAULT_TAB_SPEC, LOCAL_TARGET, normalizeTabSpec, type Agent, type TabSpec, type TargetInfo } from '$lib/tab-spec';
+  import { tabClasses, tabTitle, WAITING_BADGE } from '$lib/tab-bar';
   import type { ChatAgent } from '$lib/chat';
 
   // launcher: 何を開くかを選ぶ画面 / chat: Claude Code と JSON でやりとりするチャット / terminal: xterm のシェル
   type TabKind = 'launcher' | 'chat' | 'terminal';
   // agent はチャットタブで起動するエージェント (ほかの種類のタブでは使わない)。
   // presetMessage はチャットタブの入力欄に最初から入れておく文字 (コマンドラインの --preset-message)
-  type TabInfo = { id: number; title: string; kind: TabKind; target: string; agent: ChatAgent; presetMessage?: string; cwd?: string };
+  // waiting はチャットタブが権限確認や質問の返事を待っている間 (タブバーに印を出し、色を変える)
+  type TabInfo = { id: number; title: string; kind: TabKind; target: string; agent: ChatAgent; presetMessage?: string; cwd?: string; waiting?: boolean };
   // コマンドラインから開くよう求められたタブ (Rust の cli::TabRequest)
   type CliTabRequest = TabSpec & { message: string | null; cwd: string | null };
   // startPromise: start_shell が登録を終える前に close_shell を送ると空振りして孤児 PTY が残るため、閉じる時に待つ
@@ -124,6 +126,11 @@
   function setTabTitle(id: number, title: string) {
     const tab = tabs.find((t) => t.id === id);
     if (tab) tab.title = title;
+  }
+
+  function setTabWaiting(id: number, waiting: boolean) {
+    const tab = tabs.find((t) => t.id === id);
+    if (tab && (tab.waiting ?? false) !== waiting) tab.waiting = waiting;
   }
 
   function activateTab(id: number | null) {
@@ -393,9 +400,9 @@
     <div class="flex flex-1 min-w-0 overflow-x-auto">
       {#each tabs as tab, index (tab.id)}
         <div
-          class="group flex items-center min-w-0 max-w-[200px] border-r border-[#333] cursor-default {tab.id === activeTabId ? 'text-[#e5e5e5]' : 'text-[#8a8a8a] hover:text-[#c5c5c5] hover:bg-[#1d1d1d]'}"
+          class="group flex items-center min-w-0 max-w-[200px] border-r border-[#333] cursor-default {tabClasses(tab.id === activeTabId, tab.waiting ?? false)}"
           style={tab.id === activeTabId ? `background-color: ${TERMINAL_BG_COLOR};` : ''}
-          title={tab.title}
+          title={tabTitle(tab.title, tab.waiting ?? false)}
         >
           <button
             type="button"
@@ -409,6 +416,14 @@
               <span class="shrink-0 font-mono text-[10px] text-[#666]">&gt;_</span>
             {/if}
             <span class="truncate">{tab.title}</span>
+            {#if tab.waiting}
+              <!-- 返事待ちのバッヂ。文字色と同じ琥珀色の丸に、濃い文字。裏のタブでも目に入るよう、
+                   タイトルの右に固定幅で置く (truncate の対象にしない) -->
+              <span
+                class="shrink-0 inline-flex items-center justify-center w-3.5 h-3.5 rounded-full bg-[#e3b341] text-[#141414] text-[9px] font-bold leading-none"
+                aria-label="Waiting for your input"
+              >{WAITING_BADGE}</span>
+            {/if}
           </button>
           <button
             type="button"
@@ -448,6 +463,7 @@
           generation={agentGeneration}
           allocateProcessId={() => nextAgentProcessId++}
           onTitleChange={(title) => setTabTitle(tab.id, title)}
+          onWaitingChange={(waiting) => setTabWaiting(tab.id, waiting)}
         />
       {/if}
     {/each}
