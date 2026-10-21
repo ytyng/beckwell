@@ -1,0 +1,28 @@
+import { describe, expect, it } from 'vitest';
+import { tabClasses, tabTitle, WAITING_BADGE, WAITING_TITLE_SUFFIX } from './tab-bar';
+
+describe('tabClasses', () => {
+  it('keeps the plain colours when nothing is waiting', () => {
+    expect(tabClasses(true, false)).toBe('text-[#e5e5e5]');
+    expect(tabClasses(false, false)).toContain('text-[#8a8a8a]');
+  });
+
+  it('turns amber while the tab waits for the user, in front and behind', () => {
+    expect(tabClasses(true, true)).toContain('text-[#e3b341]');
+    expect(tabClasses(false, true)).toContain('text-[#e3b341]');
+    // 裏のタブは背景も変える (文字色だけだと、ほかのタブの灰色と並んで埋もれる)
+    expect(tabClasses(false, true)).toContain('bg-[#2a2410]');
+    expect(tabClasses(true, true)).not.toContain('text-[#8a8a8a]');
+  });
+});
+
+describe('tabTitle / badge', () => {
+  it('appends the reason to the hover text only while waiting', () => {
+    expect(tabTitle('nereid: workspace', false)).toBe('nereid: workspace');
+    expect(tabTitle('nereid: workspace', true)).toBe(`nereid: workspace${WAITING_TITLE_SUFFIX}`);
+  });
+
+  it('has a one-character badge', () => {
+    expect(WAITING_BADGE).toHaveLength(1);
+  });
+});

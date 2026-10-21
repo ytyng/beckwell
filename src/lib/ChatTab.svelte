@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { isWaitingForInput } from '$lib/chat/waiting';
   import { onMount, onDestroy, tick, untrack } from 'svelte';
   import { invoke } from '@tauri-apps/api/core';
   import { listen, type UnlistenFn } from '@tauri-apps/api/event';
@@ -29,8 +30,10 @@
     // プロセス ID はページ全体で採番する (タブをまたいで重複させず、再利用もしない)
     allocateProcessId: () => number;
     onTitleChange: (title: string) => void;
+    // 権限確認や質問の返事を待ち始めた / 待ち終えた時に呼ぶ (タブバーの印と色のため)
+    onWaitingChange?: (waiting: boolean) => void;
   };
-  let { active, target, agent, presetMessage, initialCwd, generation, allocateProcessId, onTitleChange }: Props = $props();
+  let { active, target, agent, presetMessage, initialCwd, generation, allocateProcessId, onTitleChange, onWaitingChange }: Props = $props();
   const remote = target !== LOCAL_TARGET;
   const agentLabel = AGENT_LABELS[agent];
   // 起動するとエージェントが報告した一覧に置き換わる (Claude)
@@ -77,8 +80,13 @@
   let pastSessions = $state<SessionSummary[]>([]);
   // /resume で、会話の途中でも一覧を出している間
   let sessionPickerOpen = $state(false);
-  // 権限確認や質問の返事を待っている間は利用者の番なので、エージェントが動いている表示は出さない
-  const showActivity = $derived(busy && !items.some((item) => (item.kind === 'permission' || item.kind === 'question') && !item.decision));
+  // 権限確認や質問の返事を待っている間は利用者の番 (`isWaitingForInput`)。エージェントが動いている表示は出さず、
+  // ページに知らせてタブバーに印を出してもらう (裏のタブで待たれていても気づけるように)
+  const waitingForInput = $derived(isWaitingForInput(items));
+  const showActivity = $derived(busy && !waitingForInput);
+  $effect(() => {
+    onWaitingChange?.(waitingForInput);
+  });
   const activityText = $derived(stopping ? 'Stopping…' : `${agentLabel} is working…`);
   const showPastSessions = $derived(
     pastSessions.length > 0 && (sessionPickerOpen || !items.some((item) => item.kind !== 'note')),
