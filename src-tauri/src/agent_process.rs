@@ -198,7 +198,7 @@ pub async fn agent_start(
     target.check_agent(agent)?;
     let cwd = resolve_cwd(&target, cwd)?;
 
-    let argv = agent_argv(agent, model, resume)?;
+    let argv = agent_argv(agent, target.skip_permissions, model, resume)?;
 
     let state = app_handle.state::<AgentState>();
     // 世代の検査から登録までロックを握り続ける。起動してから登録するまでの間に stop_all
@@ -285,7 +285,7 @@ pub async fn agent_start(
 }
 
 // エージェントを JSON でやりとりするモードで起動するコマンド
-fn agent_argv(agent: Agent, model: Option<String>, resume: Option<String>) -> Result<Vec<String>, String> {
+fn agent_argv(agent: Agent, skip_permissions: bool, model: Option<String>, resume: Option<String>) -> Result<Vec<String>, String> {
     let model = model.filter(|m| !m.trim().is_empty());
     let argv: Vec<&str> = match agent {
         Agent::Claude => vec![
@@ -300,11 +300,14 @@ fn agent_argv(agent: Agent, model: Option<String>, resume: Option<String>) -> Re
             "--permission-prompt-tool",
             "stdio",
         ],
-        // モデルや承認の方針は渡さない。相手の ~/.codex/config.toml の既定に従う
+        // モデルや承認の方針は渡さず、相手の ~/.codex/config.toml の既定に従う (skipPermissions の時だけ -c で上書きする)
         Agent::Codex => vec!["codex", "app-server"],
         Agent::Shell => return Err("A shell cannot be opened in a chat tab".to_string()),
     };
     let mut argv: Vec<String> = argv.into_iter().map(String::from).collect();
+    if skip_permissions {
+        argv.extend(agent.chat_skip_permissions_args().iter().map(|a| a.to_string()));
+    }
     if let (Agent::Claude, Some(model)) = (agent, model) {
         argv.push("--model".into());
         argv.push(model);
@@ -346,4 +349,29 @@ pub async fn agent_stop(id: u32, app_handle: AppHandle) -> Result<(), String> {
         terminate(&mut processes, process);
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn agent_argv_adds_skip_permissions_arguments_of_each_agent() {
+        // Arrange / Act
+        let claude = agent_argv(Agent::Claude, true, Some("opus".into()), None).unwrap();
+        let codex = agent_argv(Agent::Codex, true, None, None).unwrap();
+        let plain_claude = agent_argv(Agent::Claude, false, None, None).unwrap();
+        let plain_codex = agent_argv(Agent::Codex, false, None, None).unwrap();
+
+        // Assert: Claude はフラグ、Codex は app-server の設定の上書き。--model はその後ろ
+        assert!(claude.contains(&"--dangerously-skip-permissions".to_string()));
+        assert_eq!(&claude[claude.len() - 2..], ["--model", "opus"]);
+        assert_eq!(
+            codex,
+            ["codex", "app-server", "-c", "approval_policy=\"never\"", "-c", "sandbox_mode=\"danger-full-access\""]
+        );
+        assert!(!plain_claude.iter().any(|a| a.contains("dangerously")));
+        assert_eq!(plain_codex, ["codex", "app-server"]);
+        assert!(agent_argv(Agent::Shell, true, None, None).is_err());
+    }
 }

@@ -25,7 +25,7 @@
   const ROWS = ['target', 'mode', 'agent'] as const;
   type Row = (typeof ROWS)[number];
 
-  let targets = $state<TargetInfo[]>([{ name: LOCAL_TARGET, kind: 'local', agents: ['claude', 'codex'] }]);
+  let targets = $state<TargetInfo[]>([{ name: LOCAL_TARGET, kind: 'local', agents: ['claude', 'codex'], skipPermissions: false }]);
   let configError = $state<string | null>(null);
   // 接続先の一覧を読み終えるまでは操作を受け付けない。読み込み中の一覧にはローカルしか無く、
   // 前回の選択がリモートでも、すぐ Enter を押すとローカルで開いてしまう
@@ -34,7 +34,10 @@
   let focusedRow = $state<Row>('target');
   let root: HTMLDivElement;
 
-  let agents = $derived(agentChoices(spec.mode, targets.find((t) => t.name === spec.target)));
+  let currentTarget = $derived(targets.find((t) => t.name === spec.target));
+  let agents = $derived(agentChoices(spec.mode, currentTarget));
+  // 権限確認を飛ばす接続先では、起動するエージェントのボタンに Yolo の印を出す
+  let yolo = $derived(currentTarget?.skipPermissions ?? false);
 
   function select(row: Row, value: string) {
     focusedRow = row;
@@ -107,17 +110,19 @@
   });
 </script>
 
-{#snippet option(row: Row, value: string, label: string, disabled: boolean, hint: string)}
+{#snippet option(row: Row, value: string, label: string, disabled: boolean, hint: string, badge: string)}
   <button
     type="button"
     tabindex="-1"
-    class="px-3 py-1.5 rounded border {spec[row] === value
+    class="relative px-3 py-1.5 rounded border {spec[row] === value
       ? 'border-[#b8862f] bg-[#5a3d14] text-white'
       : 'border-[#333] bg-[#1e1e1e] text-[#bbb] hover:bg-[#2a2a2a]'} disabled:opacity-40 disabled:hover:bg-[#1e1e1e]"
     disabled={disabled || !loaded}
     title={hint}
     onclick={() => select(row, value)}
-  >{label}</button>
+  >{label}{#if badge}<span
+        class="absolute -top-2 -right-2 rounded-sm bg-[#c0392b] px-1 py-0.5 text-[10px] font-semibold leading-none text-white"
+        title="Permission prompts are skipped on this target">{badge}</span>{/if}</button>
 {/snippet}
 
 <!-- svelte-ignore a11y_no_noninteractive_tabindex, a11y_no_noninteractive_element_interactions -->
@@ -139,11 +144,11 @@
         <div class="flex flex-wrap gap-2">
           {#if row === 'target'}
             {#each targets as target (target.name)}
-              {@render option('target', target.name, target.name, false, target.kind)}
+              {@render option('target', target.name, target.name, false, target.kind, '')}
             {/each}
           {:else if row === 'mode'}
             {#each MODES as mode}
-              {@render option('mode', mode, MODE_LABELS[mode], false, '')}
+              {@render option('mode', mode, MODE_LABELS[mode], false, '', '')}
             {/each}
           {:else}
             {#each agents as choice (choice.agent)}
@@ -153,6 +158,7 @@
                 AGENT_LABELS[choice.agent],
                 choice.disabled,
                 choice.reason,
+                yolo && !choice.disabled && choice.agent !== 'shell' ? 'Yolo' : '',
               )}
             {/each}
           {/if}

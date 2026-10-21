@@ -3,8 +3,9 @@ export type TabMode = 'chat' | 'terminal';
 // shell はターミナル専用 (エージェントを起動せず、素のシェルを開く)
 export type Agent = 'claude' | 'codex' | 'shell';
 export type TabSpec = { target: string; mode: TabMode; agent: Agent };
-// agents はその接続先で使えるエージェント (config.yaml の targets[].agents。省略時は両方)
-export type TargetInfo = { name: string; kind: 'local' | 'ssh' | 'kubernetes'; agents: Agent[] };
+// agents はその接続先で使えるエージェント (config.yaml の targets[].agents。省略時は両方)。
+// skipPermissions は権限確認を飛ばして起動する接続先 (targets[].skipPermissions。ローカルは常に false)
+export type TargetInfo = { name: string; kind: 'local' | 'ssh' | 'kubernetes'; agents: Agent[]; skipPermissions: boolean };
 
 export const LOCAL_TARGET = 'local';
 export const DEFAULT_TAB_SPEC: TabSpec = { target: LOCAL_TARGET, mode: 'chat', agent: 'claude' };
