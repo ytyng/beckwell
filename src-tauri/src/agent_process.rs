@@ -198,7 +198,7 @@ pub async fn agent_start(
     target.check_agent(agent)?;
     let cwd = resolve_cwd(&target, cwd)?;
 
-    let argv = agent_argv(agent, target.skip_permissions, model, resume)?;
+    let argv = agent_argv(agent, target.is_local(), target.skip_permissions, model, resume)?;
 
     let state = app_handle.state::<AgentState>();
     // 世代の検査から登録までロックを握り続ける。起動してから登録するまでの間に stop_all
@@ -284,8 +284,15 @@ pub async fn agent_start(
     Ok(AgentStarted { cwd })
 }
 
-// エージェントを JSON でやりとりするモードで起動するコマンド
-fn agent_argv(agent: Agent, skip_permissions: bool, model: Option<String>, resume: Option<String>) -> Result<Vec<String>, String> {
+// エージェントを JSON でやりとりするモードで起動するコマンド。
+// local はローカルの接続先かどうか (Claude in Chrome は手元の Chrome 拡張と繋ぐので、ローカルだけ有効にする)
+fn agent_argv(
+    agent: Agent,
+    local: bool,
+    skip_permissions: bool,
+    model: Option<String>,
+    resume: Option<String>,
+) -> Result<Vec<String>, String> {
     let model = model.filter(|m| !m.trim().is_empty());
     let argv: Vec<&str> = match agent {
         Agent::Claude => vec![
@@ -305,6 +312,10 @@ fn agent_argv(agent: Agent, skip_permissions: bool, model: Option<String>, resum
         Agent::Shell => return Err("A shell cannot be opened in a chat tab".to_string()),
     };
     let mut argv: Vec<String> = argv.into_iter().map(String::from).collect();
+    // -p (print) モードでは Claude in Chrome が既定で無効で、--chrome を渡した時だけ MCP の claude-in-chrome が載る (2.1.305 で確認)
+    if agent == Agent::Claude && local {
+        argv.push("--chrome".into());
+    }
     if skip_permissions {
         argv.extend(agent.chat_skip_permissions_args().iter().map(|a| a.to_string()));
     }
@@ -358,10 +369,10 @@ mod tests {
     #[test]
     fn agent_argv_adds_skip_permissions_arguments_of_each_agent() {
         // Arrange / Act
-        let claude = agent_argv(Agent::Claude, true, Some("opus".into()), None).unwrap();
-        let codex = agent_argv(Agent::Codex, true, None, None).unwrap();
-        let plain_claude = agent_argv(Agent::Claude, false, None, None).unwrap();
-        let plain_codex = agent_argv(Agent::Codex, false, None, None).unwrap();
+        let claude = agent_argv(Agent::Claude, false, true, Some("opus".into()), None).unwrap();
+        let codex = agent_argv(Agent::Codex, false, true, None, None).unwrap();
+        let plain_claude = agent_argv(Agent::Claude, false, false, None, None).unwrap();
+        let plain_codex = agent_argv(Agent::Codex, false, false, None, None).unwrap();
 
         // Assert: Claude はフラグ、Codex は app-server の設定の上書き。--model はその後ろ
         assert!(claude.contains(&"--dangerously-skip-permissions".to_string()));
@@ -372,6 +383,19 @@ mod tests {
         );
         assert!(!plain_claude.iter().any(|a| a.contains("dangerously")));
         assert_eq!(plain_codex, ["codex", "app-server"]);
-        assert!(agent_argv(Agent::Shell, true, None, None).is_err());
+        assert!(agent_argv(Agent::Shell, false, true, None, None).is_err());
+    }
+
+    #[test]
+    fn agent_argv_enables_claude_in_chrome_only_for_local_claude() {
+        // Arrange / Act
+        let local_claude = agent_argv(Agent::Claude, true, false, None, None).unwrap();
+        let remote_claude = agent_argv(Agent::Claude, false, false, None, None).unwrap();
+        let local_codex = agent_argv(Agent::Codex, true, false, None, None).unwrap();
+
+        // Assert
+        assert!(local_claude.contains(&"--chrome".to_string()));
+        assert!(!remote_claude.contains(&"--chrome".to_string()));
+        assert!(!local_codex.contains(&"--chrome".to_string()));
     }
 }
