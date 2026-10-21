@@ -18,9 +18,9 @@ pub struct TargetConfig {
     // 権限確認を飛ばしてエージェントを起動する (Claude は --dangerously-skip-permissions、Codex は承認なし・サンドボックスなし)
     #[serde(default)]
     pub skip_permissions: bool,
-    // ssh のエージェントフォワーディング (ssh だけ)。省略時は -a で無効にする
-    #[serde(default)]
-    pub forward_agent: bool,
+    // ssh のエージェントフォワーディング (ssh だけ)。省略時は -a で無効にする。
+    // Option なのは、Kubernetes の接続先に書かれた時に (false でも) 設定の誤りとして断るため
+    pub forward_agent: Option<bool>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -179,7 +179,7 @@ pub fn build_targets(configs: &[TargetConfig]) -> Result<Vec<Target>, String> {
                         reject_option_like(&format!("{}.{}", prefix, key), value)?;
                     }
                 }
-                if config.forward_agent {
+                if config.forward_agent.is_some() {
                     return Err(format!("targets.{}.forwardAgent: only ssh targets can forward the agent", name));
                 }
                 Connection::Kubernetes(kubernetes.clone())
@@ -211,7 +211,7 @@ pub fn build_targets(configs: &[TargetConfig]) -> Result<Vec<Target>, String> {
             working_directory: config.working_directory.clone().filter(|d| !d.trim().is_empty()),
             agents,
             skip_permissions: config.skip_permissions,
-            forward_agent: config.forward_agent,
+            forward_agent: config.forward_agent.unwrap_or(false),
         });
     }
     Ok(targets)
@@ -418,7 +418,7 @@ mod tests {
             working_directory: None,
             agents: None,
             skip_permissions: false,
-            forward_agent: false,
+            forward_agent: None,
         }
     }
 
@@ -735,7 +735,7 @@ mod tests {
     #[test]
     fn forward_agent_switches_the_ssh_option_and_is_only_for_ssh() {
         // Arrange
-        let on = TargetConfig { forward_agent: true, ..ssh_config("a", "user@host") };
+        let on = TargetConfig { forward_agent: Some(true), ..ssh_config("a", "user@host") };
         let targets = build_targets(&[on, ssh_config("b", "user@host")]).unwrap();
         let remote_command = strings(&["sh", "-c", "true"]);
 
@@ -744,7 +744,7 @@ mod tests {
         let on_terminal = connector(&targets[0], true, &remote_command).unwrap();
         let off_terminal = connector(&targets[1], true, &remote_command).unwrap();
 
-        // Assert: 既定は -a を明示して無効にする。Kubernetes には書けない
+        // Assert: 既定は -a を明示して無効にする。Kubernetes には false でも書けない
         assert_eq!(&on_chat[..7], &strings(&["ssh", "-T", "-o", "BatchMode=yes", "-A", "--", "user@host"])[..]);
         assert_eq!(&on_terminal[..5], &strings(&["ssh", "-t", "-A", "--", "user@host"])[..]);
         assert_eq!(&off_terminal[..5], &strings(&["ssh", "-t", "-a", "--", "user@host"])[..]);
@@ -757,10 +757,14 @@ mod tests {
                 deployment: "dep".to_string(),
                 container: None,
             }),
-            forward_agent: true,
+            forward_agent: Some(true),
             ..ssh_config("k", "unused")
         };
-        assert!(build_targets(&[kubernetes]).unwrap_err().contains("forwardAgent"));
+        assert!(build_targets(&[kubernetes.clone()]).unwrap_err().contains("forwardAgent"));
+        let kubernetes_false = TargetConfig { forward_agent: Some(false), ..kubernetes.clone() };
+        assert!(build_targets(&[kubernetes_false]).unwrap_err().contains("forwardAgent"));
+        let kubernetes_omitted = TargetConfig { forward_agent: None, ..kubernetes };
+        assert!(!build_targets(&[kubernetes_omitted]).unwrap().remove(0).forward_agent);
     }
 
     #[test]
