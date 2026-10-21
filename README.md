@@ -49,6 +49,14 @@ Claude Code などの CLI エージェントを使いやすくするための Ta
 
 ### インストール
 
+Homebrew で入れられます (署名・公証済みの universal ビルド)。`beckwell` コマンドも一緒に入るので、メニューの Install beckwell CLI は不要です。
+
+```bash
+brew install --cask ytyng/tap/beckwell
+```
+
+ソースから動かす場合:
+
 ```bash
 # 依存関係のインストール
 pnpm install
@@ -75,7 +83,7 @@ cd src-tauri && cargo test   # Rust のユニットテスト
 
 ### リリース
 
-`src-tauri/tauri.conf.json` の `version` を上げて main に載せると、GitHub Actions (`.github/workflows/release.yml`) が macOS の universal `.dmg` をビルドし、Developer ID で署名・公証 (`.app` と `.dmg` の両方) して GitHub Release に公開します。`package.json` と `src-tauri/Cargo.toml` の `version` も同じ値にそろえてください。version を変えない push では何も起きません。
+`src-tauri/tauri.conf.json` の `version` を上げて main に載せると、GitHub Actions (`.github/workflows/release.yml`) が macOS の universal `.dmg` をビルドし、Developer ID で署名・公証 (`.app` と `.dmg` の両方) して GitHub Release に公開します。`package.json` と `src-tauri/Cargo.toml` の `version` も同じ値にそろえてください。version を変えない push では何も起きません。Homebrew の cask ([ytyng/homebrew-tap](https://github.com/ytyng/homebrew-tap) の `Casks/beckwell.rb`) は tap 側の workflow が毎時 GitHub Release を見て追従するので、このリポジトリからは何もしません。
 
 リポジトリの Secrets に次の 6 つが必要です。1 つでも欠けていると、リリースは draft を作る前に失敗します。登録した後は Actions の Release ワークフローを `Run workflow` (workflow_dispatch) で再実行してください。
 
