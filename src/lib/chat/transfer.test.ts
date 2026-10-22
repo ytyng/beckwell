@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { movedSessionMessage, transferNotes, type GitState } from './transfer';
+import { attachmentNote, movedSessionMessage, transferNotes, type GitState } from './transfer';
 
 const from = { target: 'local', cwd: '/Users/me/repo' };
 const to = { target: 'amedeo', cwd: '' };
@@ -60,5 +60,19 @@ describe('movedSessionMessage', () => {
     expect(movedSessionMessage(from, { target: 'amedeo', cwd: '~/workspace/repo' })).toContain(
       'moved from local:/Users/me/repo to amedeo:~/workspace/repo.',
     );
+  });
+});
+
+describe('attachmentNote', () => {
+  const drafts = ['look at [@/tmp/beckwell/attachments/1.png] please'];
+
+  it('warns when local attachments are carried to a remote target', () => {
+    expect(attachmentNote(drafts, from, to, 'local')?.level).toBe('error');
+  });
+
+  it('says nothing when the destination can read the files or there are none', () => {
+    expect(attachmentNote(drafts, from, { target: 'local', cwd: '/x' }, 'local')).toBeNull();
+    expect(attachmentNote(drafts, { target: 'amedeo', cwd: '' }, { target: 'york', cwd: '' }, 'local')).toBeNull();
+    expect(attachmentNote(['plain text'], from, to, 'local')).toBeNull();
   });
 });

@@ -4,7 +4,7 @@
   import { invoke } from '@tauri-apps/api/core';
   import { listen, type UnlistenFn } from '@tauri-apps/api/event';
   import { AGENT_LABELS, LOCAL_TARGET, type TargetInfo } from '$lib/tab-spec';
-  import { movedSessionMessage, transferNotes, type TransferNote, type TransferResult } from '$lib/chat/transfer';
+  import { attachmentNote, movedSessionMessage, transferNotes, type TransferNote, type TransferResult } from '$lib/chat/transfer';
   import { createProtocol, formatAge, modelChoices, type ChatAgent } from '$lib/chat';
   import Markdown from '$lib/chat/Markdown.svelte';
   import QuestionCard from '$lib/chat/QuestionCard.svelte';
@@ -342,8 +342,11 @@
       // 書きかけの下書きと、まだ送っていない列の指示は、移した先の入力欄の下に残す (タブの入れ替えで消えないように)
       const leftovers = [editor?.getValue() ?? '', ...queue.map((q) => q.text)].map((t) => t.trim()).filter(Boolean);
       const message = [movedSessionMessage(from, to), ...leftovers].join('\n\n');
+      const notes = transferNotes(sessionId, from, to, result);
+      const attachments = attachmentNote(leftovers, from, to, LOCAL_TARGET);
+      if (attachments) notes.push(attachments);
       moveOpen = false;
-      onMoveSession?.({ target: to.target, cwd: to.cwd, resume: sessionId, notes: transferNotes(sessionId, from, to, result), message });
+      onMoveSession?.({ target: to.target, cwd: to.cwd, resume: sessionId, notes, message });
     } catch (e) {
       moveError = String(e);
     } finally {
@@ -465,7 +468,8 @@
   // (切り替えられないエージェントと起動前は、次の起動で使う)。
   // ready を待たない。書き込みは直列なので、過去の会話を並べている間に変えても、次のメッセージより先に届く
   function changeModel() {
-    if (running) protocol?.setModel?.(model);
+    // 記録を移している間に切り替えると、その結果が写した記録に入らない (選択欄も閉じている)
+    if (running && !moving) protocol?.setModel?.(model);
   }
 
   async function send() {
@@ -982,7 +986,7 @@
       </label>
     </div>
     {#if models.length > 0}
-      <select class="bg-[#1e1e1e] border border-[#333] rounded px-2 py-1 text-[#ddd]" bind:value={model} onchange={changeModel}>
+      <select class="bg-[#1e1e1e] border border-[#333] rounded px-2 py-1 text-[#ddd]" bind:value={model} onchange={changeModel} disabled={moving}>
         <option value="">default model</option>
         {#each models as choice (choice.value)}
           <option value={choice.value}>{choice.label}</option>

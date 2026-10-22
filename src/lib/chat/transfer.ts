@@ -57,3 +57,16 @@ export function movedSessionMessage(from: Place, to: Place): string {
     'File paths in the earlier messages refer to the old location. Use the current working directory from now on, and check `git status` before editing.',
   ].join('\n');
 }
+
+// 手元で添付した画像の印 ([@/tmp/...]。attachments.ts の attachmentMarker)。
+// 移す先へ持っていく下書きにあっても、手元以外の接続先からはそのファイルを読めない
+const LOCAL_ATTACHMENT = /\[@\//;
+
+export function attachmentNote(drafts: string[], from: Place, to: Place, local: string): TransferNote | null {
+  if (from.target !== local || to.target === local) return null;
+  if (!drafts.some((text) => LOCAL_ATTACHMENT.test(text))) return null;
+  return {
+    text: `The draft contains images attached on this computer ([@/...]). ${to.target} cannot read them; attach them again or remove the markers before sending.`,
+    level: 'error',
+  };
+}
