@@ -36,6 +36,12 @@ describe('transferNotes', () => {
     ]);
   });
 
+  it('warns when the same commit is checked out on a different branch', () => {
+    const notes = transferNotes('s', from, to, { source: state(), destination: state({ branch: 'other' }), bytes: 1 });
+
+    expect(notes.slice(1)).toEqual([{ text: 'The code differs: local is at main@0123456, amedeo is at other@0123456.', level: 'error' }]);
+  });
+
   it('does not count a branch without an upstream as unpushed', () => {
     const notes = transferNotes('s', from, to, { source: state({ unpushed: null }), destination: state(), bytes: 1 });
 

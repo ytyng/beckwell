@@ -325,7 +325,8 @@
   // 移す元の記録は消さないので、失敗してもこのタブはそのまま使える
   async function moveSession() {
     const sessionId = movableSessionId;
-    if (!sessionId || !moveTarget || moving || busy || starting) return;
+    // 添付を待って送ろうとしている間 (sending) も移さない。待ち終えた送信が、写した後の元のプロセスに届いてしまう
+    if (!sessionId || !moveTarget || moving || busy || starting || sending) return;
     moving = true;
     moveError = '';
     const from = { target, cwd: processCwd };
@@ -998,7 +999,7 @@
         type="button"
         class="px-3 py-1 rounded bg-[#333] hover:bg-[#444] text-[#eee] disabled:opacity-40"
         title="Move this session to another target or directory and continue it there"
-        disabled={starting || busy || moving}
+        disabled={starting || busy || moving || sending}
         onclick={() => (moveOpen ? (moveOpen = false) : openMove())}
         data-annotate="move-session"
       >Move…</button>
@@ -1030,7 +1031,7 @@
       <button
         type="button"
         class="px-3 py-1 rounded bg-[#3c82dc] hover:bg-[#5a98e6] text-[#111] disabled:opacity-40"
-        disabled={!moveTarget || moving || busy || starting}
+        disabled={!moveTarget || moving || busy || starting || sending}
         onclick={moveSession}
       >{moving ? 'Moving…' : 'Move'}</button>
       <button type="button" class="px-2 py-1 rounded hover:bg-[#333] text-[#aaa]" disabled={moving} onclick={() => (moveOpen = false)}>Cancel</button>

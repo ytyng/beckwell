@@ -38,7 +38,7 @@ export function transferNotes(sessionId: string, from: Place, to: Place, result:
   if (source.unpushed !== null && source.unpushed > 0) {
     warnings.push(`${source.unpushed} commit(s) on ${from.target} are not pushed yet.`);
   }
-  if (source.head !== destination.head) {
+  if (source.head !== destination.head || source.branch !== destination.branch) {
     warnings.push(`The code differs: ${from.target} is at ${describeCommit(source)}, ${to.target} is at ${describeCommit(destination)}.`);
   }
   if (destination.changes > 0) {
