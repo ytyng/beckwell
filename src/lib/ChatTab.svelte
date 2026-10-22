@@ -3,7 +3,8 @@
   import { onMount, onDestroy, tick, untrack } from 'svelte';
   import { invoke } from '@tauri-apps/api/core';
   import { listen, type UnlistenFn } from '@tauri-apps/api/event';
-  import { AGENT_LABELS, LOCAL_TARGET } from '$lib/tab-spec';
+  import { AGENT_LABELS, LOCAL_TARGET, type TargetInfo } from '$lib/tab-spec';
+  import { movedSessionMessage, transferNotes, type TransferNote, type TransferResult } from '$lib/chat/transfer';
   import { createProtocol, formatAge, modelChoices, type ChatAgent } from '$lib/chat';
   import Markdown from '$lib/chat/Markdown.svelte';
   import QuestionCard from '$lib/chat/QuestionCard.svelte';
@@ -25,6 +26,10 @@
     // 入力欄に最初から入れておく文字
     presetMessage?: string;
     initialCwd?: string;
+    // 最初に起動する時に続きから始めるセッションの ID (別の接続先から移してきたセッション)
+    initialResume?: string;
+    // 最初に起動した後、続きの会話を並べ終えてから出す注記
+    initialNotes?: TransferNote[];
     // agent_reset が返した世代。agent_start に添え、再読み込み前のページが送った起動要求と区別させる
     generation: number;
     // プロセス ID はページ全体で採番する (タブをまたいで重複させず、再利用もしない)
@@ -32,8 +37,10 @@
     onTitleChange: (title: string) => void;
     // 権限確認や質問の返事を待ち始めた / 待ち終えた時に呼ぶ (タブバーの印と色のため)
     onWaitingChange?: (waiting: boolean) => void;
+    // セッションの記録を別の接続先へ移した後に呼ぶ。ページがこのタブを、移した先で続きから始めるタブに入れ替える
+    onMoveSession?: (move: { target: string; cwd: string; resume: string; notes: TransferNote[]; message: string }) => void;
   };
-  let { active, target, agent, presetMessage, initialCwd, generation, allocateProcessId, onTitleChange, onWaitingChange }: Props = $props();
+  let { active, target, agent, presetMessage, initialCwd, initialResume, initialNotes, generation, allocateProcessId, onTitleChange, onWaitingChange, onMoveSession }: Props = $props();
   const remote = target !== LOCAL_TARGET;
   const agentLabel = AGENT_LABELS[agent];
   // 起動するとエージェントが報告した一覧に置き換わる (Claude)
@@ -105,11 +112,14 @@
   // agent_start の応答より先に agent_exit が届いた時に、running を true に戻さないための記録
   let exitedId = 0;
   // 現在のプロセスを過去のセッションの続きとして起動した時の、そのセッションの ID
-  let processResume: string | null = null;
+  // Move のボタンの表示に使うので $state
+  let processResume = $state<string | null>(null);
   // 現在のプロセスを起動した時の cwd 欄の値。過去のセッションの一覧は、このディレクトリのもの
   let processCwd = '';
   // 中止の後にプロセスを起動し直した時、続きの会話を並べ終えてから出す注記
   let restartNote: string | null = null;
+  // 別の接続先から移してきたセッションの注記。restartNote と同じく、続きの会話を並べ終えてから出す
+  let pendingNotes: TransferNote[] = untrack(() => initialNotes ?? []);
   const unlisteners: UnlistenFn[] = [];
 
   function push(item: Item) {
@@ -175,6 +185,10 @@
           note(restartNote);
           restartNote = null;
         }
+        if (value && pendingNotes.length > 0) {
+          pendingNotes.forEach((n) => note(n.text, n.level));
+          pendingNotes = [];
+        }
       },
       setSession: (value) => current() && (session = value),
       setUsage: (value) => current() && (usage = value),
@@ -211,7 +225,7 @@
 
   // resume は続きから始めるセッションの ID。無ければ新しいセッション
   async function startSession(resume: string | null = null) {
-    if (starting) return;
+    if (starting || moving) return;
     starting = true;
     // 起動し直した後に、溜まっていた指示を黙って送り始めない
     holdQueue();
@@ -279,6 +293,62 @@
     restartNote = text;
     cwdInput = processCwd;
     await startSession(session?.sessionId || processResume);
+  }
+
+  // セッションを別の接続先 (または別のディレクトリ) へ移す画面。Claude だけ (記録を Claude Code の形式で読み書きする)
+  let moveOpen = $state(false);
+  let moveTargets = $state<TargetInfo[]>([]);
+  let moveTarget = $state('');
+  let moveCwd = $state('');
+  let moving = $state(false);
+  let moveError = $state('');
+  // 移せるセッション。まだ何も送っていない続きのセッションは、init イベントが届かず session が空のまま
+  const movableSessionId = $derived(agent === 'claude' ? session?.sessionId || processResume : null);
+
+  async function openMove() {
+    moveOpen = true;
+    moveError = '';
+    try {
+      const list = await invoke<{ targets: TargetInfo[]; error: string | null }>('get_targets');
+      moveTargets = list.targets.filter((t) => t.agents.includes('claude'));
+      if (list.error) moveError = list.error;
+    } catch (e) {
+      moveTargets = [];
+      moveError = String(e);
+    }
+    if (!moveTargets.some((t) => t.name === moveTarget)) {
+      moveTarget = moveTargets.find((t) => t.name !== target)?.name ?? moveTargets[0]?.name ?? '';
+    }
+  }
+
+  // 記録を移した先へ書いてから、ページにタブを入れ替えてもらう (このタブのプロセスは入れ替えで止まる)。
+  // 移す元の記録は消さないので、失敗してもこのタブはそのまま使える
+  async function moveSession() {
+    const sessionId = movableSessionId;
+    if (!sessionId || !moveTarget || moving || busy || starting) return;
+    moving = true;
+    moveError = '';
+    const from = { target, cwd: processCwd };
+    const to = { target: moveTarget, cwd: moveCwd.trim() };
+    try {
+      const result = await invoke<TransferResult>('claude_session_transfer', {
+        sessionId,
+        fromTarget: target,
+        fromCwd: processCwd || null,
+        toTarget: to.target,
+        toCwd: to.cwd || null,
+      });
+      if (destroyed) return;
+      // 書きかけの下書きと、まだ送っていない列の指示は、移した先の入力欄の下に残す (タブの入れ替えで消えないように)
+      const leftovers = [editor?.getValue() ?? '', ...queue.map((q) => q.text)].map((t) => t.trim()).filter(Boolean);
+      const message = [movedSessionMessage(from, to), ...leftovers].join('\n\n');
+      moveOpen = false;
+      onMoveSession?.({ target: to.target, cwd: to.cwd, resume: sessionId, notes: transferNotes(sessionId, from, to, result), message });
+    } catch (e) {
+      moveError = String(e);
+    } finally {
+      moving = false;
+    }
   }
 
   // 応答の途中のターンを中止する。プロセスは止めず、続けてメッセージを送れる状態に戻す
@@ -399,6 +469,8 @@
   }
 
   async function send() {
+    // 記録を移している間は会話を進めない (写した記録に入らないまま、移した先のタブに入れ替わってしまう)
+    if (moving) return;
     // 押した時点の状態。添付を待つ間に応答が終わったり Stop されたりしても、押した時の意図 (応答中なら列に積む、
     // Stop の前に書いた指示なら保留のまま) で扱う
     const pressedBusy = busy;
@@ -454,7 +526,7 @@
 
   // エージェントが受け付けられる状態になったら、列の先頭を送る。送ると busy になるので、次は応答が終わってから
   $effect(() => {
-    if (!canDispatch({ queued: queue.length, held: queueHeld, busy, ready, running, starting })) return;
+    if (moving || !canDispatch({ queued: queue.length, held: queueHeld, busy, ready, running, starting })) return;
     const text = takeNext(queue);
     if (text) untrack(() => dispatch(text));
   });
@@ -567,7 +639,7 @@
   $effect(() => {
     // editor は $state ではないので、running を先に読んで依存に登録する
     // (editor?.setReadOnly(!running) だと、editor が無い間は running が読まれず、以後再実行されない)
-    const readOnly = !running || sending;
+    const readOnly = !running || sending || moving;
     editor?.setReadOnly(readOnly);
   });
 
@@ -858,7 +930,7 @@
     }
 
     // listen の登録後に起動する (起動直後のプロセスの出力を取りこぼさない順)
-    await startSession();
+    await startSession(untrack(() => initialResume) ?? null);
   });
 
   onDestroy(() => {
@@ -891,7 +963,7 @@
           type="button"
           class="shrink-0 px-1.5 py-0.5 rounded bg-[#3c82dc] hover:bg-[#5a98e6] text-[#111] disabled:opacity-60"
           title="Sandbox is enabled. Click to disable it for this directory (the session restarts and continues)"
-          disabled={starting || busy || sandboxChanging}
+          disabled={starting || busy || sandboxChanging || moving}
           onclick={disableSandbox}
           data-annotate="sandbox-status"
         >Sandbox</button>
@@ -917,14 +989,52 @@
         {/each}
       </select>
     {/if}
+    {#if movableSessionId && onMoveSession}
+      <button
+        type="button"
+        class="px-3 py-1 rounded bg-[#333] hover:bg-[#444] text-[#eee] disabled:opacity-40"
+        title="Move this session to another target or directory and continue it there"
+        disabled={starting || busy || moving}
+        onclick={() => (moveOpen ? (moveOpen = false) : openMove())}
+        data-annotate="move-session"
+      >Move…</button>
+    {/if}
     <button
       type="button"
       class="px-3 py-1 rounded bg-[#333] hover:bg-[#444] text-[#eee] disabled:opacity-40"
-      disabled={starting}
+      disabled={starting || moving}
       onclick={() => startSession()}
     >{running ? 'Restart' : 'Start'}</button>
     <span class="shrink-0 w-2 h-2 rounded-full {busy || (running && !ready) ? 'bg-amber-400 animate-pulse' : running ? 'bg-emerald-500' : 'bg-[#555]'}"></span>
   </header>
+
+  {#if moveOpen && movableSessionId}
+    <div class="flex items-center gap-2 px-3 py-1.5 shrink-0 bg-[#1a1208] border-b border-[#333] text-xs" data-annotate="move-panel">
+      <span class="text-[#888]">Move to</span>
+      <select class="bg-[#1e1e1e] border border-[#333] rounded px-2 py-1 text-[#ddd]" bind:value={moveTarget} disabled={moving}>
+        {#each moveTargets as choice (choice.name)}
+          <option value={choice.name}>{choice.name}</option>
+        {/each}
+      </select>
+      <input
+        class="flex-1 min-w-0 bg-[#1e1e1e] border border-[#333] rounded px-2 py-1 text-[#ddd] focus:outline-none focus:border-[#666]"
+        bind:value={moveCwd}
+        disabled={moving}
+        placeholder="directory of the cloned repository (empty: the default directory of the target)"
+        onkeydown={(e) => e.key === 'Enter' && moveSession()}
+      />
+      <button
+        type="button"
+        class="px-3 py-1 rounded bg-[#3c82dc] hover:bg-[#5a98e6] text-[#111] disabled:opacity-40"
+        disabled={!moveTarget || moving || busy || starting}
+        onclick={moveSession}
+      >{moving ? 'Moving…' : 'Move'}</button>
+      <button type="button" class="px-2 py-1 rounded hover:bg-[#333] text-[#aaa]" disabled={moving} onclick={() => (moveOpen = false)}>Cancel</button>
+    </div>
+    {#if moveError}
+      <div class="px-3 py-1 shrink-0 bg-[#1a1208] border-b border-[#333] text-xs text-red-400 whitespace-pre-wrap">{moveError}</div>
+    {/if}
+  {/if}
 
   {#if session || usage}
     <div class="flex gap-4 px-3 py-1 shrink-0 bg-[#1a1208] border-b border-[#333] text-[11px] text-[#999] font-mono truncate">
@@ -1080,7 +1190,7 @@
       <button
         type="button"
         class="shrink-0 px-4 bg-[#5a3d14] hover:bg-[#6d4a19] text-white disabled:opacity-40"
-        disabled={!running || !ready || starting || !input.trim()}
+        disabled={!running || !ready || starting || moving || !input.trim()}
         onclick={send}
       >Send</button>
     {/if}

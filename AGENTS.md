@@ -63,13 +63,14 @@ pgrep -P "$(pgrep -f target/debug/beckwell | head -1)"  # アプリの子プロ�
 - `src/lib/NewTab.svelte`: 新規タブの画面。接続先・画面・起動するものを選ぶ (矢印キーと Enter で操作できる)
 - `src/lib/tab-spec.ts`: 新規タブで選ぶ内容 (`TabSpec`) の型、選べる組み合わせ、前回の選択の保存
 - `src/lib/ChatTab.svelte`: チャットタブ 1 つぶんの画面。自分の入力欄とエージェントのプロセスを持つ。通信の解釈は `src/lib/chat/` に任せる
-- `src/lib/chat/`: エージェントごとの通信の解釈。`types.ts` (画面に並べる `Item`、`ChatHost`、`ChatProtocol`)、`claude.ts` (stream-json)、`claude-sessions.ts` (Claude Code がディスクに残したセッションの記録の解釈)、`slash-commands.ts` (入力欄のスラッシュコマンドの補完)、`questions.ts` (AskUserQuestion の質問の解釈と答えの組み立て)、`attachments.ts` (画像の貼り付け / ドロップの判定と入力欄に入れる印)、`QuestionCard.svelte` (その表示。選んでいる途中の答えはこの中に持つ)、`codex.ts` (app-server の JSON-RPC)、`index.ts` (エージェントからの選択)、`markdown.ts` (会話の Markdown を HTML にする)、`Markdown.svelte` (その表示)、`find.ts` (会話の中の検索)、`queue.ts` / `MessageQueue.svelte` (応答待ちの間に溜めた指示の列)
+- `src/lib/chat/`: エージェントごとの通信の解釈。`types.ts` (画面に並べる `Item`、`ChatHost`、`ChatProtocol`)、`claude.ts` (stream-json)、`claude-sessions.ts` (Claude Code がディスクに残したセッションの記録の解釈)、`slash-commands.ts` (入力欄のスラッシュコマンドの補完)、`questions.ts` (AskUserQuestion の質問の解釈と答えの組み立て)、`attachments.ts` (画像の貼り付け / ドロップの判定と入力欄に入れる印)、`QuestionCard.svelte` (その表示。選んでいる途中の答えはこの中に持つ)、`codex.ts` (app-server の JSON-RPC)、`index.ts` (エージェントからの選択)、`markdown.ts` (会話の Markdown を HTML にする)、`Markdown.svelte` (その表示)、`find.ts` (会話の中の検索)、`transfer.ts` (セッションを移した後の注記と下書き)、`queue.ts` / `MessageQueue.svelte` (応答待ちの間に溜めた指示の列)
 - `src/lib/terminal-session.ts`: ターミナルタブ 1 つぶんの xterm (アダプティブレンダリング、リサイズ、スクロールポーリング、リンク、入力キュー)
 - `src/lib/show-window.ts`: 初回描画後にウィンドウを表示する処理
 - `src-tauri/src/lib.rs`: PTY セッション管理、ネイティブメニュー、設定ファイル読み込み
 - `src-tauri/src/cli.rs`: コマンドラインの引数の解釈、symlink から実行された時のクライアントの処理、CLI のインストール
 - `src-tauri/src/agent_process.rs`: チャットタブのエージェントの子プロセスの起動・中継・終了 (JSON の中身は解釈しない)
 - `src-tauri/src/claude_sessions.rs`: Claude Code の過去のセッションの記録を、接続先の側で読む (JSON の中身は解釈しない)
+- `src-tauri/src/claude_transfer.rs`: Claude Code のセッションの記録を別の接続先 (または別のディレクトリ) へ写し、両側の git の状態を返す
 - `src-tauri/src/claude_sandbox.rs`: Claude Code の sandbox の設定 (`sandbox.enabled`) の読み書き (ローカルの接続先だけ)
 - `src-tauri/src/attachments.rs`: チャットタブに貼り付け / ドロップされた画像を tmp に置く (`save_attachment` は raw body、`import_attachment` はパスの複製。丸ごと読まずに `io::copy` で流す)
 - `src-tauri/src/target.rs`: 接続先 (ローカル / SSH / Kubernetes) の設定の検証と、接続先ごとのコマンドの組み立て
@@ -172,6 +173,16 @@ Codex (`codex.ts`):
 - 一覧のスクリプトは、新しい 30 件について `@@session <ID> <更新時刻>` の行と、題になる行 (`custom-title` / `ai-title` / `last-prompt` の、それぞれ最後のもの。4000 文字を超える行は除く) を出す。題はこの順に優先する (`claude-sessions.ts` の `parseSessionList`)
 - 会話のスクリプトは、利用者とアシスタントの行のうち 60000 文字以下のものを、最後の 800 行だけ出す (貼り付けた画像などの巨大な行と、長い会話の古い部分は出ない)。`claude.ts` はこれを通常のメッセージと同じ処理で画面の項目にし、並べ終えてから `ready` にする
 - Codex: 一覧は `thread/list` (起動したスレッドの `cwd` で絞る)、続きは `thread/start` の代わりに `thread/resume` を送り、応答の `thread.turns` のうち新しい側の 100 ターンを画面の項目にする (応答そのものは全ターンを含む)。記録のファイルは読まない
+
+セッションを別の接続先へ移す (Claude だけ。`claude_transfer.rs`、`chat/transfer.ts`):
+
+- ヘッダーの Move… で、移す先の接続先 (`agents` に claude があるもの) とディレクトリを選ぶ。ソースコードは移さない (利用者が push / pull で揃える前提)
+- `claude_session_transfer` が、移す元で記録を読み (`claude_sessions` と同じ `pipe_command` + sh スクリプト。git の状態の行の後に `@@record` の行、その後に記録の本体)、移す先の sh スクリプトの標準入力に流す。移す先は一時ファイルに書いて大きさを照合してから `mv` で置く (途中で切れた記録で上書きしない)。同じ ID の記録があれば `.jsonl.bak` に残す。記録のディレクトリ名は移す先の `pwd -P` から作るので、移す元とディレクトリのパスが違ってもよい。120 秒で打ち切る
+- Claude Code は、記録を別のディレクトリの記録のディレクトリへ移しても `--resume` で続きになる (記録の中の `cwd` が古いままでも構わない。2.1 系で確認)
+- 移せたら、ページがそのタブを、移す先で `resume` 付きで起動するチャットタブに入れ替える (`onMoveSession` → `createChatTab`。古いタブのプロセスは破棄で止まる)。git の状態の比較 (`transferNotes`) は、続きの会話を並べ終えてから注記として出す (`pendingNotes`)。入力欄には、それまでの会話のパスが古い場所のものだと知らせる下書き (`movedSessionMessage`) と、移す前の下書き・送っていない列の指示を入れる (入れ替えで消えないように)
+- 記録を移している間 (`moving`) は、送信・列の自動送信・Restart・sandbox の切り替えを止める (写した記録に入らない会話を作らない)
+- 移す元の記録は消さない。移せなかった時は、元のタブがそのまま使える
+- 移すのは `<ID>.jsonl` だけ。セッションのディレクトリ (`<ID>/` のサブエージェントの記録など) は移さない
 
 sandbox の状態 (ローカルの Claude だけ):
 

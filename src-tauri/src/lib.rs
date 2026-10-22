@@ -12,6 +12,7 @@ mod attachments;
 mod cli;
 mod claude_sandbox;
 mod claude_sessions;
+mod claude_transfer;
 mod target;
 
 // タブ 1 つぶんの PTY
@@ -675,6 +676,7 @@ pub fn run() {
             agent_process::agent_write,
             agent_process::agent_stop,
             claude_sessions::claude_sessions,
+            claude_transfer::claude_session_transfer,
             claude_sandbox::claude_sandbox_status,
             claude_sandbox::claude_sandbox_disable,
             attachments::save_attachment,
