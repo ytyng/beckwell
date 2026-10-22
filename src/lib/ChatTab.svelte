@@ -711,7 +711,8 @@
   // ウィンドウにドロップされたファイル。ドロップされた順にカーソル位置へ入れる。画像は tmp に複製して印に、
   // それ以外はパスのまま (空白を含めば引用符で囲む)。リモートの接続先は手元の tmp を読めないので、画像もパスのまま
   export function insertPaths(paths: string[]) {
-    if (!editor) return;
+    // 記録を移している間は受け付けない (取り込み終えた印が、移した後に消えるこのタブに入ってしまう)
+    if (!editor || moving) return;
     if (remote && paths.some(isImagePath)) note('Images are not attached on remote targets (the path was inserted as is)');
     insertInOrder(
       paths.map((path) => ({
@@ -727,6 +728,8 @@
     if (files.length === 0) return;
     event.preventDefault();
     event.stopPropagation();
+    // insertPaths と同じく、記録を移している間は受け付けない
+    if (moving) return;
     if (remote) {
       note('Images cannot be pasted on remote targets');
       return;
