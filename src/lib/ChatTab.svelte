@@ -38,9 +38,11 @@
     // 権限確認や質問の返事を待ち始めた / 待ち終えた時に呼ぶ (タブバーの印と色のため)
     onWaitingChange?: (waiting: boolean) => void;
     // セッションの記録を別の接続先へ移した後に呼ぶ。ページがこのタブを、移した先で続きから始めるタブに入れ替える
-    onMoveSession?: (move: { target: string; cwd: string; resume: string; notes: TransferNote[]; message: string }) => void;
+    onMoveSession?: (move: { target: string; cwd: string; resume: string; notes: TransferNote[]; message: string; model: string }) => void;
+    // 最初に起動する時のモデル (移す前のタブで選んでいたもの)。空なら既定のモデル
+    initialModel?: string;
   };
-  let { active, target, agent, presetMessage, initialCwd, initialResume, initialNotes, generation, allocateProcessId, onTitleChange, onWaitingChange, onMoveSession }: Props = $props();
+  let { active, target, agent, presetMessage, initialCwd, initialResume, initialNotes, initialModel, generation, allocateProcessId, onTitleChange, onWaitingChange, onMoveSession }: Props = $props();
   const remote = target !== LOCAL_TARGET;
   const agentLabel = AGENT_LABELS[agent];
   // 起動するとエージェントが報告した一覧に置き換わる (Claude)
@@ -52,7 +54,7 @@
   // ACE の内容。Send ボタンの活性判定用に change イベントで同期する
   let input = $state('');
   let cwdInput = $state(initialCwd ?? '');
-  let model = $state('');
+  let model = $state(untrack(() => initialModel) ?? '');
   let busy = $state(false);
   // 中止を求めて、ターンの終わりを待っている間
   let stopping = $state(false);
@@ -326,12 +328,14 @@
   async function moveSession() {
     const sessionId = movableSessionId;
     // 添付を待って送ろうとしている間 (sending) も移さない。待ち終えた送信が、写した後の元のプロセスに届いてしまう
-    if (!sessionId || !moveTarget || moving || busy || starting || sending) return;
+    // 貼り付け / ドロップした画像を取り込んでいる間 (pendingBatches) も移さない。取り込み終えた印が、写した後の消えるタブに入ってしまう
+    if (!sessionId || !moveTarget || moving || busy || starting || sending || pendingBatches > 0) return;
     moving = true;
     moveError = '';
     const from = { target, cwd: processCwd };
     const to = { target: moveTarget, cwd: moveCwd.trim() };
     try {
+      await modelChange;
       const result = await invoke<TransferResult>('claude_session_transfer', {
         sessionId,
         fromTarget: target,
@@ -347,7 +351,7 @@
       const attachments = attachmentNote(leftovers, from, to, LOCAL_TARGET);
       if (attachments) notes.push(attachments);
       moveOpen = false;
-      onMoveSession?.({ target: to.target, cwd: to.cwd, resume: sessionId, notes, message });
+      onMoveSession?.({ target: to.target, cwd: to.cwd, resume: sessionId, notes, message, model });
     } catch (e) {
       moveError = String(e);
     } finally {
@@ -468,9 +472,13 @@
   // モデルの選択欄を変えた時。起動中に切り替えられるエージェントでは、その場で切り替える
   // (切り替えられないエージェントと起動前は、次の起動で使う)。
   // ready を待たない。書き込みは直列なので、過去の会話を並べている間に変えても、次のメッセージより先に届く
+  // 送っている途中のモデルの切り替えの要求。Move は書き込みを待ってから記録を写す。
+  // 結果が記録に入るのを待てるとは限らないので、選んだモデルは移した先のタブにも渡し、--model で起動させる
+  let modelChange: Promise<void> = Promise.resolve();
+
   function changeModel() {
     // 記録を移している間に切り替えると、その結果が写した記録に入らない (選択欄も閉じている)
-    if (running && !moving) protocol?.setModel?.(model);
+    if (running && !moving) modelChange = protocol?.setModel?.(model).catch(() => {}) ?? Promise.resolve();
   }
 
   async function send() {
@@ -662,7 +670,8 @@
   // 入れる場所は、保存を待つ間に文字を打たれてもずれないよう ACE のアンカーで覚える。前の添付がまだ終わっていない間に
   // 次のペースト / ドロップが来たら同じアンカーを使う (別に作ると同じ位置に残り、後の分が前に入る)
   let pendingAnchor: any = null;
-  let pendingBatches = 0;
+  // Move の可否にも使うので $state
+  let pendingBatches = $state(0);
 
   // 1 回のペースト / ドロップの分をまとめて入れる。text は入れる文字 (印、またはそのままのパス) を返す。
   // 1 つ入れるたびにアンカーをその後ろへ進める (アンカーは入れた文字の左に残るので、進めないと順が逆になる)。
@@ -999,7 +1008,7 @@
         type="button"
         class="px-3 py-1 rounded bg-[#333] hover:bg-[#444] text-[#eee] disabled:opacity-40"
         title="Move this session to another target or directory and continue it there"
-        disabled={starting || busy || moving || sending}
+        disabled={starting || busy || moving || sending || pendingBatches > 0}
         onclick={() => (moveOpen ? (moveOpen = false) : openMove())}
         data-annotate="move-session"
       >Move…</button>
@@ -1031,7 +1040,7 @@
       <button
         type="button"
         class="px-3 py-1 rounded bg-[#3c82dc] hover:bg-[#5a98e6] text-[#111] disabled:opacity-40"
-        disabled={!moveTarget || moving || busy || starting || sending}
+        disabled={!moveTarget || moving || busy || starting || sending || pendingBatches > 0}
         onclick={moveSession}
       >{moving ? 'Moving…' : 'Move'}</button>
       <button type="button" class="px-2 py-1 rounded hover:bg-[#333] text-[#aaa]" disabled={moving} onclick={() => (moveOpen = false)}>Cancel</button>
