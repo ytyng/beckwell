@@ -18,7 +18,7 @@ const HISTORY_LINES: usize = 800;
 
 // 作業ディレクトリに対応する記録のディレクトリを d に入れる。
 // Claude Code は、作業ディレクトリの絶対パスの英数字以外を - に置き換えた名前を使う
-const PROJECT_DIRECTORY: &str =
+pub(crate) const PROJECT_DIRECTORY: &str =
     "d=\"${CLAUDE_CONFIG_DIR:-$HOME/.claude}/projects/$(pwd -P | sed 's/[^a-zA-Z0-9]/-/g')\"\n";
 
 // セッション ID はファイル名と claude の引数に使うので、オプションやパスとして解釈される文字を通さない
@@ -74,18 +74,32 @@ fn read_all(mut reader: impl Read + Send + 'static) -> std::thread::JoinHandle<V
     })
 }
 
-fn run(mut command: Command) -> Result<String, String> {
+fn run(command: Command) -> Result<String, String> {
+    run_with(command, None, READ_TIMEOUT, "read the sessions").map(|out| String::from_utf8_lossy(&out).into_owned())
+}
+
+// input があれば標準入力に流し込む。what はエラーの文に入れる、何をしようとしていたか
+pub(crate) fn run_with(mut command: Command, input: Option<Vec<u8>>, timeout: Duration, what: &str) -> Result<Vec<u8>, String> {
     let mut child = command
-        .stdin(Stdio::null())
+        .stdin(if input.is_some() { Stdio::piped() } else { Stdio::null() })
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
-        .map_err(|e| format!("Failed to read the sessions: {}", e))?;
+        .map_err(|e| format!("Failed to {}: {}", what, e))?;
     // 出力がパイプの容量を超えると相手が止まるので、終了を待つ間も読み続ける
     let stdout = read_all(child.stdout.take().ok_or("Failed to open the pipes")?);
     let stderr = read_all(child.stderr.take().ok_or("Failed to open the pipes")?);
+    // 書き込みも別のスレッドで行う (相手が読み終える前に出力を詰まらせると、互いに待ち合って止まる)
+    let writer = match (input, child.stdin.take()) {
+        (Some(input), Some(mut stdin)) => Some(std::thread::spawn(move || {
+            use std::io::Write;
+            // 閉じると相手に EOF が届く
+            let _ = stdin.write_all(&input);
+        })),
+        _ => None,
+    };
 
-    let deadline = Instant::now() + READ_TIMEOUT;
+    let deadline = Instant::now() + timeout;
     let status = loop {
         match child.try_wait() {
             Ok(Some(status)) => break status,
@@ -93,17 +107,20 @@ fn run(mut command: Command) -> Result<String, String> {
             _ => {
                 let _ = child.kill();
                 let _ = child.wait();
-                return Err("Timed out reading the sessions".into());
+                return Err(format!("Timed out trying to {}", what));
             }
         }
     };
+    if let Some(writer) = writer {
+        let _ = writer.join();
+    }
     let stdout = stdout.join().unwrap_or_default();
     if !status.success() {
         let stderr = stderr.join().unwrap_or_default();
         let message = String::from_utf8_lossy(&stderr).trim().to_string();
-        return Err(if message.is_empty() { format!("Failed to read the sessions ({})", status) } else { message });
+        return Err(if message.is_empty() { format!("Failed to {} ({})", what, status) } else { message });
     }
-    Ok(String::from_utf8_lossy(&stdout).into_owned())
+    Ok(stdout)
 }
 
 // session_id が無ければ、その作業ディレクトリのセッションの一覧。あれば、そのセッションの会話。

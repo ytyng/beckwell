@@ -11,13 +11,15 @@
   import { DEFAULT_TAB_SPEC, LOCAL_TARGET, normalizeTabSpec, type Agent, type TabSpec, type TargetInfo } from '$lib/tab-spec';
   import { tabClasses, tabTitle, WAITING_BADGE } from '$lib/tab-bar';
   import type { ChatAgent } from '$lib/chat';
+  import type { TransferNote } from '$lib/chat/transfer';
 
   // launcher: 何を開くかを選ぶ画面 / chat: Claude Code と JSON でやりとりするチャット / terminal: xterm のシェル
   type TabKind = 'launcher' | 'chat' | 'terminal';
   // agent はチャットタブで起動するエージェント (ほかの種類のタブでは使わない)。
   // presetMessage はチャットタブの入力欄に最初から入れておく文字 (コマンドラインの --preset-message)
   // waiting はチャットタブが権限確認や質問の返事を待っている間 (タブバーに印を出し、色を変える)
-  type TabInfo = { id: number; title: string; kind: TabKind; target: string; agent: ChatAgent; presetMessage?: string; cwd?: string; waiting?: boolean };
+  // resume / notes は別の接続先から移してきたチャットタブが、続きから始めるセッションの ID と最初に出す注記
+  type TabInfo = { id: number; title: string; kind: TabKind; target: string; agent: ChatAgent; presetMessage?: string; cwd?: string; waiting?: boolean; resume?: string; notes?: TransferNote[]; model?: string };
   // コマンドラインから開くよう求められたタブ (Rust の cli::TabRequest)
   type CliTabRequest = TabSpec & { message: string | null; cwd: string | null };
   // startPromise: start_shell が登録を終える前に close_shell を送ると空振りして孤児 PTY が残るため、閉じる時に待つ
@@ -73,10 +75,10 @@
     else createTerminalTab(spec.target, spec.agent, replaceId, message, cwd);
   }
 
-  function createChatTab(target: string, agent: ChatAgent, replaceId?: number, presetMessage?: string, cwd?: string) {
+  function createChatTab(target: string, agent: ChatAgent, replaceId?: number, presetMessage?: string, cwd?: string, resume?: string, notes?: TransferNote[], model?: string) {
     if (!ready) return;
     const id = nextTabId++;
-    addTab({ id, title: target === LOCAL_TARGET ? `Chat ${id}` : target, kind: 'chat', target, agent, presetMessage, cwd }, replaceId);
+    addTab({ id, title: target === LOCAL_TARGET ? `Chat ${id}` : target, kind: 'chat', target, agent, presetMessage, cwd, resume, notes, model }, replaceId);
   }
 
   async function createTerminalTab(target: string = LOCAL_TARGET, agent: Agent = 'shell', replaceId?: number, presetMessage = '', cwd?: string) {
@@ -460,10 +462,14 @@
           agent={tab.agent}
           presetMessage={tab.presetMessage}
           initialCwd={tab.cwd}
+          initialResume={tab.resume}
+          initialNotes={tab.notes}
+          initialModel={tab.model}
           generation={agentGeneration}
           allocateProcessId={() => nextAgentProcessId++}
           onTitleChange={(title) => setTabTitle(tab.id, title)}
           onWaitingChange={(waiting) => setTabWaiting(tab.id, waiting)}
+          onMoveSession={(move) => createChatTab(move.target, 'claude', tab.id, move.message, move.cwd || undefined, move.resume, move.notes, move.model)}
         />
       {/if}
     {/each}
