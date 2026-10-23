@@ -394,7 +394,10 @@ pub fn pty_command(target: &Target, agent: Agent) -> CommandBuilder {
 
 // ローカルのシェルが開いた後に、最初の入力として送るコマンド行。
 // startupCommand は素のシェル用で、エージェントを選んだ時はそのコマンドだけを実行する。
-// リモートでは pty_command が起動時のコマンドとして渡すので、何も送らない
+// リモートでは pty_command が起動時のコマンドとして渡すので、何も送らない。
+// 制御文字を含むディレクトリには cd を打ち込まない。キー入力として送るので、クォートしても Ctrl-C / Ctrl-U などは
+// 行エディタが編集キーとして解釈し、その後ろの文字がコマンドとして実行される (ディレクトリ名は他人が付けたものでありうる)。
+// 起動ディレクトリは spawn_shell が cmd.cwd で設定済みなので、rc ファイルが cd した時に戻せないだけで済む
 pub fn pty_initial_input(target: &Target, agent: Agent, startup_command: Option<&str>, cwd: Option<&str>) -> Option<String> {
     if !target.is_local() {
         return None;
@@ -403,7 +406,7 @@ pub fn pty_initial_input(target: &Target, agent: Agent, startup_command: Option<
         Some(command) => Some(command),
         None => startup_command.map(|c| c.to_string()),
     };
-    match cwd {
+    match cwd.filter(|directory| !directory.chars().any(char::is_control)) {
         Some(directory) => {
             let cd = format!("cd -- {}", sh_quote(directory));
             Some(match input {
@@ -899,6 +902,17 @@ mod tests {
             Some("cd -- '/a b' && codex --dangerously-bypass-approvals-and-sandbox".to_string())
         );
         assert_eq!(pty_initial_input(&local, Agent::Shell, Some("echo hi"), None), Some("echo hi".to_string()));
+    }
+
+    #[test]
+    fn pty_initial_input_does_not_type_a_directory_with_control_characters() {
+        // Arrange: Ctrl-U で行を消し、後ろをコマンドとして実行させる名前
+        let local = Target::local(None);
+
+        // Act / Assert
+        assert_eq!(pty_initial_input(&local, Agent::Shell, None, Some("/tmp/x\u{15}touch pwned #")), None);
+        assert_eq!(pty_initial_input(&local, Agent::Claude, None, Some("/tmp/x\u{9b}y")), Some("claude".to_string()));
+        assert_eq!(pty_initial_input(&local, Agent::Shell, None, Some("/tmp/作業")), Some("cd -- '/tmp/作業'".to_string()));
     }
 
     #[test]
