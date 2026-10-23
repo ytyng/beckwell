@@ -8,6 +8,7 @@
   import { createProtocol, formatAge, modelChoices, type ChatAgent } from '$lib/chat';
   import { parsePersistentSessions, type PersistentSummary } from '$lib/chat/persistent';
   import Markdown from '$lib/chat/Markdown.svelte';
+  import TerminalIcon from '$lib/TerminalIcon.svelte';
   import QuestionCard from '$lib/chat/QuestionCard.svelte';
   import MessageQueue from '$lib/chat/MessageQueue.svelte';
   import { canDispatch, createQueued, mergeUp, takeNext, type QueuedMessage } from '$lib/chat/queue';
@@ -40,13 +41,16 @@
     onWaitingChange?: (waiting: boolean) => void;
     // セッションの記録を別の接続先へ移した後に呼ぶ。ページがこのタブを、移した先で続きから始めるタブに入れ替える
     onMoveSession?: (move: { target: string; cwd: string; resume: string; notes: TransferNote[]; message: string; model: string }) => void;
+    // 横にターミナルを開いているか。onToggleTerminal は開く (このタブの接続先と cwd で) か閉じる
+    terminalOpen?: boolean;
+    onToggleTerminal?: (cwd: string | null) => void;
     // 最初に起動する時のモデル (移す前のタブで選んでいたもの)。空なら既定のモデル
     initialModel?: string;
     // 永続セッション (ssh の接続先の Claude だけ)。エージェントを接続先で切り離して動かし、
     // タブを閉じても回線が切れても動かし続ける。繋ぎ直すと、それまでの出力を再生してから続ける
     persistent?: boolean;
   };
-  let { active, target, agent, presetMessage, initialCwd, initialResume, initialNotes, initialModel, persistent = false, generation, allocateProcessId, onTitleChange, onWaitingChange, onMoveSession }: Props = $props();
+  let { active, target, agent, presetMessage, initialCwd, initialResume, initialNotes, initialModel, persistent = false, generation, allocateProcessId, onTitleChange, onWaitingChange, onMoveSession, terminalOpen = false, onToggleTerminal }: Props = $props();
   const remote = target !== LOCAL_TARGET;
   const agentLabel = AGENT_LABELS[agent];
   // 起動するとエージェントが報告した一覧に置き換わる (Claude)
@@ -141,6 +145,9 @@
   let processResume = $state<string | null>(null);
   // 現在のプロセスを起動した時の cwd 欄の値。過去のセッションの一覧は、このディレクトリのもの
   let processCwd = '';
+  // エージェントが報告した作業ディレクトリ (リモートで指定無しに起動した時は、processCwd が空でこちらだけ分かる)
+  let reportedCwd = '';
+  let rootElement = $state<HTMLDivElement>();
   // 中止の後にプロセスを起動し直した時、続きの会話を並べ終えてから出す注記
   let restartNote: string | null = null;
   // 別の接続先から移してきたセッションの注記。restartNote と同じく、続きの会話を並べ終えてから出す
@@ -219,7 +226,11 @@
       setSession: (value) => current() && (session = value),
       setUsage: (value) => current() && (usage = value),
       // リモートで作業ディレクトリの指定が無い時は、ここで初めて実際のディレクトリが分かる
-      setWorkingDirectory: (cwd) => current() && setTitle(cwd),
+      setWorkingDirectory: (cwd) => {
+        if (!current()) return;
+        reportedCwd = cwd ?? '';
+        setTitle(cwd);
+      },
       setCommands: (value) => current() && (commands = withAppCommands(value)),
       // 一覧に無いモデルを選んでいても、選択はそのままにする (次の起動で --model に渡る)
       setModels: (value) => current() && value.length > 0 && (models = value),
@@ -960,8 +971,14 @@
   // (ACE が伝播を止める) を横取りしないため。
   // 検索バーが開いていれば検索を閉じるだけにする (応答の中止は取り消せないので、後回しにする)。
   // 閉じていて応答待ちなら、会話の上 (入力欄の外) で押した Esc で中止する。入力欄の Esc は ACE の keydown で拾う
+  // 横に開いたターミナルなど、このタブの外で押されたキー
+  function isOutside(event: KeyboardEvent) {
+    const target = event.target;
+    return target instanceof Node && target !== document.body && !rootElement?.contains(target);
+  }
+
   function handleWindowEscape(event: KeyboardEvent) {
-    if (!active || event.key !== 'Escape' || event.defaultPrevented) return;
+    if (!active || event.key !== 'Escape' || event.defaultPrevented || isOutside(event)) return;
     if (event.isComposing || event.keyCode === 229) return;
     if (findOpen) {
       event.preventDefault();
@@ -981,7 +998,7 @@
   // ネイティブメニューは Cmd+F / Cmd+G を持たないので、keydown がそのまま届く。
   // 入力欄の ACE も Cmd+F を自分の検索に使うので、capture で先に拾う
   function handleWindowKeydown(event: KeyboardEvent) {
-    if (!active || event.altKey || (isMac ? !event.metaKey || event.ctrlKey : !event.ctrlKey || event.metaKey)) return;
+    if (!active || event.altKey || (isMac ? !event.metaKey || event.ctrlKey : !event.ctrlKey || event.metaKey) || isOutside(event)) return;
     const key = event.key.toLowerCase();
     if (key === 'f' && !event.shiftKey) {
       event.preventDefault();
@@ -1115,6 +1132,7 @@
 </script>
 
 <div
+  bind:this={rootElement}
   class="absolute inset-0 z-10 flex flex-col bg-[#231003] text-[#d4d4d4] text-sm"
   style:visibility={active ? 'visible' : 'hidden'}
 >
@@ -1161,6 +1179,19 @@
           <option value={choice.value}>{choice.label}</option>
         {/each}
       </select>
+    {/if}
+    {#if onToggleTerminal}
+      <button
+        type="button"
+        class="flex items-center justify-center w-8 h-7 rounded {terminalOpen ? 'bg-[#4a4a4a] hover:bg-[#555] text-white' : 'bg-[#333] hover:bg-[#444] text-[#ccc]'}"
+        title={terminalOpen ? 'Close the terminal' : `Open a terminal on ${target} in the working directory of this chat`}
+        aria-label={terminalOpen ? 'Close the terminal' : 'Open a terminal'}
+        aria-pressed={terminalOpen}
+        onclick={() => onToggleTerminal(processCwd || reportedCwd || null)}
+        data-annotate="toggle-terminal"
+      >
+        <TerminalIcon />
+      </button>
     {/if}
     {#if movableSessionId && onMoveSession}
       <button

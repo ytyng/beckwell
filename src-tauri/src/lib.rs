@@ -24,6 +24,8 @@ struct PtySession {
     master: Arc<Mutex<Box<dyn MasterPty + Send>>>,
     input_tx: SyncSender<Vec<u8>>,
     child: Box<dyn Child + Send + Sync>,
+    // ローカルのシェルか (リモートの子プロセスは手元の ssh / kubectl で、その cwd には意味が無い)
+    local: bool,
 }
 
 // 全セッションの状態。1 つの Mutex にまとめているのは、reset_shells の「一覧を空にして世代を進める」と
@@ -182,6 +184,7 @@ async fn start_shell(
     target: Option<String>,
     agent: Option<target::Agent>,
     cwd: Option<String>,
+    plain: Option<bool>,
     app_handle: AppHandle,
 ) -> Result<(), String> {
     let state = app_handle.state::<AppState>();
@@ -197,7 +200,7 @@ async fn start_shell(
         sessions.highest_tab_id = sessions.highest_tab_id.max(id);
     }
 
-    spawn_shell(id, generation, target, agent.unwrap_or(target::Agent::Shell), cwd, &app_handle).await
+    spawn_shell(id, generation, target, agent.unwrap_or(target::Agent::Shell), cwd, plain.unwrap_or(false), &app_handle).await
 }
 
 async fn spawn_shell(
@@ -206,6 +209,7 @@ async fn spawn_shell(
     target: Option<String>,
     agent: target::Agent,
     cwd: Option<String>,
+    plain: bool,
     app_handle: &AppHandle,
 ) -> Result<(), String> {
     let state = app_handle.state::<AppState>();
@@ -261,7 +265,9 @@ async fn spawn_shell(
     // ローカルでは、選んだエージェントのコマンドか startupCommand を最初の入力として送る
     // rc が cd していても、コマンドを実行する前に CLI で指定した cwd に戻す。
     let initial_cwd = explicit_cwd.then_some(target.working_directory.as_deref()).flatten();
-    if let Some(input) = target::pty_initial_input(&target, agent, config.startup_command.as_deref(), initial_cwd) {
+    // plain (チャットタブの横に開くターミナル) は、startupCommand を実行しない素のシェル
+    let startup_command = if plain { None } else { config.startup_command.as_deref() };
+    if let Some(input) = target::pty_initial_input(&target, agent, startup_command, initial_cwd) {
         let _ = input_tx.send(format!("{}\n", input).into_bytes());
     }
 
@@ -269,6 +275,7 @@ async fn spawn_shell(
         master: Arc::new(Mutex::new(pty_pair.master)),
         input_tx,
         child,
+        local: target.is_local(),
     };
 
     {
@@ -369,6 +376,45 @@ async fn close_shell(id: u32, app_handle: AppHandle) -> Result<(), String> {
         terminate_session(session);
     }
     Ok(())
+}
+
+// ローカルのシェルの今の作業ディレクトリ (シェルの中で cd した先)。リモートや、読めない時は None
+#[tauri::command]
+async fn shell_cwd(id: u32, app_handle: AppHandle) -> Option<String> {
+    let pid = {
+        let state = app_handle.state::<AppState>();
+        let sessions = state.sessions.lock().unwrap();
+        let session = sessions.map.get(&id)?;
+        if !session.local {
+            return None;
+        }
+        session.child.process_id()?
+    };
+    tauri::async_runtime::spawn_blocking(move || process_cwd(pid)).await.ok().flatten()
+}
+
+// macOS には /proc が無いので proc_pidinfo で読む (lsof は、GUI から起動したアプリには LANG が無く、
+// ASCII 以外の文字を \xNN にエスケープして出す)
+#[cfg(target_os = "macos")]
+fn process_cwd(pid: u32) -> Option<String> {
+    use std::os::unix::ffi::OsStrExt;
+    let mut info: libc::proc_vnodepathinfo = unsafe { std::mem::zeroed() };
+    let size = std::mem::size_of::<libc::proc_vnodepathinfo>() as libc::c_int;
+    let written = unsafe {
+        libc::proc_pidinfo(pid as libc::c_int, libc::PROC_PIDVNODEPATHINFO, 0, &mut info as *mut _ as *mut libc::c_void, size)
+    };
+    if written != size {
+        return None;
+    }
+    let path = &info.pvi_cdir.vip_path;
+    let bytes = unsafe { std::slice::from_raw_parts(path.as_ptr() as *const u8, std::mem::size_of_val(path)) };
+    let end = bytes.iter().position(|&b| b == 0)?;
+    (end > 0).then(|| std::path::Path::new(std::ffi::OsStr::from_bytes(&bytes[..end])).to_string_lossy().into_owned())
+}
+
+#[cfg(not(target_os = "macos"))]
+fn process_cwd(pid: u32) -> Option<String> {
+    std::fs::read_link(format!("/proc/{}/cwd", pid)).ok().map(|path| path.to_string_lossy().into_owned())
 }
 
 // タブが 1 つも無い時の Cmd+W で呼ばれる
@@ -667,6 +713,7 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             start_shell,
             close_shell,
+            shell_cwd,
             hide_app,
             get_targets,
             get_startup_tab,
@@ -709,4 +756,26 @@ pub fn run() {
                 _ => {}
             }
         });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::process_cwd;
+
+    #[test]
+    fn process_cwd_reads_the_working_directory_of_a_running_process() {
+        // Arrange: ASCII 以外の文字を含むディレクトリ
+        let directory = std::env::temp_dir().canonicalize().unwrap().join(format!("beckwell-cwd-作業-{}", std::process::id()));
+        std::fs::create_dir_all(&directory).unwrap();
+        let mut child = std::process::Command::new("sleep").arg("5").current_dir(&directory).spawn().unwrap();
+
+        // Act
+        let cwd = process_cwd(child.id());
+
+        // Assert
+        let _ = child.kill();
+        let _ = child.wait();
+        let _ = std::fs::remove_dir(&directory);
+        assert_eq!(cwd.map(std::path::PathBuf::from), Some(directory));
+    }
 }

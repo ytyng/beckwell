@@ -67,6 +67,7 @@ pgrep -P "$(pgrep -f target/debug/beckwell | head -1)"  # アプリの子プロ�
 - `src/lib/ChatTab.svelte`: チャットタブ 1 つぶんの画面。自分の入力欄とエージェントのプロセスを持つ。通信の解釈は `src/lib/chat/` に任せる
 - `src/lib/chat/`: エージェントごとの通信の解釈。`types.ts` (画面に並べる `Item`、`ChatHost`、`ChatProtocol`)、`claude.ts` (stream-json)、`claude-sessions.ts` (Claude Code がディスクに残したセッションの記録の解釈)、`slash-commands.ts` (入力欄のスラッシュコマンドの補完)、`questions.ts` (AskUserQuestion の質問の解釈と答えの組み立て)、`attachments.ts` (画像の貼り付け / ドロップの判定と入力欄に入れる印)、`QuestionCard.svelte` (その表示。選んでいる途中の答えはこの中に持つ)、`codex.ts` (app-server の JSON-RPC)、`index.ts` (エージェントからの選択)、`markdown.ts` (会話の Markdown を HTML にする)、`Markdown.svelte` (その表示)、`find.ts` (会話の中の検索)、`transfer.ts` (セッションを移した後の注記と下書き)、`persistent.ts` (永続セッションの一覧の解釈)、`queue.ts` / `MessageQueue.svelte` (応答待ちの間に溜めた指示の列)
 - `src/lib/terminal-session.ts`: ターミナルタブ 1 つぶんの xterm (アダプティブレンダリング、リサイズ、スクロールポーリング、リンク、入力キュー)
+- `src/lib/SideTerminal.svelte`: タブの右に開くサブターミナル。`side-terminal.ts` がウィンドウの広げ方・戻し方と区画の幅を計算する。`TerminalIcon.svelte` はそのアイコン
 - `src/lib/show-window.ts`: 初回描画後にウィンドウを表示する処理
 - `src-tauri/src/lib.rs`: PTY セッション管理、ネイティブメニュー、設定ファイル読み込み
 - `src-tauri/src/cli.rs`: コマンドラインの引数の解釈、symlink から実行された時のクライアントの処理、CLI のインストール
@@ -127,6 +128,16 @@ targets:
 - ターミナル (リモート): PTY で `ssh -t` / `kubectl exec -it` を起動し、`target::remote_pty_script` が作る sh スクリプトを相手で実行する。スクリプトは作業ディレクトリへ移動し、選んだエージェント (`claude` / `codex`) を対話ログインシェル経由で実行し、それが終わるとログインシェルに移る。シェルが開いてからコマンドを打ち込む方法は取らない (ssh がパスワードやホスト鍵の確認を尋ねた時、先に送った入力がその応答として読まれるため)
 - ターミナル (ローカル): シェルが開いた後に最初の入力を送る。Shell を選んだ時は `startupCommand`、Claude / Codex を選んだ時はそのコマンドだけ
 - リモートの claude にはシグナルを送れない。タブを閉じると手元の `ssh` / `kubectl` を止め (永続セッションは中継だけが終わり、claude は動き続ける。「永続セッション」の節)、相手の claude は stdin の EOF で実行中のツールを止めてから自分で終了する (amedeo で、ツール実行中に切って 10 秒ほどで終了することを確認済み)
+
+### サブターミナル
+
+- タブ (チャットタブとターミナルタブ) の右に開く、もう 1 つのターミナル。開いているかはタブごとに持つ (`TabInfo.side`: `shellId` / `generation` / `cwd` / `width`)。新しいタブでは閉じている。チャットタブはヘッダーのアイコン、ターミナルタブは右上に重ねた半透明のアイコン (ホバーで不透明) で開く。閉じるのは区画の ✕ (チャットタブはヘッダーのアイコンでも)
+- ページは、タブの中身の列 (`mainElement`。ターミナル・入力エリア・チャットタブ・新規タブの画面) の右に、ドラッグできる境と、全タブのサブターミナルを置く列を並べる。列の幅は前面のタブのもの。裏のタブのサブターミナルは自分の幅のまま隠す (列に合わせると、切り替えるたびに cols が変わる)。前面のタブにサブターミナルがあるかで中身の列の幅が変わるので、裏のターミナルタブの cols はタブを切り替えると変わる
+- シェルは `start_shell` の `plain: true` で起動する (startupCommand を送らない)。ID はタブと同じ採番 (`nextTabId`)。接続先はタブと同じ。cwd は、チャットタブなら起動した時のディレクトリ (無ければエージェントが報告したもの)、ターミナルタブなら `shell_cwd` (ローカルのシェルが今いるディレクトリ。macOS は `proc_pidinfo` の `PROC_PIDVNODEPATHINFO`、Linux は `/proc/<pid>/cwd`。`lsof` は GUI から起動したアプリでは LANG が無く、ASCII 以外を `\xNN` にエスケープするので使わない) か、開いた時のディレクトリ。どれも無ければ接続先の既定。出力と終了のイベントは `SideTerminal` が自分で購読する (購読してから起動する)。リモートで終了コードが 0 でなければ閉じずに残す
+- 開く時、`planSidePane` が作業領域 (`currentMonitor().workArea`) の右と左の空きから、広げる幅 (中身の列の幅の半分。`MIN_PANE_WIDTH` (400) 以上) を決める。空きが足りない時、最大化・全画面の時、ほかのタブのために既に広げている時は、広げずに中身の列を 2:1 に分ける (`splitPaneWidth`。広げる時も中身の半分を足すので 2:1)。広げたのはどのタブか (`widening`) を 1 つだけ覚え、そのタブのサブターミナルを閉じた時 (タブごと閉じた時、Move… でタブを入れ替えた時も) `restoredWindow` で、大きさが広げた時のままなら元に戻す (動かした分は残す)。位置と大きさは外寸 (`outerPosition` / `outerSize`) で計算し、`setSize` は内寸を取るので外寸との差を引いて渡す (`setWindowRect`)。広げる・戻す処理は `serializeWindow` の列で 1 つずつ行う (別のタブから続けて開いた時や、閉じてすぐ開いた時に、途中の大きさを読まないように)。`core:window:allow-set-size` / `allow-set-position` の権限が要る
+- ChatTab の window のキー処理 (Esc、Cmd+F) は、ChatTab の外 (サブターミナル) で押されたキーには反応しない
+- 開いた直後だけサブターミナルにフォーカスを移す。タブが前面に出た時は、そのタブの入力欄が受け取る
+- `SideTerminal` の表示の切り替えは `$effect` で `active` を先に読む (`terminal?.setActive(active)` は、`terminal` が null の初回に `active` を読まず依存に入らない)
 
 ### ターミナルタブと PTY の対応
 

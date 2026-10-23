@@ -587,6 +587,8 @@ mod tests {
         let sleeper = Command::new(fake_claude_sleep(&home)).arg("30").spawn().unwrap();
         record_pid(&home, &directory, sleeper.id());
         Command::new("mkfifo").arg(directory.join("in")).status().unwrap();
+        // 本物の claude と同じく FIFO を読み書きで開いておく (読み手がいないと、中継の入力の転送が FIFO を開くところで止まったまま残る)
+        let _fifo = std::fs::OpenOptions::new().read(true).write(true).open(directory.join("in")).unwrap();
 
         // Act
         let mut child = spawn(&home, &session_argv(&request(id, true), vec![]).unwrap());
@@ -612,6 +614,7 @@ mod tests {
         assert_eq!(completed, [r#"{"type":"stream_event","n":4}"#]);
         // 中継を回収してから止める (回収前のゾンビは kill -0 に成功するので、握っていたロックを奪えない。
         // 実際の接続では、中継の親の sshd のセッションがすぐ回収する)
+        drop(child.stdin.take());
         let _ = child.kill();
         let _ = child.wait();
         let _ = run(&home, STOP_SCRIPT, &[id, "all"]);
