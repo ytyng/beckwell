@@ -1183,10 +1183,11 @@
     {#if onToggleTerminal}
       <button
         type="button"
-        class="flex items-center justify-center w-8 h-7 rounded {terminalOpen ? 'bg-[#4a4a4a] hover:bg-[#555] text-white' : 'bg-[#333] hover:bg-[#444] text-[#ccc]'}"
+        class="flex items-center justify-center w-8 h-7 rounded disabled:opacity-40 {terminalOpen ? 'bg-[#4a4a4a] hover:bg-[#555] text-white' : 'bg-[#333] hover:bg-[#444] text-[#ccc]'}"
         title={terminalOpen ? 'Close the terminal' : `Open a terminal on ${target} in the working directory of this chat`}
         aria-label={terminalOpen ? 'Close the terminal' : 'Open a terminal'}
         aria-pressed={terminalOpen}
+        disabled={!terminalOpen && starting}
         onclick={() => onToggleTerminal(processCwd || reportedCwd || null)}
         data-annotate="toggle-terminal"
       >
