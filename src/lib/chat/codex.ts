@@ -214,7 +214,7 @@ export function createCodexProtocol(host: ChatHost, options: ProtocolOptions): C
         // 中止を求めたが、その前にターンが終わっていた時 (completed) は中止扱いにしない
         const interrupted = turn.status === 'interrupted' || (interrupting && turn.status !== 'completed');
         const seconds = ((turn.durationMs ?? 0) / 1000).toFixed(1);
-        host.push({ kind: 'result', summary: `${turn.status ?? 'completed'} · ${seconds}s · ${totalTokens - turnStartTokens} tokens` });
+        host.push({ kind: 'result', summary: `${turn.status ?? 'completed'} · ${seconds}s · ${totalTokens - turnStartTokens} tokens`, at: Date.now() });
         if (turn.error) host.note(stringifyContent(turn.error.message ?? turn.error), 'error');
         endTurn(interrupted);
         break;

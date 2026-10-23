@@ -253,3 +253,19 @@ describe('Codex の中止', () => {
     expect(state.restarts).toEqual([]);
   });
 });
+
+describe('Claude のターンの結果', () => {
+  it('shows the cost of each turn, not the running total that total_cost_usd reports', () => {
+    // Arrange
+    const { host, items } = createHost();
+    const protocol = createClaudeProtocol(host, options);
+
+    // Act
+    protocol.handleMessage({ type: 'result', subtype: 'success', num_turns: 1, duration_ms: 2000, total_cost_usd: 0.4184 });
+    protocol.handleMessage({ type: 'result', subtype: 'success', num_turns: 1, duration_ms: 1000, total_cost_usd: 0.4312 });
+
+    // Assert
+    const summaries = items.filter((item) => item.kind === 'result').map((item) => item.kind === 'result' && item.summary);
+    expect(summaries).toEqual(['success · 1 turns · 2.0s · $0.42', 'success · 1 turns · 1.0s · $0.01']);
+  });
+});

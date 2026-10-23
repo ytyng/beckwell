@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { formatAge } from './index';
+import { formatAge, formatElapsed } from './index';
 import { createClaudeProtocol } from './claude';
 import { parseHistory, parseSessionList, userText } from './claude-sessions';
 import type { ChatHost, Item } from './types';
@@ -202,5 +202,23 @@ describe('formatAge', () => {
     [-10, '1m ago'],
   ])('%i 秒前を %s と表す', (seconds, expected) => {
     expect(formatAge(1000000 - seconds, 1000000)).toBe(expected);
+  });
+});
+
+describe('formatElapsed', () => {
+  it.each([
+    [-5, 'just now'],
+    [9, 'just now'],
+    [10, '10 seconds ago'],
+    [29, '10 seconds ago'],
+    [30, '30 seconds ago'],
+    [60, '1 minute ago'],
+    [119, '1 minute ago'],
+    [89 * 60, '89 minutes ago'],
+    [90 * 60, '2 hours ago'],
+    [35 * 3600, '35 hours ago'],
+    [36 * 3600, '2 days ago'],
+  ])('%i 秒前を %s と表す', (seconds, expected) => {
+    expect(formatElapsed(1_000_000_000 - seconds * 1000, 1_000_000_000)).toBe(expected);
   });
 });

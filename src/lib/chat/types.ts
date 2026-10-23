@@ -8,7 +8,8 @@ export type Item =
   | { kind: 'permission'; requestId: string | number; toolName: string; description: string; input: Record<string, unknown>; decision: PermissionDecision | null }
   // エージェントが利用者に選択肢を示して尋ねる (Claude の AskUserQuestion)。answers は答えた後の、質問文 → 答え
   | { kind: 'question'; requestId: string | number; input: Record<string, unknown>; title: string; questions: Question[]; decision: QuestionDecision | null; answers: Record<string, string> }
-  | { kind: 'result'; summary: string }
+  // at はターンが終わった時刻 (ミリ秒)。再生した過去の出力では分からないので null
+  | { kind: 'result'; summary: string; at: number | null }
   | { kind: 'note'; text: string; level: NoteLevel };
 
 export type PermissionDecision = 'allow' | 'deny';

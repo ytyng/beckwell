@@ -5,7 +5,7 @@
   import { listen, type UnlistenFn } from '@tauri-apps/api/event';
   import { AGENT_LABELS, LOCAL_TARGET, type TargetInfo } from '$lib/tab-spec';
   import { attachmentNote, movedSessionMessage, transferNotes, type TransferNote, type TransferResult } from '$lib/chat/transfer';
-  import { createProtocol, formatAge, modelChoices, type ChatAgent } from '$lib/chat';
+  import { createProtocol, formatAge, formatElapsed, modelChoices, type ChatAgent } from '$lib/chat';
   import { parsePersistentSessions, type PersistentSummary } from '$lib/chat/persistent';
   import Markdown from '$lib/chat/Markdown.svelte';
   import TerminalIcon from '$lib/TerminalIcon.svelte';
@@ -59,6 +59,10 @@
   let commands: SlashCommand[] = withAppCommands([]);
 
   let items = $state<Item[]>([]);
+  // 最後の応答の相対時刻の表示用。表示は 10 秒より細かく変わらないので、その間隔で進める
+  let now = $state(Date.now());
+  const clock = setInterval(() => (now = Date.now()), 10_000);
+  const lastResultIndex = $derived(items.findLastIndex((item) => item.kind === 'result'));
   // ACE の内容。Send ボタンの活性判定用に change イベントで同期する
   let input = $state('');
   let cwdInput = $state(initialCwd ?? '');
@@ -1116,6 +1120,7 @@
     window.removeEventListener('keydown', handleWindowKeydown, true);
     window.removeEventListener('keydown', handleWindowEscape);
     if (stopTimer) clearTimeout(stopTimer);
+    clearInterval(clock);
     findObserver?.disconnect();
     // 裏にいる間に閉じられても、このタブの一致がまだ塗られていれば消す
     clearHighlights(findOwner);
@@ -1305,7 +1310,7 @@
       </div>
     {/if}
     <div class="flex-1 overflow-y-auto px-4 py-3 space-y-3" bind:this={logElement}>
-      {#each items as item}
+      {#each items as item, itemIndex}
         {#if item.kind === 'user'}
           <div class="flex justify-end">
             <Markdown text={item.text} class="max-w-[80%] rounded-lg px-3 py-2 bg-[#3a2a12]" />
@@ -1353,7 +1358,9 @@
         {:else if item.kind === 'question'}
           <QuestionCard {item} onAnswer={(answers) => answerQuestion(item, answers)} />
         {:else if item.kind === 'result'}
-          <div class="text-[11px] text-[#777] font-mono">{item.summary}</div>
+          <div class="text-[11px] text-[#777] font-mono">
+            {item.summary}{#if item.at !== null && itemIndex === lastResultIndex}<span data-find-ignore title={new Date(item.at).toLocaleString()}>{' · '}{formatElapsed(item.at, now)}</span>{/if}
+          </div>
         {:else if item.kind === 'note'}
           <div class="text-xs font-mono {item.level === 'error' ? 'text-red-400' : 'text-[#777]'}">{item.text}</div>
         {/if}
