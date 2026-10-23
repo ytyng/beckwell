@@ -154,6 +154,10 @@ esac
 # 起動したばかりのエージェントがすぐ終わった時は、下の見張りが err を出して終わりを知らせる
 p=$(cat "$d/pid" 2>/dev/null)
 detach "$d"
+# 前の転送が書いている途中の行を in.jsonl に写し終えるまで待つ (写す前に読むと、渡し済みの行を beckwell_sent で出せない)。
+# 前の転送は wlock を握ってから持ち主を確かめ直すので、attach を消した後に書き始めることはない。残ったままの wlock では待ち続けない
+i=0
+while [ -d "$d/wlock" ] && [ $i -lt 50 ]; do sleep 0.2; i=$((i + 1)); done
 awk '/^\{"type": *"(control_response|user)"/ { print "{\"type\":\"beckwell_sent\",\"payload\":" $0 "}" }' "$d/in.jsonl"
 f="$d/out.jsonl"
 n=$(wc -c < "$f")
@@ -1030,6 +1034,34 @@ mod tests {
         drop(child.stdin.take());
         let _ = child.wait();
         assert!(!home.join(".beckwell/sessions").join(id).exists());
+        cleanup(&home);
+    }
+
+    #[test]
+    fn attach_replays_a_line_the_previous_forwarder_is_still_writing() {
+        // Arrange: 前の転送が、FIFO に渡した行を in.jsonl に写す前 (wlock を握っている)
+        let home = temp_home("wlock");
+        let id = "0f1e2d3c-aaaa-bbbb-cccc-000000000015";
+        let mut first = spawn(&home, &session_argv(&request(id, false), vec![fake_claude(&home)]).unwrap());
+        read_until(&lines(first.stdout.take().unwrap()), r#"{"type":"beckwell_live"}"#);
+        drop(first.stdin.take());
+        let _ = first.wait();
+        let directory = home.join(".beckwell/sessions").join(id);
+        std::fs::create_dir(directory.join("wlock")).unwrap();
+
+        // Act: 繋いだ後で、前の転送が写し終えて wlock を放す
+        let mut second = spawn(&home, &session_argv(&request(id, true), vec![]).unwrap());
+        let receiver = lines(second.stdout.take().unwrap());
+        std::thread::sleep(Duration::from_millis(600));
+        std::fs::write(directory.join("in.jsonl"), "{\"type\":\"user\",\"n\":1}\n").unwrap();
+        std::fs::remove_dir(directory.join("wlock")).unwrap();
+        let replayed = read_until(&receiver, r#"{"type":"beckwell_live"}"#);
+
+        // Assert
+        assert_eq!(replayed.first().unwrap(), r#"{"type":"beckwell_sent","payload":{"type":"user","n":1}}"#);
+        drop(second.stdin.take());
+        let _ = run(&home, STOP_SCRIPT, &[id, "all"]);
+        let _ = second.wait();
         cleanup(&home);
     }
 
