@@ -53,6 +53,8 @@ export type ProtocolOptions = {
   resume: string | null;
   // Claude Code がディスクに残したセッションの記録を読む。sessionId が null なら一覧、あればその会話
   readClaudeSessions(sessionId: string | null): Promise<string>;
+  // 永続セッション (Claude だけ)。繋いだ直後に、それまでの出力が再生される
+  persistent?: boolean;
 };
 
 // ChatTab がプロトコルに渡す、画面と子プロセスへの口

@@ -35,7 +35,9 @@ macOS 27.0 では DMG の作成が `hdiutil: create failed - Resource busy` で�
 
 ## 実機での確認
 
-`BECKWELL_CONFIG=<パス> pnpm tauri dev` で、普段の設定を書き換えずに別の `config.yaml` を試せる。起動する前に `pgrep -f beckwell` とポート 1420 を見て、ユーザーが既に起動していないことを確かめる (シングルインスタンスなので、起動済みならそのインスタンスを操作してしまう)。
+`BECKWELL_CONFIG=<パス> pnpm tauri dev` で、普段の設定を書き換えずに別の `config.yaml` を試せる。起動する前に `pgrep -f beckwell` とポート 1420 を見て、ユーザーが既に起動していないことを確かめる (シングルインスタンスなので、起動済みならそのインスタンスを操作してしまう)。シングルインスタンスは identifier ごとなので、`pnpm tauri dev --config '{"identifier":"com.ytyng.beckwell.<名前>"}'` にすれば、利用者のアプリと並べて別のインスタンスとして起動できる (ポート 1420 は空いている必要がある)。
+
+エージェントの実行環境に macOS のアクセシビリティ / 画面収録の権限が無いと、下の osascript と screencapture は失敗する (`osascript is not allowed assistive access`、`could not create image from window`)。その時、リモートの経路は、Rust の `pipe_command` が組み立てる argv をテストから取り出し、手元のスクリプトで stdin / stdout を繋いで確かめる。
 
 WebView の中のボタンは外から確実には操作できないが、ネイティブメニューは System Events から押せる。プロセス名は実行バイナリ名の `beckwell` (`.app` から起動した時は CFBundleName の `Beckwell`)。
 
@@ -63,7 +65,7 @@ pgrep -P "$(pgrep -f target/debug/beckwell | head -1)"  # アプリの子プロ�
 - `src/lib/NewTab.svelte`: 新規タブの画面。接続先・画面・起動するものを選ぶ (矢印キーと Enter で操作できる)
 - `src/lib/tab-spec.ts`: 新規タブで選ぶ内容 (`TabSpec`) の型、選べる組み合わせ、前回の選択の保存
 - `src/lib/ChatTab.svelte`: チャットタブ 1 つぶんの画面。自分の入力欄とエージェントのプロセスを持つ。通信の解釈は `src/lib/chat/` に任せる
-- `src/lib/chat/`: エージェントごとの通信の解釈。`types.ts` (画面に並べる `Item`、`ChatHost`、`ChatProtocol`)、`claude.ts` (stream-json)、`claude-sessions.ts` (Claude Code がディスクに残したセッションの記録の解釈)、`slash-commands.ts` (入力欄のスラッシュコマンドの補完)、`questions.ts` (AskUserQuestion の質問の解釈と答えの組み立て)、`attachments.ts` (画像の貼り付け / ドロップの判定と入力欄に入れる印)、`QuestionCard.svelte` (その表示。選んでいる途中の答えはこの中に持つ)、`codex.ts` (app-server の JSON-RPC)、`index.ts` (エージェントからの選択)、`markdown.ts` (会話の Markdown を HTML にする)、`Markdown.svelte` (その表示)、`find.ts` (会話の中の検索)、`transfer.ts` (セッションを移した後の注記と下書き)、`queue.ts` / `MessageQueue.svelte` (応答待ちの間に溜めた指示の列)
+- `src/lib/chat/`: エージェントごとの通信の解釈。`types.ts` (画面に並べる `Item`、`ChatHost`、`ChatProtocol`)、`claude.ts` (stream-json)、`claude-sessions.ts` (Claude Code がディスクに残したセッションの記録の解釈)、`slash-commands.ts` (入力欄のスラッシュコマンドの補完)、`questions.ts` (AskUserQuestion の質問の解釈と答えの組み立て)、`attachments.ts` (画像の貼り付け / ドロップの判定と入力欄に入れる印)、`QuestionCard.svelte` (その表示。選んでいる途中の答えはこの中に持つ)、`codex.ts` (app-server の JSON-RPC)、`index.ts` (エージェントからの選択)、`markdown.ts` (会話の Markdown を HTML にする)、`Markdown.svelte` (その表示)、`find.ts` (会話の中の検索)、`transfer.ts` (セッションを移した後の注記と下書き)、`persistent.ts` (永続セッションの一覧の解釈)、`queue.ts` / `MessageQueue.svelte` (応答待ちの間に溜めた指示の列)
 - `src/lib/terminal-session.ts`: ターミナルタブ 1 つぶんの xterm (アダプティブレンダリング、リサイズ、スクロールポーリング、リンク、入力キュー)
 - `src/lib/show-window.ts`: 初回描画後にウィンドウを表示する処理
 - `src-tauri/src/lib.rs`: PTY セッション管理、ネイティブメニュー、設定ファイル読み込み
@@ -72,6 +74,7 @@ pgrep -P "$(pgrep -f target/debug/beckwell | head -1)"  # アプリの子プロ�
 - `src-tauri/src/claude_sessions.rs`: Claude Code の過去のセッションの記録を、接続先の側で読む (JSON の中身は解釈しない)
 - `src-tauri/src/claude_transfer.rs`: Claude Code のセッションの記録を別の接続先 (または別のディレクトリ) へ写し、両側の git の状態を返す
 - `src-tauri/src/claude_sandbox.rs`: Claude Code の sandbox の設定 (`sandbox.enabled`) の読み書き (ローカルの接続先だけ)
+- `src-tauri/src/persistent_session.rs`: チャットタブの永続セッション。接続先で切り離して動かすエージェントの起動・中継・再生・一覧・終了の sh スクリプト
 - `src-tauri/src/attachments.rs`: チャットタブに貼り付け / ドロップされた画像を tmp に置く (`save_attachment` は raw body、`import_attachment` はパスの複製。丸ごと読まずに `io::copy` で流す)
 - `src-tauri/src/target.rs`: 接続先 (ローカル / SSH / Kubernetes) の設定の検証と、接続先ごとのコマンドの組み立て
 - 設定ファイル: `~/.config/beckwell/config.yaml` (`startupCommand`、`workingDirectory`、`targets`、`startupTab`)。環境変数 `BECKWELL_CONFIG` で別のパスを読ませられる
@@ -114,6 +117,7 @@ targets:
 - `agents` に無いエージェントは、新規タブの画面で選べない (`get_targets` が接続先ごとの `agents` を返し、`tab-spec.ts` の `agentChoices` が判定する)。`start_shell` / `agent_start` も `Target::check_agent` で断る。素のシェルは常に開ける
 - `skipPermissions: true` の接続先では、エージェントを権限確認なしで起動する。足す引数は `target.rs` の `Agent` が持つ: Claude は `--dangerously-skip-permissions` (チャットもターミナルも)、Codex はターミナルが `--dangerously-bypass-approvals-and-sandbox`、チャットの `codex app-server` にはそのフラグが無いので `-c approval_policy="never" -c sandbox_mode="danger-full-access"` (`thread/start` の既定になる。codex 0.162 で確認)。チャットは `agent_argv`、ターミナルは `remote_pty_script` / `pty_initial_input` で足す。フロントの `codex.ts` は変えていない (承認方針を渡さない設計のまま)。`get_targets` が `skipPermissions` を返し、新規タブの画面は Claude / Codex のボタンの右上に `Yolo` の印を出す。ローカルは `targets` に書けないので対象外。Claude の `--dangerously-skip-permissions` でも `AskUserQuestion` は `can_use_tool` で届く (2.1.305 で確認)。手元の `~/.claude/settings.json` に `permissions.defaultMode: auto` があると、init イベントの `permissionMode` は `auto` のままになる (フラグが無い時は `default`、素の設定にフラグを付けると `bypassPermissions`)。Claude Code は root では `--dangerously-skip-permissions` を拒否する (`IS_SANDBOX=1` で通る)
 - `forwardAgent: true` の ssh の接続先は `ssh -A`、それ以外の ssh は `ssh -a` (`connector`)。無効の時も `-a` を明示して、`~/.ssh/config` の `ForwardAgent yes` を効かせない。Kubernetes の接続先に書くと `build_targets` が拒否する
+- パイプで繋ぐ ssh (チャットタブ、記録の読み書き) には `ServerAliveInterval=15` / `ServerAliveCountMax=4` を付ける。回線が黙って切れた時に、1 分ほどで ssh が終わって `agent_exit` が届く (永続セッションの Reconnect が出る)
 - 設定を読めない時、新規タブの画面は理由を表示し、接続先はローカルだけになる。ローカルは既定値で使える
 - 手元で起動する `claude` / `codex` / `ssh` / `kubectl` も、対話ログインシェル (`-lic`) 経由にして探す (チャットタブは `target::launch_script`、リモートのターミナルタブは `pty_command` の `$SHELL -lic 'exec "$@"'`)。GUI から起動したアプリはシェルの PATH を引き継がず、PATH を `.zshrc` で通しているコマンドは非対話のログインシェル (`-lc`) では見つからないため。`pnpm tauri dev` はターミナルの PATH を引き継ぐので、この種の不具合は dev では再現しない。確かめる時は `env -i HOME=$HOME SHELL=$SHELL PATH=/usr/bin:/bin` のように PATH を落として実行する
 - Kubernetes の pod は `kubectl exec deploy/<名前>` に選ばせる
@@ -122,7 +126,7 @@ targets:
 - リモートで作業ディレクトリの指定が無い時、`agent_start` は `cwd: null` を返す (相手に接続した時のディレクトリで、手元からは分からない)。チャットタブは cwd 欄を空のままにし、タイトルはエージェントが報告する作業ディレクトリ (Claude は init イベントの `cwd`、Codex は `thread/start` の応答の `cwd`) から付ける
 - ターミナル (リモート): PTY で `ssh -t` / `kubectl exec -it` を起動し、`target::remote_pty_script` が作る sh スクリプトを相手で実行する。スクリプトは作業ディレクトリへ移動し、選んだエージェント (`claude` / `codex`) を対話ログインシェル経由で実行し、それが終わるとログインシェルに移る。シェルが開いてからコマンドを打ち込む方法は取らない (ssh がパスワードやホスト鍵の確認を尋ねた時、先に送った入力がその応答として読まれるため)
 - ターミナル (ローカル): シェルが開いた後に最初の入力を送る。Shell を選んだ時は `startupCommand`、Claude / Codex を選んだ時はそのコマンドだけ
-- リモートの claude にはシグナルを送れない。タブを閉じると手元の `ssh` / `kubectl` を止め、相手の claude は stdin の EOF で実行中のツールを止めてから自分で終了する (amedeo で、ツール実行中に切って 10 秒ほどで終了することを確認済み)
+- リモートの claude にはシグナルを送れない。タブを閉じると手元の `ssh` / `kubectl` を止め (永続セッションは中継だけが終わり、claude は動き続ける。「永続セッション」の節)、相手の claude は stdin の EOF で実行中のツールを止めてから自分で終了する (amedeo で、ツール実行中に切って 10 秒ほどで終了することを確認済み)
 
 ### ターミナルタブと PTY の対応
 
@@ -244,6 +248,22 @@ Markdown の表示 (`markdown.ts`):
 - Stop (`interrupt`) と Start / Restart (`startSession`) は `queueHeld` を立て、列を自動では送らない (止めたのは次の指示を差し込むためなので、ターンの終わりで溜まっていた指示が走り出すと困る)。列の見出しに `held` と Resume ボタンが出る。解くのは Resume か、入力欄から直接送った時。空の列に積む時も解く (前の Stop の保留を、次に溜め始めた列が引きずらないように)。ただし `send` は押した時点の `busy` と保留の回数 (`holdSerial`) を控えていて、添付を待つ間に応答が終わっても列に積み、待つ間に Stop / Restart されていれば保留を解かない (Stop の前に書いた指示を、止まった直後に送らない)
 - 列は画面の状態だけで、プロセスを起動し直しても (`/clear` でも) 消えない。項目は `MessageQueue` の中では書き換えず、コールバックで `ChatTab` が書き換える
 
+永続セッション (ssh の接続先の Claude だけ。`persistent_session.rs`、`chat/persistent.ts`):
+
+- 新規タブの画面の Session 行で選ぶ (`TabSpec.persistent`。`tab-spec.ts` の `persistentAvailable` が chat + claude + ssh の時だけ通す)。コマンドラインと `startupTab` からは選べない
+- `agent_start` の `persistent: { id, attach }` で起動する。ID はフロントが `crypto.randomUUID()` で作る。claude の argv に `--replay-user-messages` を足し、`session_argv` が接続先で動かす sh スクリプトで包む (`pipe_command` / `launch_script` の経路はそのまま。attach の時は cwd に移らない)
+- 接続先の `~/.beckwell/sessions/<ID>/` に、FIFO の `in`、`out.jsonl` (claude の stdout)、`in.jsonl` (送った行)、`pid`、`started` (claude の起動時刻)、`cwd`、`err`、`attach` (今の中継の sh と、その子の入力の転送 / tail の PID、tail の起動時刻)、`lock` (symlink。リンク先が握った sh の `PID:起動時刻`) を置く。`started` を置いてから `pid` を置く (一覧は `pid` の有無で対象を決めるので、書きかけを読ませない)。書けなければ (容量不足など) 起動した claude を止めて終わる (記録の無い claude は一覧にも出ず止められない)。claude は `setsid nohup` (setsid が無ければ nohup だけ) で起動し、stdin は FIFO を `<>` で開く (書き手がいなくなっても EOF にならない。amedeo の Linux で確認。macOS の接続先では確かめていない)
+- 繋ぐたびに、`in.jsonl` の `control_response` を `{"type":"beckwell_sent","payload":...}` で出し、`out.jsonl` を再生し (最後の `{"type":"assistant"` より前の `stream_event` は落とす。`result` の行は `{"duration_api_ms":...` で始まり type が先頭に来ない)、`{"type":"beckwell_live"}` を出してから、書きかけの行を含めて `tail -c +<n> -f` で続ける。入力は sh の `read` で 1 行ずつ FIFO に渡し、渡してから `in.jsonl` に写す (改行で終わっていない断片は渡さない。送っている途中で切れた行が、次の接続の最初の行と繋がって壊れないように。先に写すと、渡す前に切れた応答を答え済みとして再生してしまう)。転送は 1 行ごとに `attach` が自分の中継のものかを見て、違えば書く前に終わる。1 行の書き込みは `mkdir wlock` で直列にし、握ってから持ち主を確かめ直す (引き継ぎの瞬間に、前の転送の書きかけと新しい転送の行が混ざらないように)。転送を始める前に `attach` に自分を書く (アプリは繋いだ直後に `initialize` を送るので、転送が最初の行を読む時点で持ち主が決まっていないと、引き継がれたと見て終わってしまう)
+- 中継 (入力の転送と tail) は子プロセスにして 1 秒ごとに見張る。転送が終われば (ssh が切れた) tail を止めて終わる。`attach` は消さない (持ち主を確かめてから消すまでの間に新しい接続の `attach` に替わっていると、それを消してしまうため。残った `attach` は次に繋いだ時の `detach` が片付ける。STOP の `unused` が見る「繋いでいる中継の sh」は、生きているかで判定するので、残った `attach` の死んだ PID は繋いでいないことになる)。claude が終われば、2 秒待って err の末尾を stderr に出し、`{"type":"beckwell_session_ended"}` を出してディレクトリを消す。後から繋いだ方が勝つ (回線が黙って切れた時に、相手の sshd が気づくまで前の中継が残るため)。前の中継は、tail だけを止めて `attach` を消す。入力の転送は止めない (長い行を FIFO に書いている途中で止めると断片が残る)。転送も中継の sh も、`attach` が自分のものでなくなったのを見て自分で終わる (それで前の接続の ssh が閉じる)。セッションの起動 (ディレクトリを作った直後から)、引き継ぎ (前の中継の後始末から自分を `attach` に書くまで)、終了は `lock` (下記の symlink) で直列にする (同時に繋いだ 2 つが両方とも中継を残さないように。起動の途中を終了が終わったものと取り違えないように。未使用を確かめてから止めるまでの間に、別のタブが繋いで送らないように)。ロックは `ln -s` で作る symlink で、作るのと同時に持ち主 (`PID:起動時刻`) が決まる (`mkdir` + 持ち主のファイルだと、持ち主が空の瞬間がある)。握った sh が終わっていれば (起動時刻が合わない時を含む) すぐ奪う。生きていても 15 秒取れなければ、それがこのセッションの中継 (`ps -ww -o args=` に `beckwell-session (new|attach) <ID>`) であることを確かめて止めてから奪う (黙って切れた接続への再生の書き込みで詰まっていることがある。止めずに奪うと、詰まりが解けた後に中継が二重になる)。終了を握っている sh や、中継と確かめられない sh は止めずに待つ。奪う処理は `mkdir steal` で直列にし、その中で持ち主が確かめたものと同じ時だけ消す (別名に移して戻す方式は、戻す間に持ち主が放したロックを生き返らせる)。60 秒待っても取れなければ、繋ぐ時は終了コード 5、終了は失敗を返す。繋ぐ先が動いていなければ終了コード 3
+- PID の再利用で別のプロセスを止めないよう、`alive` は記録した起動時刻と照合する。起動時刻は、`/proc` がある環境では `/proc/<pid>/stat` の starttime (起動からの tick。時計を合わせても変わらない)、無い環境では `LC_ALL=C TZ=UTC ps -o lstart=` (ssh は手元の `LANG` を送るので、固定しないと繋ぐ Mac によって形が変わる)。どちらも無ければ kill -0 だけ。止める時は SIGKILL の前にも照合する。前の中継の tail を止める `detach` は、tail の親 (`ps -o ppid=`) が記録した中継の sh で、tail の起動時刻も記録と同じ時だけ kill する。`ps -o lstart=` は桁を揃える空白を前後に付けるので落としてから比べる (`attach` から `read` で読み戻すと空白が落ち、比べると合わなくなる)。中継が自分の子を止める時も、親が自分であることを確かめる (`kid`)
+- 照合が合わないのに PID が生きている時、一覧はディレクトリを消さずに一覧から外すだけにし、終了は止めずに失敗 (終了コード 4) を返す。照合を誤った時に、動いている claude のディレクトリを消すと、一覧にも出ず止める手段も無い claude が残るため
+- `claude.ts` は、`options.persistent` の時、`beckwell_live` が届くまでを再生として扱う。再生の中の文字列の `user` (`--replay-user-messages` の写し) を利用者の項目にして busy にし (後の `result` で解ける。無ければ応答中のまま繋がる)、`control_request` は `beckwell_sent` で答え済みのものに `decision` (と質問の `answers`) を付ける。答え済みの未対応の要求には、もうエラーを返さない。`start()` は `initialize` を送ってから再生の終わりを待って `ready` にする。繋ぐたびに `initialize` を送ってよい (動いている claude に 2 回目を送っても success が返る。2.1.296 で確認)。再生の後に届く利用者のメッセージの写しは、この接続で送ったもの (`awaitingEcho`) と一致すれば並べない (ChatTab が送った時に並べ済み)。一致しないもの (切れる直前に前の接続で送ったものの、遅れて届いた写し) は並べて busy にする。スラッシュコマンドは `result` を返すが写しを返さない (2.1.308 で確認) ので、一致したものより前の送信は写しを待たない。busy は、返事 (`result`) をまだ受けていないターンの数 (送った数 + 再生や遅れて届いた写しの数 − `result` の数) で決める (遅れて届いた前のターンの `result` で、後に送ったメッセージの応答中に busy を解かないように)
+- `ChatTab` は `persistentId` を持つ。`agent_exit` で切れたら Reconnect (同じ ID に attach) を出し、その間は Start / Restart を出さない (押すと繋ぎ直せるセッションを終わらせてしまう)。今と違うセッションで起動し直す時 (一覧から別のセッションへ attach、過去のセッションの続き、`/resume`) は、今のものを `persistent_session_stop` の `onlyUnused` で止める。使われていれば接続先に残り (`kept`。一覧から繋ぎ直せる)、注記で知らせる。使われていても終わらせるのは、繋いでいる間の Restart (`startSession` の `end`)、End、一覧の ✕ だけ。切れた後は別のタブが引き継いでいるかもしれないので、Restart は出さない。終わらせられなければ起動し直さず、ID を残す (End も同じ)。永続セッションがある間は、cwd 欄の Enter で起動し直さない。End はセッションを終わらせてタブを止める。タブを閉じても終わらせないが、このタブが新しく起動してまだ何も送っていないもの (`persistentFresh`) は、`onlyUnused` で止める。`persistentFresh` は、送った時と切れた時に下ろす。画面の項目では判定しない (繋ぎ直しの途中は、会話のあるセッションでも画面が空)
+- `onlyUnused` (STOP_SCRIPT の `unused`) は、ロックを握ってから、誰かが繋いでいる (`attach` の中継の sh が生きている) 間は 5 秒まで待ち (閉じたばかりのタブの中継は 1 秒ほどで終わる)、繋がっていなければ `in.jsonl` に利用者のメッセージ (`{"type": *"user"`) が無い時だけ止める。止めたかどうかを `stopped` / `kept` で返す
+- attach の時、`agent_start` は cwd を返さない。cwd 欄は、一覧から選んだ時はそのセッションの cwd を入れ、Reconnect では今の値を残す (Restart と過去のセッションの続きを、そのディレクトリで起動するため)
+- 会話が始まるまで、`persistent_sessions` が返す、接続先で動いているほかの永続セッションを一覧に出す (最初のメッセージ・cwd・更新時刻。一覧のスクリプトは、claude が終わったセッションのディレクトリを消してから出す)。選ぶと attach、✕ で終わらせる
+- 永続セッションのタブには Move… を出さない
+
 共通:
 
 - プロセス ID はタブ ID とは別の連番で、ページ (`+page.svelte`) が採番して各 `ChatTab` に渡す (`agent_start` が返る前に届くイベントを振り分けるため)。Restart のたびに新しい ID を使い、古いプロセスの残りイベントは ID の不一致で捨てる。`agent_event` などは全タブに届くので、各 `ChatTab` が自分の ID のものだけを拾う
@@ -318,6 +338,8 @@ macOS の WKWebView は初回描画まで白く、wry は `backgroundColor` を 
 - チャットタブで続きから始めたセッションは、長い会話の古い部分と、巨大な行 (画像を貼ったメッセージ、長いツールの結果) が画面に出ない。エージェントの側の文脈には残っている
 - Claude の過去のセッションの一覧は、作業ディレクトリのパスに ASCII 以外の文字があると出ないことがある (記録のディレクトリ名を sh で組み立てていて、Claude Code の名前の付け方と文字の数え方が違う)
 - チャットタブは、権限確認の取り消し (`control_cancel_request`) に未対応
+- 永続セッションは ssh の接続先の Claude だけ。`out.jsonl` は終わらせるまで消さないので、長いセッションほど大きくなり、繋ぎ直す時の再生に時間がかかる。同じセッションに 2 つのタブから同時には繋げない (後から繋いだ方が勝つ)
+- 永続セッションで、送っている途中で回線が切れた行は claude に届かない (利用者が送り直す)
 - 添付した画像の一時ファイルは消さない。リモートの接続先には画像を添付できない
 - リモートの接続先の Codex で応答を中止した時、実行中だったコマンドが残ることがある (起動し直しで止まるのは手元の `ssh` / `kubectl` で、相手の codex がコマンドを終わらせるかは確かめていない)
 - ターミナルタブごとに WebGL コンテキストを使うので、16 枚程度を超えると古いタブの描画が消えることがある

@@ -6,6 +6,7 @@
   import { AGENT_LABELS, LOCAL_TARGET, type TargetInfo } from '$lib/tab-spec';
   import { attachmentNote, movedSessionMessage, transferNotes, type TransferNote, type TransferResult } from '$lib/chat/transfer';
   import { createProtocol, formatAge, modelChoices, type ChatAgent } from '$lib/chat';
+  import { parsePersistentSessions, type PersistentSummary } from '$lib/chat/persistent';
   import Markdown from '$lib/chat/Markdown.svelte';
   import QuestionCard from '$lib/chat/QuestionCard.svelte';
   import MessageQueue from '$lib/chat/MessageQueue.svelte';
@@ -41,8 +42,11 @@
     onMoveSession?: (move: { target: string; cwd: string; resume: string; notes: TransferNote[]; message: string; model: string }) => void;
     // 最初に起動する時のモデル (移す前のタブで選んでいたもの)。空なら既定のモデル
     initialModel?: string;
+    // 永続セッション (ssh の接続先の Claude だけ)。エージェントを接続先で切り離して動かし、
+    // タブを閉じても回線が切れても動かし続ける。繋ぎ直すと、それまでの出力を再生してから続ける
+    persistent?: boolean;
   };
-  let { active, target, agent, presetMessage, initialCwd, initialResume, initialNotes, initialModel, generation, allocateProcessId, onTitleChange, onWaitingChange, onMoveSession }: Props = $props();
+  let { active, target, agent, presetMessage, initialCwd, initialResume, initialNotes, initialModel, persistent = false, generation, allocateProcessId, onTitleChange, onWaitingChange, onMoveSession }: Props = $props();
   const remote = target !== LOCAL_TARGET;
   const agentLabel = AGENT_LABELS[agent];
   // 起動するとエージェントが報告した一覧に置き換わる (Claude)
@@ -87,6 +91,21 @@
   let sandboxChanging = $state(false);
   // 続きから始められる過去のセッション。会話が始まるまで、一覧を画面に出す
   let pastSessions = $state<SessionSummary[]>([]);
+  // このタブが繋いでいる (繋いでいた) 永続セッションの ID。接続先のディレクトリ名
+  let persistentId = $state<string | null>(null);
+  // 繋いでいた永続セッションのエージェントが終わった。繋ぎ直す先が無い
+  let persistentEnded = $state(false);
+  // このタブが新しく起動し、まだ何も送っていない永続セッション。閉じた時に終わらせてよいのはこれだけ
+  // (画面の項目では判定しない。繋ぎ直しの途中は、会話のあるセッションでも画面が空になっている)。
+  // 切れた後は別のタブが繋いで使っているかもしれないので下ろす。終わらせる時も、接続先で未使用を確かめる (only_unused)
+  let persistentFresh = false;
+  // 接続先で動いている、ほかの永続セッション。会話が始まるまで、繋ぐ先として一覧に出す
+  let runningSessions = $state<PersistentSummary[]>([]);
+  // 繋いでいる (または繋ぎ直せる) 永続セッションがある。cwd 欄の Enter では起動し直さない
+  // (起動し直すと今のセッションを終わらせる。終わらせるのは End と Restart のボタンだけにする)
+  const persistentLive = $derived(persistent && persistentId !== null && !persistentEnded);
+  // 回線が切れて (または繋ぐのに失敗して)、繋ぎ直せる状態
+  const canReconnect = $derived(persistent && !running && !starting && persistentId !== null && !persistentEnded);
   // /resume で、会話の途中でも一覧を出している間
   let sessionPickerOpen = $state(false);
   // 権限確認や質問の返事を待っている間は利用者の番 (`isWaitingForInput`)。エージェントが動いている表示は出さず、
@@ -100,6 +119,7 @@
   const showPastSessions = $derived(
     pastSessions.length > 0 && (sessionPickerOpen || !items.some((item) => item.kind !== 'note')),
   );
+  const showRunningSessions = $derived(runningSessions.length > 0 && !items.some((item) => item.kind !== 'note'));
   let logElement: HTMLDivElement;
   let findInput = $state<HTMLInputElement>();
   let editorElement: HTMLDivElement;
@@ -183,6 +203,7 @@
         if (!current()) return;
         ready = value;
         if (value && processResume === null) loadPastSessions(id);
+        if (value && persistent) loadRunningSessions(id);
         if (value && restartNote) {
           note(restartNote);
           restartNote = null;
@@ -225,18 +246,59 @@
     }
   }
 
-  // resume は続きから始めるセッションの ID。無ければ新しいセッション
-  async function startSession(resume: string | null = null) {
+  async function loadRunningSessions(id: number) {
+    try {
+      const list = parsePersistentSessions(await invoke<string>('persistent_sessions', { target }));
+      if (id === processId) runningSessions = list.filter((s) => s.id !== persistentId);
+    } catch (e) {
+      if (id === processId) note(`Could not list the persistent sessions: ${e}`, 'error');
+    }
+  }
+
+  // 永続セッションのエージェントを接続先で終わらせる (Claude Code のセッションの記録は残るので、後から続きを始められる)。
+  // onlyUnused は、誰も使っていない時だけ終わらせる (使われていれば kept)。
+  // 終わらせられなかった時は null (接続先に残っているかもしれないので、呼び出し元は ID を捨てない)
+  async function stopPersistent(id: string, onlyUnused = false): Promise<'stopped' | 'kept' | null> {
+    try {
+      return (await invoke<boolean>('persistent_session_stop', { target, id, onlyUnused })) ? 'stopped' : 'kept';
+    } catch (e) {
+      note(`Could not end the persistent session ${id.slice(0, 8)}. It may still be running on ${target}: ${e}`, 'error');
+      return null;
+    }
+  }
+
+  // resume は続きから始めるセッションの ID。無ければ新しいセッション。
+  // attach は繋ぐ永続セッションの ID (永続セッションのタブだけ)。
+  // 今の永続セッションと違うものに替える時、今のものは誰も使っていなければ終わらせ、使われていれば接続先に残す
+  // (一覧から繋ぎ直せる)。end (Restart のボタン) の時だけ、このタブが繋いでいるものを使われていても終わらせる。
+  // 切れた後は別のタブが引き継いで使っているかもしれないので、end でも使われていれば残す
+  async function startSession(resume: string | null = null, attach: string | null = null, end = false) {
     if (starting || moving) return;
     starting = true;
     // 起動し直した後に、溜まっていた指示を黙って送り始めない
     holdQueue();
     try {
+      const wasConnected = running;
       if (running) {
         await invoke('agent_stop', { id: processId });
         running = false;
       }
       if (destroyed) return;
+      const nextPersistentId = persistent ? (attach ?? crypto.randomUUID()) : null;
+      if (persistentId && persistentId !== nextPersistentId && !persistentEnded) {
+        const previous = persistentId;
+        const result = await stopPersistent(previous, !(end && wasConnected));
+        // 終わらせられなかった時は、新しく始めない (今のセッションに Reconnect / End で戻れるように残す)
+        if (result === null || destroyed) return;
+        // 画面はこの後で空にするので、起動し終えてから出す
+        if (result === 'kept') {
+          pendingNotes.push({ text: `the persistent session ${previous.slice(0, 8)} keeps running on ${target}. Connect to it again or end it from the session list`, level: 'info' });
+        }
+      }
+      persistentId = nextPersistentId;
+      persistentEnded = false;
+      persistentFresh = nextPersistentId !== null && attach === null;
+      runningSessions = [];
       processId = allocateProcessId();
       const id = processId;
       items = [];
@@ -254,6 +316,7 @@
         resume,
         // エージェントの起動と同じ cwd を渡し、同じディレクトリの記録を読ませる
         readClaudeSessions: (sessionId) => invoke<string>('claude_sessions', { target, cwd, sessionId }),
+        persistent,
       });
       const startedProtocol = protocol;
 
@@ -265,18 +328,23 @@
         cwd,
         model: model || null,
         resume,
+        persistent: nextPersistentId ? { id: nextPersistentId, attach: attach !== null } : null,
       });
       if (destroyed) {
         await invoke('agent_stop', { id });
+        // まだ何も送っていない新しい永続セッションは、繋ぐ人がいなくなるので終わらせる
+        if (nextPersistentId && attach === null) void stopPersistent(nextPersistentId, true);
         return;
       }
-      // リモートで作業ディレクトリの指定が無い時は null。cwd 欄は空のままにして、Restart でも指定無しで起動させる
-      cwdInput = started.cwd ?? '';
+      // リモートで作業ディレクトリの指定が無い時は null。cwd 欄は空のままにして、Restart でも指定無しで起動させる。
+      // 永続セッションに繋いだ時も null (起動した時のディレクトリへは移らない)。cwd 欄は、繋ぐ前に入れたセッションのものを残す
+      cwdInput = started.cwd ?? (attach !== null ? cwdInput : '');
       processCwd = cwdInput;
       setTitle(started.cwd);
       const where = started.cwd ? ` in ${started.cwd}` : '';
       // リモートでは、この時点で起動できているのは手元の ssh / kubectl まで (接続の失敗はこの後に届く)
-      note(remote ? `connecting to ${target}: ${agent}${where}` : `${agent} started${where}`);
+      if (attach) note(`connecting to the persistent session ${attach.slice(0, 8)} on ${target}`);
+      else note(remote ? `connecting to ${target}: ${agent}${where}${persistent ? ' (persistent)' : ''}` : `${agent} started${where}`);
       if (exitedId !== id) {
         running = true;
         startedProtocol.start();
@@ -284,6 +352,46 @@
       }
     } catch (e) {
       note(String(e), 'error');
+    } finally {
+      starting = false;
+    }
+  }
+
+  // 回線が切れた永続セッションに繋ぎ直す。画面はそれまでの出力の再生で作り直す
+  function reconnect() {
+    if (!canReconnect || !persistentId) return;
+    startSession(null, persistentId);
+  }
+
+  // Restart や過去のセッションの続きが、そのセッションのディレクトリで起動するように cwd 欄を合わせてから繋ぐ
+  function attachSession(other: PersistentSummary) {
+    if (starting) return;
+    cwdInput = other.cwd;
+    startSession(null, other.id);
+  }
+
+  async function endRunningSession(id: string) {
+    const before = runningSessions;
+    runningSessions = runningSessions.filter((s) => s.id !== id);
+    if ((await stopPersistent(id)) === null) runningSessions = before;
+  }
+
+  // このタブの永続セッションを終わらせる。タブは止まった状態で残る (Start で新しく始められる)
+  async function endPersistent() {
+    if (!persistentId || starting) return;
+    const id = persistentId;
+    starting = true;
+    try {
+      if (running) {
+        await invoke('agent_stop', { id: processId });
+        running = false;
+        ready = false;
+        busy = false;
+      }
+      if ((await stopPersistent(id)) !== null) {
+        persistentId = null;
+        note(`ended the persistent session ${id.slice(0, 8)}`);
+      }
     } finally {
       starting = false;
     }
@@ -305,7 +413,8 @@
   let moving = $state(false);
   let moveError = $state('');
   // 移せるセッション。まだ何も送っていない続きのセッションは、init イベントが届かず session が空のまま
-  const movableSessionId = $derived(agent === 'claude' ? session?.sessionId || processResume : null);
+  // 永続セッションは移さない (記録を写しても、接続先で動いているエージェントは元の場所に残る)
+  const movableSessionId = $derived(agent === 'claude' && !persistent ? session?.sessionId || processResume : null);
 
   async function openMove() {
     moveOpen = true;
@@ -533,6 +642,7 @@
     sessionPickerRequest++;
     turnSerial++;
     busy = true;
+    persistentFresh = false;
     push({ kind: 'user', text });
     await protocol.send(text);
   }
@@ -925,6 +1035,11 @@
           note(`Unparseable line: ${event.payload.line.slice(0, 200)}`, 'error');
           return;
         }
+        // 永続セッションの中継が、エージェントの終了を知らせる行 (この後に agent_exit が届く)
+        if (message?.type === 'beckwell_session_ended') {
+          persistentEnded = true;
+          return;
+        }
         protocol?.handleMessage(message);
       }),
       await listen<{ id: number; line: string }>('agent_stderr', (event) => {
@@ -937,7 +1052,19 @@
         running = false;
         ready = false;
         busy = false;
-        note(`${agent} exited (code ${event.payload.code ?? 'unknown'})`, event.payload.code === 0 ? 'info' : 'error');
+        const code = event.payload.code;
+        persistentFresh = false;
+        if (!persistent) {
+          note(`${agent} exited (code ${code ?? 'unknown'})`, code === 0 ? 'info' : 'error');
+        } else if (persistentEnded) {
+          note(`the persistent session has ended on ${target}`);
+        } else if (code === 3) {
+          // 中継のスクリプトが、繋ぐ先のエージェントが動いていないと答えた
+          persistentEnded = true;
+          note(`the persistent session is no longer running on ${target}`, 'error');
+        } else {
+          note(`disconnected from ${target} (code ${code ?? 'unknown'}). The session keeps running there. Press Reconnect to continue.`, 'error');
+        }
       }),
     );
 
@@ -962,6 +1089,13 @@
     unlisteners.forEach((unlisten) => unlisten());
     // 起動の応答待ちの間はまだ登録されていないことがあるので、その場合は startSession が応答後に止める
     if (processId) invoke('agent_stop', { id: processId });
+    // 永続セッションは、閉じても接続先で動き続ける (止めるのは中継だけ)。
+    // ただし、まだ何も送っていないものは、後から繋ぐ理由が無いので終わらせる
+    if (persistentId && persistentFresh && !persistentEnded) {
+      invoke('persistent_session_stop', { target, id: persistentId, onlyUnused: true }).catch((e) =>
+        console.error('Failed to end the persistent session:', e),
+      );
+    }
   });
 </script>
 
@@ -974,6 +1108,13 @@
       <span class="shrink-0 px-1.5 py-0.5 rounded bg-[#333] text-[#eee]">{agentLabel}</span>
       {#if remote}
         <span class="shrink-0 px-1.5 py-0.5 rounded bg-[#5a3d14] text-[#eee]">{target}</span>
+      {/if}
+      {#if persistent}
+        <span
+          class="shrink-0 px-1.5 py-0.5 rounded bg-[#2f5d3a] text-[#eee]"
+          title={persistentId ? `Persistent session ${persistentId}. It keeps running on ${target} when the tab is closed or the connection drops` : 'Persistent session'}
+          data-annotate="persistent-badge"
+        >Persistent{persistentId ? ` ${persistentId.slice(0, 8)}` : ''}</span>
       {/if}
       {#if sandbox === true}
         <button
@@ -994,7 +1135,7 @@
           class="flex-1 min-w-0 bg-[#1e1e1e] border border-[#333] rounded px-2 py-1 text-[#ddd] focus:outline-none focus:border-[#666]"
           bind:value={cwdInput}
           placeholder={remote ? `directory on ${target}` : '~/workspace/...'}
-          onkeydown={(e) => e.key === 'Enter' && startSession()}
+          onkeydown={(e) => e.key === 'Enter' && !persistentLive && startSession()}
         />
       </label>
     </div>
@@ -1016,12 +1157,35 @@
         data-annotate="move-session"
       >Move…</button>
     {/if}
-    <button
-      type="button"
-      class="px-3 py-1 rounded bg-[#333] hover:bg-[#444] text-[#eee] disabled:opacity-40"
-      disabled={starting || moving}
-      onclick={() => startSession()}
-    >{running ? 'Restart' : 'Start'}</button>
+    {#if canReconnect}
+      <button
+        type="button"
+        class="px-3 py-1 rounded bg-[#2f5d3a] hover:bg-[#3a7148] text-[#eee] disabled:opacity-40"
+        title="Connect again to the persistent session and continue"
+        onclick={reconnect}
+        data-annotate="reconnect"
+      >Reconnect</button>
+    {/if}
+    {#if persistent && persistentId && !persistentEnded}
+      <button
+        type="button"
+        class="px-3 py-1 rounded bg-[#333] hover:bg-[#444] text-[#eee] disabled:opacity-40"
+        title="Stop the agent on {target} and end this persistent session"
+        disabled={starting || moving}
+        onclick={endPersistent}
+        data-annotate="end-persistent"
+      >End</button>
+    {/if}
+    <!-- 切れている間は Start を出さない (押すと、繋ぎ直せる永続セッションを終わらせて新しく始めてしまう) -->
+    {#if !canReconnect}
+      <button
+        type="button"
+        class="px-3 py-1 rounded bg-[#333] hover:bg-[#444] text-[#eee] disabled:opacity-40"
+        title={persistent && persistentId && !persistentEnded ? 'End this persistent session and start a new one' : undefined}
+        disabled={starting || moving}
+        onclick={() => startSession(null, null, true)}
+      >{running ? 'Restart' : 'Start'}</button>
+    {/if}
     <span class="shrink-0 w-2 h-2 rounded-full {busy || (running && !ready) ? 'bg-amber-400 animate-pulse' : running ? 'bg-emerald-500' : 'bg-[#555]'}"></span>
   </header>
 
@@ -1153,6 +1317,37 @@
               <span class="wave" style:animation-delay="{index * 70}ms">{char === ' ' ? '\u00a0' : char}</span>
             {/each}
           </span>
+        </div>
+      {/if}
+      {#if showRunningSessions}
+        <div class="rounded border border-[#2f5d3a] bg-[#1a1a1a] text-xs" data-annotate="running-sessions" data-find-ignore>
+          <div class="px-3 py-1.5 border-b border-[#333] text-[#999]">Connect to a persistent session running on {target}</div>
+          <div class="max-h-72 overflow-y-auto">
+            {#each runningSessions as other (other.id)}
+              <div class="flex items-center hover:bg-[#2a2a2a]">
+                <button
+                  type="button"
+                  class="flex flex-1 min-w-0 items-center gap-3 px-3 py-1.5 text-left disabled:opacity-40"
+                  disabled={starting}
+                  onclick={() => attachSession(other)}
+                >
+                  <span class="flex-1 min-w-0 truncate {other.title ? '' : 'text-[#777]'}">{other.title || '(no messages yet)'}</span>
+                  <span class="shrink-0 max-w-48 truncate text-[#888]">{other.cwd}</span>
+                  {#if other.updatedAt !== null}
+                    <span class="shrink-0 text-[#888]">{formatAge(other.updatedAt, Date.now() / 1000)}</span>
+                  {/if}
+                  <span class="shrink-0 font-mono text-[#666]">{other.id.slice(0, 8)}</span>
+                </button>
+                <button
+                  type="button"
+                  class="shrink-0 px-2 py-1.5 text-[#888] hover:text-red-400 disabled:opacity-40"
+                  title="End this persistent session"
+                  disabled={starting}
+                  onclick={() => endRunningSession(other.id)}
+                >✕</button>
+              </div>
+            {/each}
+          </div>
         </div>
       {/if}
       {#if showPastSessions}

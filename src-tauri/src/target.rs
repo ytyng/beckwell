@@ -288,8 +288,17 @@ fn connector(target: &Target, tty: bool, remote_command: &[String]) -> Option<Ve
             if tty {
                 args.push("-t".into());
             } else {
-                // パイプで繋ぐ時はパスワードなどを尋ねられても答えられないので、尋ねずに失敗させる
-                args.extend(["-T".into(), "-o".into(), "BatchMode=yes".into()]);
+                // パイプで繋ぐ時はパスワードなどを尋ねられても答えられないので、尋ねずに失敗させる。
+                // 回線が黙って切れた時に 1 分ほどで気づけるよう、キープアライブを送る (チャットタブは切断を待つ以外に知る手段が無い)
+                args.extend([
+                    "-T".into(),
+                    "-o".into(),
+                    "BatchMode=yes".into(),
+                    "-o".into(),
+                    "ServerAliveInterval=15".into(),
+                    "-o".into(),
+                    "ServerAliveCountMax=4".into(),
+                ]);
             }
             // 無効の時も -a を明示する。~/.ssh/config の ForwardAgent yes が効かないように
             args.push(if target.forward_agent { "-A" } else { "-a" }.into());
@@ -684,7 +693,7 @@ mod tests {
         let home = home_with_interfering_rc(
             "ssh",
             &[
-                ("ssh", "#!/bin/sh\n[ \"$6\" = user@host ] || exit 9\nshift 6\nexec sh -c \"$*\"\n"),
+                ("ssh", "#!/bin/sh\n[ \"${10}\" = user@host ] || exit 9\nshift 10\nexec sh -c \"$*\"\n"),
                 ("report", "#!/bin/sh\necho \"$(pwd -P)|$1|$(cat)\"\n"),
             ],
         );
@@ -727,9 +736,12 @@ mod tests {
         let args = connector(&target, false, &remote_command).unwrap();
 
         // Assert: 相手のシェルが解釈すると元の 3 引数に戻る
-        assert_eq!(&args[..7], &strings(&["ssh", "-T", "-o", "BatchMode=yes", "-a", "--", "user@host"])[..]);
-        assert_eq!(args.len(), 8);
-        assert_eq!(sh_eval(&format!("printf '%s|' {}", args[7])), "sh|-c|echo 'a b'|");
+        assert_eq!(
+            &args[..11],
+            &strings(&["ssh", "-T", "-o", "BatchMode=yes", "-o", "ServerAliveInterval=15", "-o", "ServerAliveCountMax=4", "-a", "--", "user@host"])[..]
+        );
+        assert_eq!(args.len(), 12);
+        assert_eq!(sh_eval(&format!("printf '%s|' {}", args[11])), "sh|-c|echo 'a b'|");
     }
 
     #[test]
@@ -745,7 +757,8 @@ mod tests {
         let off_terminal = connector(&targets[1], true, &remote_command).unwrap();
 
         // Assert: 既定は -a を明示して無効にする。Kubernetes には false でも書けない
-        assert_eq!(&on_chat[..7], &strings(&["ssh", "-T", "-o", "BatchMode=yes", "-A", "--", "user@host"])[..]);
+        assert_eq!(&on_chat[..4], &strings(&["ssh", "-T", "-o", "BatchMode=yes"])[..]);
+        assert_eq!(&on_chat[8..11], &strings(&["-A", "--", "user@host"])[..]);
         assert_eq!(&on_terminal[..5], &strings(&["ssh", "-t", "-A", "--", "user@host"])[..]);
         assert_eq!(&off_terminal[..5], &strings(&["ssh", "-t", "-a", "--", "user@host"])[..]);
         let kubernetes = TargetConfig {

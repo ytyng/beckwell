@@ -181,7 +181,8 @@ pub fn resolve_cwd(target: &Target, cwd: Option<String>) -> Result<Option<String
 }
 
 // エージェントを起動する。target は接続先の名前 (省略時はローカル)。
-// resume は続きから始めるセッションの ID (Claude だけが使う。Codex はフロントが thread/resume を送る)
+// resume は続きから始めるセッションの ID (Claude だけが使う。Codex はフロントが thread/resume を送る)。
+// persistent があれば、接続先で切り離して動かすエージェントを起動するか、動いているものに繋ぐ (persistent_session.rs)
 #[tauri::command]
 pub async fn agent_start(
     id: u32,
@@ -191,14 +192,28 @@ pub async fn agent_start(
     cwd: Option<String>,
     model: Option<String>,
     resume: Option<String>,
+    persistent: Option<crate::persistent_session::PersistentRequest>,
     app_handle: AppHandle,
 ) -> Result<AgentStarted, String> {
     let agent = agent.unwrap_or(Agent::Claude);
     let (target, _config) = super::resolve_target(target.as_deref())?;
     target.check_agent(agent)?;
-    let cwd = resolve_cwd(&target, cwd)?;
+    let mut cwd = resolve_cwd(&target, cwd)?;
 
-    let argv = agent_argv(agent, target.is_local(), target.skip_permissions, model, resume)?;
+    let mut argv = agent_argv(agent, target.is_local(), target.skip_permissions, model, resume)?;
+    if let Some(persistent) = &persistent {
+        if agent != Agent::Claude {
+            return Err("Persistent sessions are only available for Claude".into());
+        }
+        crate::persistent_session::check_target(&target)?;
+        // 繋ぎ直した時に、切断中に送った利用者のメッセージも出力から並べ直せるように
+        argv.push("--replay-user-messages".into());
+        argv = crate::persistent_session::session_argv(persistent, argv)?;
+        // 繋ぐだけの時は、起動した時のディレクトリへ移らない (消されていても繋げるように)
+        if persistent.attach {
+            cwd = None;
+        }
+    }
 
     let state = app_handle.state::<AgentState>();
     // 世代の検査から登録までロックを握り続ける。起動してから登録するまでの間に stop_all
@@ -214,7 +229,7 @@ pub async fn agent_start(
         processes.highest_id = processes.highest_id.max(id);
 
         // リモートの接続先では、子プロセスは ssh / kubectl になる。それを止めると相手のエージェントは
-        // stdin の EOF を受け取り、実行中のツールを止めてから自分で終了する
+        // stdin の EOF を受け取り、実行中のツールを止めてから自分で終了する (永続セッションでは中継だけが終わる)
         let mut child = crate::target::pipe_command(&target, cwd.as_deref(), &argv)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())

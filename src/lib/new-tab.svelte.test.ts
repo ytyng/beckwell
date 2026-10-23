@@ -56,4 +56,29 @@ describe('NewTab.svelte', () => {
     expect(badge('Claude')).toBeNull();
     unmount(component);
   });
+
+  it('offers Persistent only for chat with Claude on ssh targets and drops it when the choice no longer allows it', async () => {
+    // Arrange
+    const { component, button, choose } = await mountNewTab();
+
+    // Act / Assert: ローカルでは選べない
+    expect(button('Persistent').disabled).toBe(true);
+
+    // Act / Assert: ssh の接続先のチャットの Claude で選べる
+    choose('nereid');
+    expect(button('Persistent').disabled).toBe(false);
+    choose('Persistent');
+    expect(button('Persistent').className).toContain('border-[#b8862f]');
+
+    // Act / Assert: Codex に替えると外れ、選べなくなる
+    choose('Codex');
+    expect(button('Persistent').disabled).toBe(true);
+    expect(button('Normal').className).toContain('border-[#b8862f]');
+
+    // Act / Assert: Kubernetes の接続先でも選べない
+    choose('york');
+    choose('Claude');
+    expect(button('Persistent').disabled).toBe(true);
+    unmount(component);
+  });
 });

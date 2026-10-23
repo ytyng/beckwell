@@ -8,6 +8,7 @@
     agentChoices,
     loadLastTabSpec,
     normalizeTabSpec,
+    persistentAvailable,
     saveLastTabSpec,
     type Agent,
     type TabMode,
@@ -22,7 +23,7 @@
   let { active, onOpen }: Props = $props();
 
   const MODES: TabMode[] = ['chat', 'terminal'];
-  const ROWS = ['target', 'mode', 'agent'] as const;
+  const ROWS = ['target', 'mode', 'agent', 'session'] as const;
   type Row = (typeof ROWS)[number];
 
   let targets = $state<TargetInfo[]>([{ name: LOCAL_TARGET, kind: 'local', agents: ['claude', 'codex'], skipPermissions: false }]);
@@ -38,25 +39,32 @@
   let agents = $derived(agentChoices(spec.mode, currentTarget));
   // 権限確認を飛ばす接続先では、起動するエージェントのボタンに Yolo の印を出す
   let yolo = $derived(currentTarget?.skipPermissions ?? false);
+  let canPersist = $derived(persistentAvailable(spec.mode, spec.agent, currentTarget));
 
   function select(row: Row, value: string) {
     focusedRow = row;
     if (row === 'target') spec.target = value;
     else if (row === 'mode') spec.mode = value as TabMode;
-    else spec.agent = value as Agent;
+    else if (row === 'agent') spec.agent = value as Agent;
+    else spec.persistent = value === 'persistent';
     spec = normalizeTabSpec(spec, targets);
+  }
+
+  function currentValue(row: Row): string {
+    return row === 'session' ? (spec.persistent ? 'persistent' : 'normal') : spec[row];
   }
 
   // その行で選べる値 (選べないものは飛ばす)
   function valuesOf(row: Row): string[] {
     if (row === 'target') return targets.map((t) => t.name);
     if (row === 'mode') return MODES;
+    if (row === 'session') return canPersist ? ['normal', 'persistent'] : ['normal'];
     return agents.filter((c) => !c.disabled).map((c) => c.agent);
   }
 
   function move(row: Row, offset: number) {
     const values = valuesOf(row);
-    const index = values.indexOf(spec[row]);
+    const index = values.indexOf(currentValue(row));
     select(row, values[(index + offset + values.length) % values.length]);
   }
 
@@ -114,7 +122,7 @@
   <button
     type="button"
     tabindex="-1"
-    class="relative px-3 py-1.5 rounded border {spec[row] === value
+    class="relative px-3 py-1.5 rounded border {currentValue(row) === value
       ? 'border-[#b8862f] bg-[#5a3d14] text-white'
       : 'border-[#333] bg-[#1e1e1e] text-[#bbb] hover:bg-[#2a2a2a]'} disabled:opacity-40 disabled:hover:bg-[#1e1e1e]"
     disabled={disabled || !loaded}
@@ -139,7 +147,7 @@
     {#each ROWS as row}
       <div class="flex items-center gap-3">
         <div class="shrink-0 w-16 text-xs {focusedRow === row ? 'text-[#e0b36a]' : 'text-[#888]'}">
-          {row === 'target' ? 'Target' : row === 'mode' ? 'Mode' : 'Agent'}
+          {row === 'target' ? 'Target' : row === 'mode' ? 'Mode' : row === 'agent' ? 'Agent' : 'Session'}
         </div>
         <div class="flex flex-wrap gap-2">
           {#if row === 'target'}
@@ -150,6 +158,18 @@
             {#each MODES as mode}
               {@render option('mode', mode, MODE_LABELS[mode], false, '', '')}
             {/each}
+          {:else if row === 'session'}
+            {@render option('session', 'normal', 'Normal', false, 'The agent stops when the tab is closed or the connection drops', '')}
+            {@render option(
+              'session',
+              'persistent',
+              'Persistent',
+              !canPersist,
+              canPersist
+                ? 'The agent keeps running on the target when the tab is closed or the connection drops. Reconnect to continue'
+                : 'Chat with Claude on ssh targets only',
+              '',
+            )}
           {:else}
             {#each agents as choice (choice.agent)}
               {@render option(
