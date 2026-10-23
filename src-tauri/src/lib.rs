@@ -242,6 +242,7 @@ async fn spawn_shell(
     if explicit_cwd && target.is_local() {
         if let Some(directory) = &target.working_directory {
             cmd.cwd(directory);
+            cmd.env(target::CWD_ENV, directory);
         }
     }
 
@@ -263,11 +264,11 @@ async fn spawn_shell(
     let (input_tx, input_rx) = mpsc::sync_channel::<Vec<u8>>(INPUT_QUEUE_CAPACITY);
 
     // ローカルでは、選んだエージェントのコマンドか startupCommand を最初の入力として送る
-    // rc が cd していても、コマンドを実行する前に CLI で指定した cwd に戻す。
-    let initial_cwd = explicit_cwd.then_some(target.working_directory.as_deref()).flatten();
-    // plain (チャットタブの横に開くターミナル) は、startupCommand を実行しない素のシェル
+    // rc が cd していても、コマンドを実行する前に指定した cwd に戻す (ディレクトリは環境変数で渡してある)。
+    let restore_cwd = explicit_cwd && target.is_local() && target.working_directory.is_some();
+    // plain (サブターミナル) は、startupCommand を実行しない素のシェル
     let startup_command = if plain { None } else { config.startup_command.as_deref() };
-    if let Some(input) = target::pty_initial_input(&target, agent, startup_command, initial_cwd) {
+    if let Some(input) = target::pty_initial_input(&target, agent, startup_command, restore_cwd) {
         let _ = input_tx.send(format!("{}\n", input).into_bytes());
     }
 
