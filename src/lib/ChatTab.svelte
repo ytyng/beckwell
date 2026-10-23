@@ -99,6 +99,9 @@
   // (画面の項目では判定しない。繋ぎ直しの途中は、会話のあるセッションでも画面が空になっている)。
   // 切れた後は別のタブが繋いで使っているかもしれないので下ろす。終わらせる時も、接続先で未使用を確かめる (only_unused)
   let persistentFresh = false;
+  // 今のプロセスに、永続セッションの中継から再生の終わり (beckwell_live) が届いた。届く前に切れた新しいセッションは、
+  // 起動に失敗したものとして扱う (ssh や cd の失敗では、接続先にセッションができていない)
+  let persistentReached = false;
   // 接続先で動いている、ほかの永続セッション。会話が始まるまで、繋ぐ先として一覧に出す
   let runningSessions = $state<PersistentSummary[]>([]);
   // 繋いでいる (または繋ぎ直せる) 永続セッションがある。cwd 欄の Enter では起動し直さない
@@ -298,6 +301,7 @@
       persistentId = nextPersistentId;
       persistentEnded = false;
       persistentFresh = nextPersistentId !== null && attach === null;
+      persistentReached = false;
       runningSessions = [];
       processId = allocateProcessId();
       const id = processId;
@@ -1040,6 +1044,7 @@
           persistentEnded = true;
           return;
         }
+        if (message?.type === 'beckwell_live') persistentReached = true;
         protocol?.handleMessage(message);
       }),
       await listen<{ id: number; line: string }>('agent_stderr', (event) => {
@@ -1053,6 +1058,7 @@
         ready = false;
         busy = false;
         const code = event.payload.code;
+        const fresh = persistentFresh;
         persistentFresh = false;
         if (!persistent) {
           note(`${agent} exited (code ${code ?? 'unknown'})`, code === 0 ? 'info' : 'error');
@@ -1062,6 +1068,15 @@
           // 中継のスクリプトが、繋ぐ先のエージェントが動いていないと答えた
           persistentEnded = true;
           note(`the persistent session is no longer running on ${target}`, 'error');
+        } else if (fresh && !persistentReached) {
+          // 起動できなかった。接続先にできかけていれば (中継が live を出す前に切れた)、未使用なので終わらせる
+          persistentEnded = true;
+          note(`could not start a persistent session on ${target} (code ${code ?? 'unknown'})`, 'error');
+          if (persistentId) {
+            invoke('persistent_session_stop', { target, id: persistentId, onlyUnused: true }).catch((e) =>
+              console.error('Failed to end the persistent session:', e),
+            );
+          }
         } else {
           note(`disconnected from ${target} (code ${code ?? 'unknown'}). The session keeps running there. Press Reconnect to continue.`, 'error');
         }
