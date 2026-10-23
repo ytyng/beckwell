@@ -325,6 +325,8 @@
       // 前のプロセスが報告したコマンド (作業ディレクトリごとのスキルを含む) を、新しいプロセスの報告が届くまで残さない
       commands = withAppCommands([]);
       processResume = resume;
+      // 前のプロセスが報告した作業ディレクトリを、サブターミナルの cwd に使わせない
+      reportedCwd = '';
       const cwd = cwdInput || null;
       // 起動の応答より先に出力が届くことがあるので、先に作っておく
       protocol = createProtocol(agent, createHost(id), {
