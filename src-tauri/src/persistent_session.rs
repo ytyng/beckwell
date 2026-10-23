@@ -29,6 +29,7 @@ const TITLE_LINE_LENGTH: usize = 4000;
 // 起動時刻も記録と同じ時だけ止める (中継が終わった後に PID が再利用されていても、無関係のプロセスを止めない)。入力の転送は止めない。
 // 長い行を FIFO に書いている途中で止めると、断片が残って次の行と繋がるため。転送は 1 行ごとに attach を見て、
 // 自分の中継のものでなくなっていれば、書く前に終わる。中継の sh も同じく自分で終わる (それで前の接続の ssh が閉じる)。
+// relaying は、attach に記録した中継の sh がこのセッションの中継として生きているかを見る。
 // kid は、この sh の子であることを確かめる (自分の子を止める時も、終わった後に PID が再利用されていれば止めない)。
 // lock はセッションごとの排他 (起動・引き継ぎ・終了)。lock は symlink で、リンク先が握った sh の「PID:起動時刻」
 // (作るのと同時に持ち主が決まるので、持ち主の分からない瞬間が無い)。
@@ -65,6 +66,12 @@ detach() {
   rm -f "$1/attach"
 }
 owner() { [ "$(cut -d ' ' -f 1 "$1/attach" 2>/dev/null)" = "$2" ]; }
+relaying() {
+  rs=$(cut -d ' ' -f 1 "$1/attach" 2>/dev/null)
+  [ -n "$rs" ] && kill -0 "$rs" 2>/dev/null || return 1
+  command -v ps >/dev/null 2>&1 || return 0
+  ps -ww -p "$rs" -o args= 2>/dev/null | grep -Eq -- "beckwell-session (new|attach) $2( |\$)"
+}
 me_id="$$:$(started $$)"
 owned() {
   kill -0 "${1%%:*}" 2>/dev/null || return 1
@@ -189,8 +196,9 @@ tail -c +"$((n + 1))" -f "$f" &
 t=$!
 echo "$me $e $t $(started "$t")" > "$d/attach.$me" && mv "$d/attach.$me" "$d/attach"
 unlock "$d"
-# claude の終わりは起動時刻まで照合して見る (終わった後に PID が別のプロセスに使われると、kill -0 では終わりに気づかない)
-while kill -0 "$e" 2>/dev/null && owner "$d" "$me"; do
+# claude の終わりは起動時刻まで照合して見る。転送の終わりも、自分の子であることまで見る
+# (終わった後に PID が別のプロセスに使われると、kill -0 では終わりに気づかない)
+while kill -0 "$e" 2>/dev/null && kid "$e" && owner "$d" "$me"; do
   if ! alive "$d"; then
     # tail が最後の出力を流し切るのを待つ
     sleep 2
@@ -215,12 +223,14 @@ exit 0
 // 最初のメッセージの行 (あれば) で出す。最後に出力した時刻の新しい順。
 // 起動時刻が合わないのに PID が生きている時は、消さずに一覧から外すだけにする。照合を誤った時に、
 // 動いている claude のディレクトリを消すと、一覧にも出ず止める手段も無い claude が残るため。
-// pid がまだ無いディレクトリは起動の途中なので触らない
+// pid がまだ無いディレクトリは起動の途中なので触らない。中継が繋いでいるものも、その中継が片付けるので触らない
+// (中継は claude の終わりに気づいてから、最後の出力を流し切るまで待つ。その間に消すと最後の応答が届かない)
 const LIST_SCRIPT: &str = r#"cd "$root" 2>/dev/null || exit 0
 for s in *; do
   [ -f "$s/pid" ] || continue
   alive "$s" && continue
   kill -0 "$ap" 2>/dev/null && continue
+  relaying "$s" "$s" && continue
   detach "$s"
   rm -rf "$s"
 done
@@ -970,6 +980,29 @@ mod tests {
         assert_eq!(ids, ["0f1e2d3c-aaaa-bbbb-cccc-000000000010", "0f1e2d3c-aaaa-bbbb-cccc-000000000011"]);
         let _ = sleeper.kill();
         let _ = sleeper.wait();
+        cleanup(&home);
+    }
+
+    #[test]
+    fn list_leaves_an_ended_session_to_its_connected_relay() {
+        // Arrange: 繋いでいる間に claude が終わり、中継が最後の出力を流し切るのを待っている
+        let home = temp_home("list-relay");
+        let id = "0f1e2d3c-aaaa-bbbb-cccc-000000000013";
+        let sleeper = fake_claude_sleep(&home).to_string_lossy().into_owned();
+        let mut child = spawn(&home, &session_argv(&request(id, false), vec![sleeper, "1".to_string()]).unwrap());
+        let receiver = lines(child.stdout.take().unwrap());
+        read_until(&receiver, r#"{"type":"beckwell_live"}"#);
+        std::thread::sleep(Duration::from_millis(2000));
+
+        // Act: 別のタブが一覧を引く
+        run(&home, &LIST_SCRIPT.replace("MAX", "4000"), &[]);
+
+        // Assert: ディレクトリは中継が片付けるまで残り、中継は終わりを知らせる
+        assert!(home.join(".beckwell/sessions").join(id).exists());
+        assert_eq!(read_until(&receiver, r#"{"type":"beckwell_session_ended"}"#).last().unwrap(), r#"{"type":"beckwell_session_ended"}"#);
+        drop(child.stdin.take());
+        let _ = child.wait();
+        assert!(!home.join(".beckwell/sessions").join(id).exists());
         cleanup(&home);
     }
 
