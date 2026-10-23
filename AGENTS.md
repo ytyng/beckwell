@@ -55,7 +55,9 @@ pgrep -P "$(pgrep -f target/debug/beckwell | head -1)"  # アプリの子プロ�
 
 タブを開く / 閉じる / Quit のたびにプロセス数を数えると、プロセスの取りこぼしを確認できる。WebView へのキー入力は `key code` で送れる (123 ←、124 →、125 ↓、126 ↑、36 return。`keystroke "文字列"` で入力欄に文字を打てる)。新規タブの画面は矢印キーと Enter だけで操作できる。
 
-キー入力は前面のアプリに届くので、利用者が別のアプリを使っていると外れる。WebView の中のボタンは、System Events の `click at {x, y}` (ウィンドウの位置 + スクリーンショットの座標 / 2) か、`entire contents of window 1` から `class of e is button and name of e is "Submit"` のように名前で探して `click e` すれば、前面に出さずに押せる。
+利用者の `Beckwell.app` が動いている時、System Events はプロセス名を大文字小文字を区別せずに照合するので、`process "beckwell"` は利用者のアプリと取り違える。`first process whose unix id is <PID>` で指しても、`window 1` などを変数に入れると名前の参照に戻って失敗する。画面は `screencapture -l <ウィンドウ ID>` で撮る。
+
+キー入力は前面のアプリに届くので、利用者が別のアプリを使っていると外れる。前面に出すと、利用者が打っている文字がこちらのウィンドウに入るので、利用者が作業中の時は前面に出さず、触って確かめてもらう。WebView の中のボタンは、System Events の `click at {x, y}` (ウィンドウの位置 + スクリーンショットの座標 / 2) か、`entire contents of window 1` から `class of e is button and name of e is "Submit"` のように名前で探して `click e` すれば、前面に出さずに押せる。
 
 スクリーンショットは `screencapture -x -o -l <ウィンドウ ID>` で撮る。撮る前に一度アプリを前面に出す (`set frontmost to true`)。一度も前面に出ていないウィンドウは WebView が描画されておらず、灰色の画面が撮れる。ウィンドウ ID は `CGWindowListCopyWindowInfo` で引き、所有者が `beckwell`・layer 0 のうち面積が最大のものを選ぶ (同じ所有者の小さな補助ウィンドウが先に見つかることがある)。
 
