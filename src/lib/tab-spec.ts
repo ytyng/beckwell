@@ -2,7 +2,9 @@
 export type TabMode = 'chat' | 'terminal';
 // shell はターミナル専用 (エージェントを起動せず、素のシェルを開く)
 export type Agent = 'claude' | 'codex' | 'shell';
-export type TabSpec = { target: string; mode: TabMode; agent: Agent };
+// persistent は永続セッション (接続先で切り離して動かし、回線が切れても続きから繋ぎ直せる)。
+// コマンドラインと startupTab からは指定できないので省略できる
+export type TabSpec = { target: string; mode: TabMode; agent: Agent; persistent?: boolean };
 // agents はその接続先で使えるエージェント (config.yaml の targets[].agents。省略時は両方)。
 // skipPermissions は権限確認を飛ばして起動する接続先 (targets[].skipPermissions。ローカルは常に false)
 export type TargetInfo = { name: string; kind: 'local' | 'ssh' | 'kubernetes'; agents: Agent[]; skipPermissions: boolean };
@@ -26,12 +28,18 @@ export function agentChoices(mode: TabMode, target?: TargetInfo): { agent: Agent
   });
 }
 
+// 永続セッションを選べる組み合わせ。中継は ssh の接続先の sh で動かし、再生の解釈は Claude の stream-json に合わせてある
+export function persistentAvailable(mode: TabMode, agent: Agent, target?: TargetInfo): boolean {
+  return mode === 'chat' && agent === 'claude' && target?.kind === 'ssh';
+}
+
 // 選べない組み合わせ (設定から消えた接続先、その画面や接続先で選べないエージェント) を、選べるものに寄せる
 export function normalizeTabSpec(spec: TabSpec, targets: TargetInfo[]): TabSpec {
   const target = targets.find((t) => t.name === spec.target) ?? targets.find((t) => t.name === LOCAL_TARGET);
   const choices = agentChoices(spec.mode, target).filter((c) => !c.disabled);
   const agent = choices.some((c) => c.agent === spec.agent) ? spec.agent : (choices[0]?.agent ?? 'claude');
-  return { target: target?.name ?? LOCAL_TARGET, mode: spec.mode, agent };
+  const persistent = Boolean(spec.persistent) && persistentAvailable(spec.mode, agent, target);
+  return { target: target?.name ?? LOCAL_TARGET, mode: spec.mode, agent, persistent };
 }
 
 const STORAGE_KEY = 'beckwell:last-tab-spec';
@@ -45,7 +53,7 @@ export function loadLastTabSpec(): TabSpec {
       (stored.mode === 'chat' || stored.mode === 'terminal') &&
       (stored.agent === 'claude' || stored.agent === 'codex' || stored.agent === 'shell')
     ) {
-      return { target: stored.target, mode: stored.mode, agent: stored.agent };
+      return { target: stored.target, mode: stored.mode, agent: stored.agent, persistent: stored.persistent === true };
     }
   } catch {
     // 壊れた値は既定値で上書きされる

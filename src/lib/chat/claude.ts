@@ -15,6 +15,22 @@ export function createClaudeProtocol(host: ChatHost, options: ProtocolOptions): 
   let nextInterruptId = 1;
   // 中止を求めた後、ターンの終わり (result) を待っている間。届いた result をエラーとして出さない
   let interrupting = false;
+  // 永続セッションに繋いだ直後の、それまでの出力の再生の間 (beckwell_live が届くまで)。
+  // 再生の中の利用者のメッセージは、画面にまだ無いので並べる (繋いでいる間に送ったものは ChatTab が並べ済み)
+  let replaying = Boolean(options.persistent);
+  let endReplay: () => void = () => {};
+  const replayed = options.persistent ? new Promise<void>((resolve) => (endReplay = resolve)) : Promise.resolve();
+  // 前の接続で返した control_response (request_id → response)。再生した権限確認のうち、答え済みのものを見分ける
+  const answered = new Map<string, any>();
+  // この接続で送り、写しがまだ返っていない利用者のメッセージ (送った順)。ChatTab が並べ済みなので、写しは並べない。
+  // 写しと突き合わせるのは、切れる直前に送ったメッセージの写しが、再生の後に遅れて届くことがあるため (それは並べる)
+  const awaitingEcho: string[] = [];
+  // 返事 (result) をまだ受けていないターンの数 (永続セッションだけ)。切れる直前に送ったメッセージの result が遅れて届いた時に、
+  // その後に送ったメッセージの応答中なのに busy を解かないように
+  let outstanding = 0;
+  // 前の接続までに claude に渡した利用者のメッセージ (beckwell_sent) のうち、写しがまだ届いていないもの。
+  // ターンは渡した行で数え、写しでは数えない (スラッシュコマンドは写しを返さないので、その応答中に切れると busy が戻らない)
+  const sentBefore: string[] = [];
   // 最後に送った中止の要求の ID。押し直した後に届いた、前の要求の失敗は無視する
   let interruptRequestId: string | null = null;
 
@@ -92,6 +108,8 @@ export function createClaudeProtocol(host: ChatHost, options: ProtocolOptions): 
 
   function handleControlRequest(event: any) {
     const request = event.request;
+    const prior = answered.get(String(event.request_id));
+    const allowed = prior?.subtype === 'success' && prior.response?.behavior === 'allow';
     if (request?.subtype === 'can_use_tool') {
       const input = request.input ?? {};
       // 利用者への質問も権限確認の形で届く。答えは updatedInput の answers で返す
@@ -103,8 +121,8 @@ export function createClaudeProtocol(host: ChatHost, options: ProtocolOptions): 
           input,
           title: typeof input.title === 'string' ? input.title : '',
           questions,
-          decision: null,
-          answers: {},
+          decision: prior ? (allowed ? 'answered' : 'declined') : null,
+          answers: (allowed && prior.response.updatedInput?.answers) || {},
         });
         return;
       }
@@ -114,10 +132,12 @@ export function createClaudeProtocol(host: ChatHost, options: ProtocolOptions): 
         toolName: request.tool_name,
         description: request.description ?? '',
         input,
-        decision: null,
+        decision: prior ? (allowed ? 'allow' : 'deny') : null,
       });
       return;
     }
+    // 前の接続でエラーを返し済み
+    if (prior) return;
     // 未対応のリクエストは応答しないと Claude Code が待ち続けるので、エラーで返す
     host.write({
       type: 'control_response',
@@ -192,6 +212,8 @@ export function createClaudeProtocol(host: ChatHost, options: ProtocolOptions): 
       await host.write({ type: 'control_request', request_id: INITIALIZE_REQUEST_ID, request: { subtype: 'initialize' } });
       // 過去の会話を並べ終えるまで送信させない (途中で送ると、新しいメッセージの後ろに過去の会話が並ぶ)
       if (options.resume) await showHistory(options.resume);
+      // 永続セッションは、それまでの出力を並べ終えてから送らせる (busy かどうかも再生の最後で決まる)
+      await replayed;
       host.setReady(true);
     },
 
@@ -222,11 +244,44 @@ export function createClaudeProtocol(host: ChatHost, options: ProtocolOptions): 
           const output = typeof event.message?.content === 'string' ? event.message.content.match(LOCAL_COMMAND_OUTPUT) : null;
           if (output) {
             if (output[1].trim()) host.note(output[1].trim());
+          } else if (options.persistent && typeof event.message?.content === 'string') {
+            // --replay-user-messages が返した、利用者のメッセージ。返事 (result) がまだ無ければ、応答中のまま繋がる。
+            // 写しを返さないメッセージ (スラッシュコマンドなど) もあり得るので、一致したものより前の送信は写しを待たない
+            const content = event.message.content;
+            const sent = replaying ? -1 : awaitingEcho.indexOf(content);
+            if (sent >= 0) {
+              awaitingEcho.splice(0, sent + 1);
+            } else {
+              const text = userText(content);
+              const earlier = sentBefore.indexOf(content);
+              if (earlier >= 0) sentBefore.splice(earlier, 1);
+              if (text) {
+                host.push({ kind: 'user', text });
+                if (earlier < 0) outstanding++;
+                host.setBusy(outstanding > 0);
+              }
+            }
           } else {
             handleUser(event.message);
           }
           break;
         }
+        // 永続セッションの中継が付けた行 (persistent_session.rs)。前の接続で送った control_response と利用者のメッセージ、再生の終わり
+        case 'beckwell_sent': {
+          const response = event.payload?.response;
+          if (response?.request_id !== undefined) answered.set(String(response.request_id), response);
+          const content = event.payload?.type === 'user' ? event.payload.message?.content : undefined;
+          if (typeof content === 'string') {
+            sentBefore.push(content);
+            outstanding++;
+          }
+          break;
+        }
+        case 'beckwell_live':
+          replaying = false;
+          host.setBusy(outstanding > 0);
+          endReplay();
+          break;
         case 'control_response':
           handleControlResponse(event.response);
           break;
@@ -247,7 +302,8 @@ export function createClaudeProtocol(host: ChatHost, options: ProtocolOptions): 
           break;
         }
         case 'result': {
-          host.setBusy(false);
+          outstanding = Math.max(0, outstanding - 1);
+          host.setBusy(options.persistent ? outstanding > 0 : false);
           // 中止を求めたが、その前にターンが終わっていた時 (success) は中止扱いにしない
           const interrupted = interrupting && event.subtype !== 'success';
           interrupting = false;
@@ -277,9 +333,20 @@ export function createClaudeProtocol(host: ChatHost, options: ProtocolOptions): 
     async send(text: string) {
       interrupting = false;
       interruptRequestId = null;
+      if (options.persistent) {
+        awaitingEcho.push(text);
+        outstanding++;
+      }
       const written = await host.write({ type: 'user', message: { role: 'user', content: text } });
       // 届かなかったメッセージには result が返らないので、ここで戻さないと以後送信できなくなる
-      if (!written) host.setBusy(false);
+      if (!written) {
+        host.setBusy(false);
+        const index = awaitingEcho.lastIndexOf(text);
+        if (index >= 0) {
+          awaitingEcho.splice(index, 1);
+          outstanding = Math.max(0, outstanding - 1);
+        }
+      }
     },
 
     // 実行中のツールのコマンドは Claude Code が止める (Bash の子プロセスも残らないことを確認済み)
