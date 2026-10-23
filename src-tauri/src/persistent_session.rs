@@ -189,8 +189,9 @@ tail -c +"$((n + 1))" -f "$f" &
 t=$!
 echo "$me $e $t $(started "$t")" > "$d/attach.$me" && mv "$d/attach.$me" "$d/attach"
 unlock "$d"
+# claude の終わりは起動時刻まで照合して見る (終わった後に PID が別のプロセスに使われると、kill -0 では終わりに気づかない)
 while kill -0 "$e" 2>/dev/null && owner "$d" "$me"; do
-  if ! kill -0 "$p" 2>/dev/null; then
+  if ! alive "$d"; then
     # tail が最後の出力を流し切るのを待つ
     sleep 2
     for c in "$t" "$e"; do kid "$c" && kill "$c" 2>/dev/null; done
@@ -208,7 +209,7 @@ exit 0
 "#;
 
 // 終了したセッションのディレクトリは片付けてから、残りを「@@persistent <ID> <更新時刻 (秒)>」「@@cwd <ディレクトリ>」と、
-// 最初のメッセージの行 (あれば) で出す。新しい順。
+// 最初のメッセージの行 (あれば) で出す。最後に出力した時刻の新しい順。
 // 起動時刻が合わないのに PID が生きている時は、消さずに一覧から外すだけにする。照合を誤った時に、
 // 動いている claude のディレクトリを消すと、一覧にも出ず止める手段も無い claude が残るため。
 // pid がまだ無いディレクトリは起動の途中なので触らない
@@ -220,7 +221,9 @@ for s in *; do
   detach "$s"
   rm -rf "$s"
 done
-ls -t | while IFS= read -r s; do
+# 新しい順は out.jsonl の更新時刻で決める (ディレクトリの更新時刻は、claude が書き足しても変わらない)
+ls -t -- */out.jsonl 2>/dev/null | while IFS= read -r o; do
+  s=${o%/out.jsonl}
   [ -f "$s/pid" ] || continue
   alive "$s" || continue
   echo "@@persistent $s $(date -r "$s/out.jsonl" +%s 2>/dev/null)"
@@ -924,6 +927,38 @@ mod tests {
             let _ = parent.wait();
         }
         let _ = Command::new("kill").arg(&reused_child).status();
+        cleanup(&home);
+    }
+
+    #[test]
+    fn list_orders_sessions_by_their_latest_output() {
+        // Arrange: 先に作ったセッションに、後から出力が書き足された
+        let home = temp_home("list-order");
+        let root = home.join(".beckwell/sessions");
+        let mut sleeper = Command::new(fake_claude_sleep(&home)).arg("30").spawn().unwrap();
+        let older = root.join("0f1e2d3c-aaaa-bbbb-cccc-000000000010");
+        let newer = root.join("0f1e2d3c-aaaa-bbbb-cccc-000000000011");
+        for directory in [&older, &newer] {
+            std::fs::create_dir_all(directory).unwrap();
+            std::fs::write(directory.join("out.jsonl"), "{\"type\":\"system\"}\n").unwrap();
+            record_pid(&home, directory, sleeper.id());
+            std::thread::sleep(Duration::from_millis(1100));
+        }
+        let mut out = std::fs::OpenOptions::new().append(true).open(older.join("out.jsonl")).unwrap();
+        writeln!(out, "{{\"type\":\"assistant\"}}").unwrap();
+        drop(out);
+
+        // Act
+        let output = run(&home, &LIST_SCRIPT.replace("MAX", "4000"), &[]);
+
+        // Assert
+        let ids: Vec<String> = String::from_utf8_lossy(&output.stdout)
+            .lines()
+            .filter_map(|l| l.strip_prefix("@@persistent ").map(|r| r.split(' ').next().unwrap().to_string()))
+            .collect();
+        assert_eq!(ids, ["0f1e2d3c-aaaa-bbbb-cccc-000000000010", "0f1e2d3c-aaaa-bbbb-cccc-000000000011"]);
+        let _ = sleeper.kill();
+        let _ = sleeper.wait();
         cleanup(&home);
     }
 
