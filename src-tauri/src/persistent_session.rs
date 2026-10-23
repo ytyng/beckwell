@@ -333,7 +333,10 @@ pub async fn persistent_sessions(target: Option<String>) -> Result<String, Strin
     let (target, _config) = super::resolve_target(target.as_deref())?;
     check_target(&target)?;
     let body = LIST_SCRIPT.replace("MAX", &TITLE_LINE_LENGTH.to_string());
-    run_script(&target, &body, &[], "list the persistent sessions")
+    // ssh の終了を待つ間、async のランタイムのスレッドを塞がない (claude_sessions と同じ)
+    tauri::async_runtime::spawn_blocking(move || run_script(&target, &body, &[], "list the persistent sessions"))
+        .await
+        .map_err(|e| e.to_string())?
 }
 
 // 永続セッションのエージェントを終了させ、記録のディレクトリを消す (Claude Code 自身のセッションの記録は残る)
@@ -345,7 +348,12 @@ pub async fn persistent_session_stop(target: Option<String>, id: String, only_un
     check_target(&target)?;
     crate::claude_sessions::check_session_id(&id)?;
     let mode = if only_unused.unwrap_or(false) { "unused" } else { "all" };
-    let output = run_script_within(&target, STOP_SCRIPT, &[&id, mode], "stop the persistent session", STOP_TIMEOUT)?;
+    // 最長 80 秒待つので、async のランタイムのスレッドを塞がない
+    let output = tauri::async_runtime::spawn_blocking(move || {
+        run_script_within(&target, STOP_SCRIPT, &[&id, mode], "stop the persistent session", STOP_TIMEOUT)
+    })
+    .await
+    .map_err(|e| e.to_string())??;
     Ok(output.trim() != "kept")
 }
 
