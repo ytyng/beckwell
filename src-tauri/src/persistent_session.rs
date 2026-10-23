@@ -205,6 +205,9 @@ done
 # attach は消さない。持ち主を確かめてから消すまでの間に、新しい接続の attach に替わっていると、それを消してしまう。
 # 残った attach は、次に繋いだ時の detach が片付ける (その時 tail の親を確かめるので、PID が再利用されていても止めない)
 kid "$t" && kill "$t" 2>/dev/null
+# 別のタブの End / ✕ で終わらせられた時は、終了のスクリプトが attach を消すので、上のループは持ち主でなくなったと見て抜ける。
+# claude が終わっていれば、引き継がれたのではないので、繋いでいるタブに終わりを知らせる (知らせないと Reconnect が出る)
+alive "$d" || echo '{"type":"beckwell_session_ended"}'
 exit 0
 "#;
 
@@ -959,6 +962,26 @@ mod tests {
         assert_eq!(ids, ["0f1e2d3c-aaaa-bbbb-cccc-000000000010", "0f1e2d3c-aaaa-bbbb-cccc-000000000011"]);
         let _ = sleeper.kill();
         let _ = sleeper.wait();
+        cleanup(&home);
+    }
+
+    #[test]
+    fn a_connected_tab_is_told_when_another_tab_ends_the_session() {
+        // Arrange: 繋いでいる接続
+        let home = temp_home("ended-elsewhere");
+        let id = "0f1e2d3c-aaaa-bbbb-cccc-000000000012";
+        let mut child = spawn(&home, &session_argv(&request(id, false), vec![fake_claude(&home)]).unwrap());
+        let receiver = lines(child.stdout.take().unwrap());
+        read_until(&receiver, r#"{"type":"beckwell_live"}"#);
+
+        // Act: 別のタブが終わらせる
+        let stopped = run(&home, STOP_SCRIPT, &[id, "all"]);
+
+        // Assert: 繋いでいる接続に、終わったことが届く
+        assert_eq!(String::from_utf8_lossy(&stopped.stdout).trim(), "stopped");
+        assert_eq!(read_until(&receiver, r#"{"type":"beckwell_session_ended"}"#).last().unwrap(), r#"{"type":"beckwell_session_ended"}"#);
+        drop(child.stdin.take());
+        let _ = child.wait();
         cleanup(&home);
     }
 
