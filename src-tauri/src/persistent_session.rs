@@ -103,6 +103,18 @@ lock() {
   done
 }
 unlock() { [ "$(readlink "$1/lock" 2>/dev/null)" = "$me_id" ] && rm -f "$1/lock"; }
+# wlock は 1 行の書き込みの排他。lock と同じく symlink で、リンク先が握った転送の「PID:起動時刻」。
+# 握った転送が終わっていれば (書いている途中で止められた時) 外す。外すのは wsteal で直列にする (lock の steal と同じ理由)。
+# 外れている (外した) 時に真、生きている転送が握っている時に偽
+wfree() {
+  wo=$(readlink "$1/wlock" 2>/dev/null) || return 0
+  owned "$wo" && return 1
+  if mkdir "$1/wsteal" 2>/dev/null; then
+    [ "$(readlink "$1/wlock" 2>/dev/null)" = "$wo" ] && rm -f "$1/wlock"
+    rmdir "$1/wsteal"
+  fi
+  return 0
+}
 "#;
 
 // $1 = new | attach、$2 = セッションの ID、new の時は残りがエージェントの argv。
@@ -155,9 +167,18 @@ esac
 p=$(cat "$d/pid" 2>/dev/null)
 detach "$d"
 # 前の転送が書いている途中の行を in.jsonl に写し終えるまで待つ (写す前に読むと、渡し済みの行を beckwell_sent で出せない)。
-# 前の転送は wlock を握ってから持ち主を確かめ直すので、attach を消した後に書き始めることはない。残ったままの wlock では待ち続けない
+# 前の転送は wlock を握ってから持ち主を確かめ直すので、attach を消した後に書き始めることはない。
+# 生きている転送が 10 秒放さなければ、繋がずに終わる (live にすると、新しい転送が wlock を待ち続けて何も届かない)
 i=0
-while [ -d "$d/wlock" ] && [ $i -lt 50 ]; do sleep 0.2; i=$((i + 1)); done
+until wfree "$d"; do
+  i=$((i + 1))
+  if [ $i -ge 50 ]; then
+    unlock "$d"
+    echo "beckwell: the persistent session $id is busy. Try again" >&2
+    exit 5
+  fi
+  sleep 0.2
+done
 awk '/^\{"type": *"(control_response|user)"/ { print "{\"type\":\"beckwell_sent\",\"payload\":" $0 "}" }' "$d/in.jsonl"
 f="$d/out.jsonl"
 n=$(wc -c < "$f")
@@ -184,14 +205,17 @@ echo "$me" > "$d/attach.$me" && mv "$d/attach.$me" "$d/attach"
 exec 6<&0
 (
   exec 7> "$d/in" > /dev/null 2>&1
+  # この転送 (サブシェル) の PID。$$ は親の sh のもの
+  fp=$(exec sh -c 'echo "$PPID"')
+  fid="$fp:$(started "$fp")"
   while IFS= read -r line <&6; do
     owner "$d" "$me" || break
-    until mkdir "$d/wlock" 2>/dev/null; do [ -d "$d" ] || exit 0; sleep 0.05; done
+    until ln -s "$fid" "$d/wlock" 2>/dev/null; do [ -d "$d" ] || exit 0; wfree "$d"; sleep 0.05; done
     if owner "$d" "$me"; then
       printf '%s\n' "$line" >&7
       printf '%s\n' "$line" >> "$d/in.jsonl"
     fi
-    rmdir "$d/wlock"
+    rm -f "$d/wlock"
   done
 ) &
 e=$!
@@ -1050,18 +1074,22 @@ mod tests {
         drop(first.stdin.take());
         let _ = first.wait();
         let directory = home.join(".beckwell/sessions").join(id);
-        std::fs::create_dir(directory.join("wlock")).unwrap();
+        let mut writer = Command::new(fake_claude_sleep(&home)).arg("30").spawn().unwrap();
+        let started = String::from_utf8(run(&home, "started \"$1\"", &[&writer.id().to_string()]).stdout).unwrap();
+        std::os::unix::fs::symlink(format!("{}:{}", writer.id(), started.trim()), directory.join("wlock")).unwrap();
 
         // Act: 繋いだ後で、前の転送が写し終えて wlock を放す
         let mut second = spawn(&home, &session_argv(&request(id, true), vec![]).unwrap());
         let receiver = lines(second.stdout.take().unwrap());
         std::thread::sleep(Duration::from_millis(600));
         std::fs::write(directory.join("in.jsonl"), "{\"type\":\"user\",\"n\":1}\n").unwrap();
-        std::fs::remove_dir(directory.join("wlock")).unwrap();
+        std::fs::remove_file(directory.join("wlock")).unwrap();
         let replayed = read_until(&receiver, r#"{"type":"beckwell_live"}"#);
 
         // Assert
         assert_eq!(replayed.first().unwrap(), r#"{"type":"beckwell_sent","payload":{"type":"user","n":1}}"#);
+        let _ = writer.kill();
+        let _ = writer.wait();
         drop(second.stdin.take());
         let _ = run(&home, STOP_SCRIPT, &[id, "all"]);
         let _ = second.wait();
@@ -1092,6 +1120,60 @@ mod tests {
         // Assert: 握っている間は残し、放した (握った sh が終わった) 後は片付ける
         assert!(kept);
         assert!(!directory.exists());
+        cleanup(&home);
+    }
+
+    #[test]
+    fn a_write_lock_left_by_a_killed_forwarder_does_not_block_input() {
+        // Arrange: 書いている途中で止められた転送の wlock が残っている
+        let home = temp_home("wlock-stale");
+        let id = "0f1e2d3c-aaaa-bbbb-cccc-000000000017";
+        let mut first = spawn(&home, &session_argv(&request(id, false), vec![fake_claude(&home)]).unwrap());
+        read_until(&lines(first.stdout.take().unwrap()), r#"{"type":"beckwell_live"}"#);
+        drop(first.stdin.take());
+        let _ = first.wait();
+        let mut killed = Command::new("true").spawn().unwrap();
+        let _ = killed.wait();
+        std::os::unix::fs::symlink(format!("{}:x", killed.id()), home.join(".beckwell/sessions").join(id).join("wlock")).unwrap();
+
+        // Act: 繋いで 1 行送る
+        let mut second = spawn(&home, &session_argv(&request(id, true), vec![]).unwrap());
+        let receiver = lines(second.stdout.take().unwrap());
+        read_until(&receiver, r#"{"type":"beckwell_live"}"#);
+        let mut stdin = second.stdin.take().unwrap();
+        writeln!(stdin, r#"{{"type":"user","n":3}}"#).unwrap();
+        stdin.flush().unwrap();
+
+        // Assert: エージェントに届く (fake_claude はそのまま返す)
+        assert_eq!(read_until(&receiver, r#"{"type":"user","n":3}"#).last().unwrap(), r#"{"type":"user","n":3}"#);
+        drop(stdin);
+        let _ = run(&home, STOP_SCRIPT, &[id, "all"]);
+        let _ = second.wait();
+        cleanup(&home);
+    }
+
+    #[test]
+    fn attach_fails_while_a_live_forwarder_keeps_the_write_lock() {
+        // Arrange: 生きている転送が wlock を握ったまま放さない
+        let home = temp_home("wlock-busy");
+        let id = "0f1e2d3c-aaaa-bbbb-cccc-000000000018";
+        let mut first = spawn(&home, &session_argv(&request(id, false), vec![fake_claude(&home)]).unwrap());
+        read_until(&lines(first.stdout.take().unwrap()), r#"{"type":"beckwell_live"}"#);
+        drop(first.stdin.take());
+        let _ = first.wait();
+        let mut writer = Command::new(fake_claude_sleep(&home)).arg("30").spawn().unwrap();
+        let started = String::from_utf8(run(&home, "started \"$1\"", &[&writer.id().to_string()]).stdout).unwrap();
+        std::os::unix::fs::symlink(format!("{}:{}", writer.id(), started.trim()), home.join(".beckwell/sessions").join(id).join("wlock")).unwrap();
+
+        // Act
+        let output = spawn(&home, &session_argv(&request(id, true), vec![]).unwrap()).wait_with_output().unwrap();
+
+        // Assert: live にせず、busy で終わる
+        assert_eq!(output.status.code(), Some(5));
+        assert!(!String::from_utf8_lossy(&output.stdout).contains("beckwell_live"));
+        let _ = writer.kill();
+        let _ = writer.wait();
+        let _ = run(&home, STOP_SCRIPT, &[id, "all"]);
         cleanup(&home);
     }
 
