@@ -163,6 +163,7 @@ Rust (`agent_process.rs`) はエージェントを子プロセスとして起動
 Claude (`claude.ts`):
 
 - ローカルの接続先では `--chrome` を付ける (`agent_argv`)。`-p` モードでは Claude in Chrome が既定で無効で、付けた時だけ MCP の `claude-in-chrome` が `connected` になり `mcp__claude-in-chrome__*` のツールが載る (2.1.305 で確認)。リモートには手元の Chrome 拡張が届かないので付けない。ターミナルタブは対話セッションなので既定で有効
+- `result` の `total_cost_usd` は、プロセスを起動してからの累計 (ターンごとの額ではない。2 回送って確かめた)。`result` の項目には前の `result` との差を出す。永続セッションの再生も起動からの `result` を順に流すので、差は合う。API の価格で計算した額で、サブスクリプションで使っている時の請求額ではない
 - ツールの権限確認は `control_request` (`can_use_tool`) で届き、画面の Allow / Deny から `control_response` を返す。未対応の `control_request` にはエラーを返す (返さないと Claude Code が待ち続ける)
 - 利用者への質問 (`AskUserQuestion`) も `can_use_tool` で届く (`tool_name` が `AskUserQuestion`)。`questions.ts` が `input.questions` を解釈して `question` の項目にし (解釈できなければ普通の `permission` の項目)、画面で選んだ答えを `updatedInput` の `answers` (質問文 → 答え。複数選択は `, ` 区切り、自由記述はその文字) に足して `allow` で返す。Decline は `deny`。単一選択では自由記述が選択肢の代わりになる (両方は送らない)。選択式 (`choice`) のほか、`kind` が `text` / `number` の質問 (入力欄だけ。`number` は `min`..`max` の外では送れない) にも対応している。質問の補助行は `description`、数値の初期値は `defaultValue` (Claude Code 2.1.292 のスキーマ)。中止 (Stop) の時は、返事待ちの質問も Decline で返してから `interrupt` を送る
 
@@ -280,6 +281,7 @@ Markdown の表示 (`markdown.ts`):
 共通:
 
 - プロセス ID はタブ ID とは別の連番で、ページ (`+page.svelte`) が採番して各 `ChatTab` に渡す (`agent_start` が返る前に届くイベントを振り分けるため)。Restart のたびに新しい ID を使い、古いプロセスの残りイベントは ID の不一致で捨てる。`agent_event` などは全タブに届くので、各 `ChatTab` が自分の ID のものだけを拾う
+- 最後の `result` の項目の後ろに、ターンが終わってからの時間 (`10 seconds ago` など。`formatElapsed`) を出す。段階が粗いので 10 秒ごとに描き直す。永続セッションの再生で届いた `result` は終わった時刻が分からないので出さない。検索の対象にはしない (`data-find-ignore`。項目の中の要素に付けても効く)
 - フロントの初期化時に `agent_reset` を呼ぶ。残っているプロセスを全て終了させて世代を進め、これまでに使われた最大の ID と世代を返す。フロントはその次の ID から採番する
 - フロントは世代を `agent_start(id, generation, target, agent, cwd, model, resume)` に添え、Rust は世代が違う要求 (再読み込み前のページが送ったもの) を拒否する。ターミナルタブの `start_shell(id, generation)` と同じ考え方
 - `agent_start` は世代の検査から一覧への登録までロックを握る。起動と登録の間に全終了が走ると、一覧に無いプロセスを止められないため

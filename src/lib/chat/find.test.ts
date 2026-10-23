@@ -108,6 +108,17 @@ describe('findMatches', () => {
     expect(ranges.map((range) => range.toString())).toEqual(['resume']);
   });
 
+  it('skips marked elements inside an item', () => {
+    // Arrange
+    const root = log('<div>success · 1 turns<span data-find-ignore> · 10 seconds ago</span></div>');
+
+    // Act
+    const { ranges } = findMatches(root, 'seconds ago');
+
+    // Assert
+    expect(ranges).toEqual([]);
+  });
+
   it('treats the query as plain text, not a regular expression', () => {
     // Arrange
     const root = log('<div>a.c abc (x)</div>');

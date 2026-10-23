@@ -64,7 +64,7 @@ function blockOf(node: Node, unit: Element): Element {
 function isHidden(node: Node, root: Node): boolean {
   let child: Node = node;
   for (let element = node.parentElement; element && element !== root; element = element.parentElement) {
-    if (element.getAttribute('aria-hidden') === 'true') return true;
+    if (element.getAttribute('aria-hidden') === 'true' || element.hasAttribute('data-find-ignore')) return true;
     if (element instanceof HTMLDetailsElement && !element.open && !(child instanceof HTMLElement && child.tagName === 'SUMMARY')) {
       return true;
     }
@@ -74,7 +74,7 @@ function isHidden(node: Node, root: Node): boolean {
 }
 
 // root の子要素 (会話の項目) ごとに、見えている文字をつなげて query を探す。
-// data-find-ignore を付けた子要素 (過去のセッションの一覧、作業中の表示) は会話ではないので探さない。
+// data-find-ignore を付けた要素 (過去のセッションの一覧、作業中の表示、応答の相対時刻) は会話ではないので探さない。
 // 項目・段落・<br> をまたぐ一致は作らない (境目に改行を挟む。検索欄は 1 行なので、改行を含む一致は無い)。
 // 大文字と小文字は区別しない
 export function findMatches(root: Element, query: string): FindResult {

@@ -28,6 +28,8 @@ export function createClaudeProtocol(host: ChatHost, options: ProtocolOptions): 
   // 返事 (result) をまだ受けていないターンの数 (永続セッションだけ)。切れる直前に送ったメッセージの result が遅れて届いた時に、
   // その後に送ったメッセージの応答中なのに busy を解かないように
   let outstanding = 0;
+  // result の total_cost_usd は、このプロセスを起動してからの累計。ターンごとの額はその差で出す
+  let costSoFar = 0;
   // 前の接続までに claude に渡した利用者のメッセージ (beckwell_sent) のうち、写しがまだ届いていないもの。
   // ターンは渡した行で数え、写しでは数えない (スラッシュコマンドは写しを返さないので、その応答中に切れると busy が戻らない)
   const sentBefore: string[] = [];
@@ -310,10 +312,13 @@ export function createClaudeProtocol(host: ChatHost, options: ProtocolOptions): 
           interruptRequestId = null;
           if (interrupted) finishInterruptedTurn(host);
           const seconds = ((event.duration_ms ?? event.duration_api_ms ?? 0) / 1000).toFixed(1);
-          const cost = (event.total_cost_usd ?? 0).toFixed(4);
+          const total = event.total_cost_usd ?? costSoFar;
+          const cost = Math.max(0, total - costSoFar).toFixed(2);
+          costSoFar = total;
           host.push({
             kind: 'result',
             summary: `${event.subtype} · ${event.num_turns ?? 0} turns · ${seconds}s · $${cost}`,
+            at: replaying ? null : Date.now(),
           });
           // 中止した時は error_during_execution で届く (result は空)。エラーではなく、中止したことを出す
           // 中止と同時に別のエラーで終わった時は、そのエラーも出す
