@@ -108,7 +108,8 @@
     const startPromise = terminal.start(shellGeneration, target, agent, cwd);
     terminalResources.set(id, { terminal, editorSession, startPromise });
     // ID は単調増加なので、閉じたタブの番号が再利用されず表示名が重複しない
-    addTab({ id, title: target === LOCAL_TARGET ? `Tab ${id}` : target, kind: 'terminal', target, agent: 'claude' }, replaceId);
+    // cwd はサブターミナルを開く時に使う (シェルが今いるディレクトリを読めない時)
+    addTab({ id, title: target === LOCAL_TARGET ? `Tab ${id}` : target, kind: 'terminal', target, agent: 'claude', cwd }, replaceId);
 
     try {
       await terminal.open({
