@@ -249,7 +249,7 @@ done
 // 起動・引き継ぎと同じ lock の中で行う (起動の途中を終わったものと取り違えない。調べてから止めるまでの間に、
 // 別のタブが繋いで送ることもない)。
 // $2 が unused の時は、まだ誰も使っていないセッションだけを止める (タブを閉じた時などの自動の後始末)。
-// 誰かが繋いでいる (中継の sh が生きている) か、利用者のメッセージが送られていれば止めない。
+// 誰かが繋いでいる (attach に記録した中継の sh が、このセッションの中継として生きている) か、利用者のメッセージが送られていれば止めない。
 // 閉じたばかりのタブの中継は 1 秒ほどで終わるので、5 秒までは待つ。
 // 起動時刻が合わないのに PID が生きている時は、止めずに失敗を返す (取り違えたプロセスを止めず、記録も消さない)
 const STOP_SCRIPT: &str = r#"d="$root/$1"
@@ -261,7 +261,7 @@ case $? in
 esac
 if [ "$2" = unused ]; then
   i=0
-  while [ -f "$d/attach" ] && kill -0 "$(cut -d ' ' -f 1 "$d/attach")" 2>/dev/null; do
+  while relaying "$d" "$1"; do
     i=$((i + 1))
     [ $i -ge 25 ] && { unlock "$d"; echo kept; exit 0; }
     sleep 0.2
@@ -809,6 +809,30 @@ mod tests {
         assert_eq!(String::from_utf8_lossy(&output.stdout).trim(), "stopped");
         assert!(!home.join(".beckwell/sessions").join(id).exists());
         assert!(!is_alive(&pid));
+        cleanup(&home);
+    }
+
+    #[test]
+    fn unused_stop_ignores_a_leftover_attach_whose_pid_was_reused() {
+        // Arrange: 切れた中継が残した attach の PID を、無関係のプロセスが使っている
+        let home = temp_home("unused-reused");
+        let id = "0f1e2d3c-aaaa-bbbb-cccc-000000000014";
+        let mut child = spawn(&home, &session_argv(&request(id, false), vec![fake_claude(&home)]).unwrap());
+        read_until(&lines(child.stdout.take().unwrap()), r#"{"type":"beckwell_live"}"#);
+        let pid = agent_pid(&home, id);
+        drop(child.stdin.take());
+        let _ = child.wait();
+        let mut unrelated = Command::new(fake_claude_sleep(&home)).arg("30").spawn().unwrap();
+        std::fs::write(home.join(".beckwell/sessions").join(id).join("attach"), format!("{} 1 2 x\n", unrelated.id())).unwrap();
+
+        // Act
+        let output = run(&home, STOP_SCRIPT, &[id, "unused"]);
+
+        // Assert
+        assert_eq!(String::from_utf8_lossy(&output.stdout).trim(), "stopped");
+        assert!(!is_alive(&pid));
+        let _ = unrelated.kill();
+        let _ = unrelated.wait();
         cleanup(&home);
     }
 
