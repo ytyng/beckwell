@@ -188,6 +188,42 @@ describe('永続セッションの再生 (Claude)', () => {
     expect(state.busy).toBe(false);
   });
 
+  it('keeps busy for a slash command sent before the disconnect whose result has not arrived', async () => {
+    // Arrange
+    const { host, items, state } = createHost();
+    const protocol = createClaudeProtocol(host, persistentOptions);
+    const userLine = (content: string) => ({ type: 'beckwell_sent', payload: { type: 'user', message: { role: 'user', content } } });
+
+    // Act: 終わったターン、写しを返さないスラッシュコマンド (result はまだ)
+    protocol.handleMessage(userLine('first'));
+    protocol.handleMessage(userLine('/context'));
+    protocol.handleMessage({ type: 'user', message: { role: 'user', content: 'first' } });
+    protocol.handleMessage({ type: 'result', subtype: 'success', num_turns: 1 });
+    protocol.handleMessage({ type: 'beckwell_live' });
+    const busyAfterReplay = state.busy;
+    protocol.handleMessage({ type: 'result', subtype: 'success', num_turns: 0 });
+
+    // Assert
+    expect(items.filter((item) => item.kind === 'user').map((item) => item.kind === 'user' && item.text)).toEqual(['first']);
+    expect(busyAfterReplay).toBe(true);
+    expect(state.busy).toBe(false);
+  });
+
+  it('does not count twice a late copy of a message that the replay already counted', async () => {
+    // Arrange: 前の接続で送ったメッセージの写しが、再生の後に届く
+    const { host, state } = createHost();
+    const protocol = createClaudeProtocol(host, persistentOptions);
+    protocol.handleMessage({ type: 'beckwell_sent', payload: { type: 'user', message: { role: 'user', content: 'old' } } });
+    protocol.handleMessage({ type: 'beckwell_live' });
+
+    // Act
+    protocol.handleMessage({ type: 'user', message: { role: 'user', content: 'old' } });
+    protocol.handleMessage({ type: 'result', subtype: 'success', num_turns: 1 });
+
+    // Assert
+    expect(state.busy).toBe(false);
+  });
+
   it('does not wait for a replay when the session is not persistent', async () => {
     // Arrange
     const { host, state } = createHost();

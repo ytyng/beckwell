@@ -154,7 +154,7 @@ esac
 # 起動したばかりのエージェントがすぐ終わった時は、下の見張りが err を出して終わりを知らせる
 p=$(cat "$d/pid" 2>/dev/null)
 detach "$d"
-awk '/^\{"type": *"control_response"/ { print "{\"type\":\"beckwell_sent\",\"payload\":" $0 "}" }' "$d/in.jsonl"
+awk '/^\{"type": *"(control_response|user)"/ { print "{\"type\":\"beckwell_sent\",\"payload\":" $0 "}" }' "$d/in.jsonl"
 f="$d/out.jsonl"
 n=$(wc -c < "$f")
 n=$((n))
@@ -481,8 +481,9 @@ mod tests {
         let mut stdin = first.stdin.take().unwrap();
         writeln!(stdin, r#"{{"type":"assistant","n":1}}"#).unwrap();
         writeln!(stdin, r#"{{"type":"control_response","response":{{"request_id":"r1"}}}}"#).unwrap();
+        writeln!(stdin, r#"{{"type":"user","n":1}}"#).unwrap();
         stdin.flush().unwrap();
-        read_until(&first_lines, r#"{"type":"control_response","response":{"request_id":"r1"}}"#);
+        read_until(&first_lines, r#"{"type":"user","n":1}"#);
 
         // Act: 接続を切ってから、繋ぎ直す
         drop(stdin);
@@ -505,15 +506,17 @@ mod tests {
         stdin.flush().unwrap();
         let live = read_until(&second_lines, r#"{"type":"user","n":2}"#);
 
-        // Assert: エージェントは生き残り、送った応答・それまでの出力・新しい出力の順に届く
+        // Assert: エージェントは生き残り、送った応答と利用者のメッセージ・それまでの出力・新しい出力の順に届く
         assert!(relay_cleaned_up);
         assert!(is_alive(&pid));
         assert_eq!(
             replayed,
             [
                 r#"{"type":"beckwell_sent","payload":{"type":"control_response","response":{"request_id":"r1"}}}"#,
+                r#"{"type":"beckwell_sent","payload":{"type":"user","n":1}}"#,
                 r#"{"type":"assistant","n":1}"#,
                 r#"{"type":"control_response","response":{"request_id":"r1"}}"#,
+                r#"{"type":"user","n":1}"#,
                 r#"{"type":"beckwell_live"}"#,
             ]
         );

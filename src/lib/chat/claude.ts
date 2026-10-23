@@ -28,6 +28,9 @@ export function createClaudeProtocol(host: ChatHost, options: ProtocolOptions): 
   // 返事 (result) をまだ受けていないターンの数 (永続セッションだけ)。切れる直前に送ったメッセージの result が遅れて届いた時に、
   // その後に送ったメッセージの応答中なのに busy を解かないように
   let outstanding = 0;
+  // 前の接続までに claude に渡した利用者のメッセージ (beckwell_sent) のうち、写しがまだ届いていないもの。
+  // ターンは渡した行で数え、写しでは数えない (スラッシュコマンドは写しを返さないので、その応答中に切れると busy が戻らない)
+  const sentBefore: string[] = [];
   // 最後に送った中止の要求の ID。押し直した後に届いた、前の要求の失敗は無視する
   let interruptRequestId: string | null = null;
 
@@ -250,10 +253,12 @@ export function createClaudeProtocol(host: ChatHost, options: ProtocolOptions): 
               awaitingEcho.splice(0, sent + 1);
             } else {
               const text = userText(content);
+              const earlier = sentBefore.indexOf(content);
+              if (earlier >= 0) sentBefore.splice(earlier, 1);
               if (text) {
                 host.push({ kind: 'user', text });
-                outstanding++;
-                host.setBusy(true);
+                if (earlier < 0) outstanding++;
+                host.setBusy(outstanding > 0);
               }
             }
           } else {
@@ -261,14 +266,20 @@ export function createClaudeProtocol(host: ChatHost, options: ProtocolOptions): 
           }
           break;
         }
-        // 永続セッションの中継が付けた行 (persistent_session.rs)。前の接続で送った control_response と、再生の終わり
+        // 永続セッションの中継が付けた行 (persistent_session.rs)。前の接続で送った control_response と利用者のメッセージ、再生の終わり
         case 'beckwell_sent': {
           const response = event.payload?.response;
           if (response?.request_id !== undefined) answered.set(String(response.request_id), response);
+          const content = event.payload?.type === 'user' ? event.payload.message?.content : undefined;
+          if (typeof content === 'string') {
+            sentBefore.push(content);
+            outstanding++;
+          }
           break;
         }
         case 'beckwell_live':
           replaying = false;
+          host.setBusy(outstanding > 0);
           endReplay();
           break;
         case 'control_response':
