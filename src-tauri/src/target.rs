@@ -394,8 +394,14 @@ pub fn pty_command(target: &Target, agent: Agent) -> CommandBuilder {
 
 // ローカルのシェルが開いた後に、最初の入力として送るコマンド行。
 // startupCommand は素のシェル用で、エージェントを選んだ時はそのコマンドだけを実行する。
-// リモートでは pty_command が起動時のコマンドとして渡すので、何も送らない
-pub fn pty_initial_input(target: &Target, agent: Agent, startup_command: Option<&str>, cwd: Option<&str>) -> Option<String> {
+// リモートでは pty_command が起動時のコマンドとして渡すので、何も送らない。
+// restore_cwd の時は、rc ファイルが cd していても指定のディレクトリへ戻す。ディレクトリ名は打ち込まず、
+// 環境変数 (CWD_ENV。spawn_shell が設定する) で渡す。キー入力として送ると、クォートしても名前の中の制御文字
+// (Ctrl-U など。ロケールが UTF-8 でなければ多バイト文字の途中のバイトも) を行エディタが編集キーとして解釈し、
+// 後ろの文字がコマンドとして実行される (ディレクトリ名は他人が付けたものでありうる)
+pub const CWD_ENV: &str = "BECKWELL_CWD";
+
+pub fn pty_initial_input(target: &Target, agent: Agent, startup_command: Option<&str>, restore_cwd: bool) -> Option<String> {
     if !target.is_local() {
         return None;
     }
@@ -403,16 +409,14 @@ pub fn pty_initial_input(target: &Target, agent: Agent, startup_command: Option<
         Some(command) => Some(command),
         None => startup_command.map(|c| c.to_string()),
     };
-    match cwd {
-        Some(directory) => {
-            let cd = format!("cd -- {}", sh_quote(directory));
-            Some(match input {
-                Some(input) => format!("{} && {}", cd, input),
-                None => cd,
-            })
-        }
-        None => input,
+    if !restore_cwd {
+        return input;
     }
+    let cd = format!("cd -- \"${}\"", CWD_ENV);
+    Some(match input {
+        Some(input) => format!("{} && {}", cd, input),
+        None => cd,
+    })
 }
 
 #[cfg(test)]
@@ -891,14 +895,14 @@ mod tests {
 
         // Act / Assert: 素のシェルの startupCommand には何も付けない
         assert_eq!(
-            pty_initial_input(&local, Agent::Claude, Some("echo hi"), None),
+            pty_initial_input(&local, Agent::Claude, Some("echo hi"), false),
             Some("claude --dangerously-skip-permissions".to_string())
         );
         assert_eq!(
-            pty_initial_input(&local, Agent::Codex, None, Some("/a b")),
-            Some("cd -- '/a b' && codex --dangerously-bypass-approvals-and-sandbox".to_string())
+            pty_initial_input(&local, Agent::Codex, None, true),
+            Some("cd -- \"$BECKWELL_CWD\" && codex --dangerously-bypass-approvals-and-sandbox".to_string())
         );
-        assert_eq!(pty_initial_input(&local, Agent::Shell, Some("echo hi"), None), Some("echo hi".to_string()));
+        assert_eq!(pty_initial_input(&local, Agent::Shell, Some("echo hi"), false), Some("echo hi".to_string()));
     }
 
     #[test]
@@ -908,29 +912,31 @@ mod tests {
         let remote = kubernetes_target();
 
         // Act / Assert
-        assert_eq!(pty_initial_input(&local, Agent::Shell, Some("echo hi"), None), Some("echo hi".to_string()));
-        assert_eq!(pty_initial_input(&local, Agent::Shell, None, None), None);
-        assert_eq!(pty_initial_input(&local, Agent::Claude, Some("echo hi"), None), Some("claude".to_string()));
-        assert_eq!(pty_initial_input(&remote, Agent::Codex, Some("echo hi"), None), None);
-        assert_eq!(pty_initial_input(&remote, Agent::Shell, Some("echo hi"), None), None);
+        assert_eq!(pty_initial_input(&local, Agent::Shell, Some("echo hi"), false), Some("echo hi".to_string()));
+        assert_eq!(pty_initial_input(&local, Agent::Shell, None, false), None);
+        assert_eq!(pty_initial_input(&local, Agent::Claude, Some("echo hi"), false), Some("claude".to_string()));
+        assert_eq!(pty_initial_input(&remote, Agent::Codex, Some("echo hi"), true), None);
+        assert_eq!(pty_initial_input(&remote, Agent::Shell, Some("echo hi"), true), None);
     }
 
     #[test]
     fn pty_initial_input_restores_explicit_directory_before_agent() {
-        // Arrange: rc ファイルが移動した後のシェルを再現する
+        // Arrange: rc ファイルが移動した後のシェルを再現する。ディレクトリ名には、打ち込むと行エディタが
+        // 編集キーとして解釈する制御文字 (Ctrl-U) を含める
         let local = Target::local(None);
-        let directory = std::env::temp_dir().canonicalize().unwrap();
-        let directory = directory.to_str().unwrap();
+        let directory = std::env::temp_dir().canonicalize().unwrap().join(format!("beckwell-cd-\u{15}touch pwned #-{}", std::process::id()));
+        std::fs::create_dir_all(&directory).unwrap();
 
         // Act: エージェントの代わりに pwd を実行する
-        let input = pty_initial_input(&local, Agent::Shell, Some("pwd"), Some(directory)).unwrap();
-        let output = Command::new("/bin/sh").args(["-c", &input]).current_dir("/").output().unwrap();
+        let input = pty_initial_input(&local, Agent::Shell, Some("pwd"), true).unwrap();
+        let output = Command::new("/bin/sh").args(["-c", &input]).env(CWD_ENV, &directory).current_dir("/").output().unwrap();
+        let _ = std::fs::remove_dir(&directory);
 
-        // Assert
+        // Assert: ディレクトリ名は打ち込む文字に含まれない
         assert!(output.status.success());
-        assert_eq!(String::from_utf8_lossy(&output.stdout).trim(), directory);
-        assert_eq!(pty_initial_input(&local, Agent::Codex, None, Some("/a b")), Some("cd -- '/a b' && codex".to_string()));
-        assert_eq!(pty_initial_input(&local, Agent::Shell, None, Some("/a b")), Some("cd -- '/a b'".to_string()));
+        assert_eq!(String::from_utf8_lossy(&output.stdout).trim_end_matches('\n'), directory.to_str().unwrap());
+        assert!(!input.contains("pwned"));
+        assert_eq!(pty_initial_input(&local, Agent::Codex, None, true), Some("cd -- \"$BECKWELL_CWD\" && codex".to_string()));
     }
 
     #[test]

@@ -2,10 +2,13 @@
   import { onMount, onDestroy } from 'svelte';
   import { invoke } from '@tauri-apps/api/core';
   import { listen, type UnlistenFn } from '@tauri-apps/api/event';
-  import { getCurrentWindow } from '@tauri-apps/api/window';
+  import { currentMonitor, getCurrentWindow, PhysicalPosition, PhysicalSize } from '@tauri-apps/api/window';
   import { TerminalSession, TERMINAL_BG_COLOR } from '$lib/terminal-session';
   import { showWindowAfterFirstPaint } from '$lib/show-window';
   import ChatTab from '$lib/ChatTab.svelte';
+  import SideTerminal from '$lib/SideTerminal.svelte';
+  import TerminalIcon from '$lib/TerminalIcon.svelte';
+  import { clampPaneWidth, planSidePane, restoredWindow, splitPaneWidth, type Rect } from '$lib/side-terminal';
   import { quotePath } from '$lib/chat/attachments';
   import NewTab from '$lib/NewTab.svelte';
   import { DEFAULT_TAB_SPEC, LOCAL_TARGET, normalizeTabSpec, type Agent, type TabSpec, type TargetInfo } from '$lib/tab-spec';
@@ -19,13 +22,17 @@
   // presetMessage はチャットタブの入力欄に最初から入れておく文字 (コマンドラインの --preset-message)
   // waiting はチャットタブが権限確認や質問の返事を待っている間 (タブバーに印を出し、色を変える)
   // resume / notes は別の接続先から移してきたチャットタブが、続きから始めるセッションの ID と最初に出す注記
-  type TabInfo = { id: number; title: string; kind: TabKind; target: string; agent: ChatAgent; presetMessage?: string; cwd?: string; waiting?: boolean; resume?: string; notes?: TransferNote[]; model?: string; persistent?: boolean };
+  // side はタブの右に開いたサブターミナル (shellId は start_shell の ID、width は区画の幅)。開いているかはタブごと
+  type SideInfo = { shellId: number; generation: number; cwd: string | null; width: number };
+  type TabInfo = { id: number; title: string; kind: TabKind; target: string; agent: ChatAgent; presetMessage?: string; cwd?: string; waiting?: boolean; resume?: string; notes?: TransferNote[]; model?: string; persistent?: boolean; side?: SideInfo };
   // コマンドラインから開くよう求められたタブ (Rust の cli::TabRequest)
   type CliTabRequest = TabSpec & { message: string | null; cwd: string | null };
   // startPromise: start_shell が登録を終える前に close_shell を送ると空振りして孤児 PTY が残るため、閉じる時に待つ
   type TerminalResources = { terminal: TerminalSession; editorSession: any; startPromise: Promise<void> };
 
   let terminalHost: HTMLDivElement;
+  // タブの中身を置く左の列 (サブターミナルを除いた幅)
+  let mainElement: HTMLDivElement;
   let editorElement: HTMLDivElement;
   let ace: any;
   let editor: any;
@@ -34,6 +41,7 @@
 
   let tabs = $state<TabInfo[]>([]);
   let activeTabId = $state<number | null>(null);
+  const activeTab = $derived(tabs.find((t) => t.id === activeTabId));
   // ACE・イベント購読・reset_shells / agent_reset が終わるまでタブを作らせない
   let ready = $state(false);
   let destroyed = false;
@@ -61,6 +69,8 @@
     const index = replaceId === undefined ? -1 : tabs.findIndex((t) => t.id === replaceId);
     if (index === -1) tabs.push(tab);
     else tabs.splice(index, 1, tab);
+    // 入れ替えたタブ (Move… の元のタブ) のサブターミナルは破棄されるので、それで広げたウィンドウを戻す
+    if (replaceId !== undefined) void restoreWidening(replaceId);
     activateTab(tab.id);
   }
 
@@ -98,7 +108,8 @@
     const startPromise = terminal.start(shellGeneration, target, agent, cwd);
     terminalResources.set(id, { terminal, editorSession, startPromise });
     // ID は単調増加なので、閉じたタブの番号が再利用されず表示名が重複しない
-    addTab({ id, title: target === LOCAL_TARGET ? `Tab ${id}` : target, kind: 'terminal', target, agent: 'claude' }, replaceId);
+    // cwd はサブターミナルを開く時に使う (シェルが今いるディレクトリを読めない時)
+    addTab({ id, title: target === LOCAL_TARGET ? `Tab ${id}` : target, kind: 'terminal', target, agent: 'claude', cwd }, replaceId);
 
     try {
       await terminal.open({
@@ -116,6 +127,130 @@
       // 登録まで済んでから失敗した場合に備えて、Rust 側も片付ける (未登録なら何もしない)
       startPromise.catch(() => {}).then(() => invoke('close_shell', { id }));
     }
+  }
+
+  async function windowRect(): Promise<Rect> {
+    const appWindow = getCurrentWindow();
+    const [position, size] = await Promise.all([appWindow.outerPosition(), appWindow.outerSize()]);
+    return { x: position.x, y: position.y, width: size.width, height: size.height };
+  }
+
+  // ウィンドウの外寸 (タイトルバーを含む) を rect にする。setSize は内寸を取るので、外寸との差を引いて渡す。
+  // 縮める時は先に縮めてから動かす (広いまま動かすと画面の外にはみ出し、OS に位置を寄せられる)
+  async function setWindowRect(rect: Rect) {
+    const appWindow = getCurrentWindow();
+    const [outer, inner] = await Promise.all([appWindow.outerSize(), appWindow.innerSize()]);
+    const move = () => appWindow.setPosition(new PhysicalPosition(rect.x, rect.y));
+    const resize = () => appWindow.setSize(new PhysicalSize(rect.width - (outer.width - inner.width), rect.height - (outer.height - inner.height)));
+    if (rect.width < outer.width) {
+      await resize();
+      await move();
+    } else {
+      await move();
+      await resize();
+    }
+  }
+
+  // ウィンドウを広げる処理と戻す処理は、この列で 1 つずつ行う (別のタブから続けて開いた時や、閉じてすぐ開いた時に、
+  // 前の処理の途中のウィンドウの大きさを読んで、広げる・戻す先を誤らないように)
+  let windowQueue: Promise<unknown> = Promise.resolve();
+  function serializeWindow<T>(task: () => Promise<T>): Promise<T> {
+    const next = windowQueue.catch(() => {}).then(task);
+    windowQueue = next;
+    return next;
+  }
+
+  // 開いている途中のタブ (ウィンドウを広げ終えるまで side を入れないので、二重に開かないよう別に覚える)
+  const openingSide = new Set<number>();
+  // サブターミナルのためにウィンドウを広げたタブと、広げる前と後のウィンドウ。広げるのは 1 つのタブぶんだけで、
+  // 広げている間にほかのタブで開いた時は、広げずに分ける。広げたタブのサブターミナルを閉じた時 (タブごと閉じた時、
+  // Move… で入れ替えた時も) に戻す
+  let widening: { tabId: number; original: Rect; applied: Rect } | null = null;
+
+  // タブの右にサブターミナルを開く (チャットタブとターミナルタブ)。cwd が undefined の時は、ターミナルタブの
+  // シェルが今いるディレクトリ (ローカルだけ) か、開いた時のディレクトリ
+  async function openSideTerminal(tabId: number, cwd?: string | null) {
+    const tab = tabs.find((t) => t.id === tabId);
+    if (!ready || !tab || tab.side || openingSide.has(tabId)) return;
+    openingSide.add(tabId);
+    const shellId = nextTabId++;
+    let width = splitPaneWidth(mainElement.clientWidth);
+    try {
+      if (cwd === undefined) {
+        cwd = (await invoke<string | null>('shell_cwd', { id: tabId }).catch(() => null)) ?? tab.cwd ?? null;
+      }
+      width = await serializeWindow(async () => {
+        const contentWidth = mainElement.clientWidth;
+        const appWindow = getCurrentWindow();
+        const [original, monitor, scale, maximized, fullscreen] = await Promise.all([
+          windowRect(),
+          currentMonitor(),
+          appWindow.scaleFactor(),
+          appWindow.isMaximized(),
+          appWindow.isFullscreen(),
+        ]);
+        // 最大化・全画面のウィンドウは広げられないので分ける
+        if (widening || !monitor || maximized || fullscreen || !tabs.some((t) => t.id === tabId)) return splitPaneWidth(contentWidth);
+        const { position, size } = monitor.workArea;
+        const plan = planSidePane(original, { x: position.x, y: position.y, width: size.width, height: size.height }, contentWidth, scale);
+        if (plan.kind === 'widen') {
+          await setWindowRect(plan.window);
+          // OS が大きさを調整することがあるので、実際の大きさを覚える
+          widening = { tabId, original, applied: await windowRect() };
+        }
+        return plan.paneWidth;
+      });
+    } catch (e) {
+      console.warn('Could not resize the window for the terminal:', e);
+    } finally {
+      openingSide.delete(tabId);
+    }
+    const latest = tabs.find((t) => t.id === tabId);
+    if (!latest) {
+      void restoreWidening(tabId);
+      return;
+    }
+    latest.side = { shellId, generation: shellGeneration, cwd: cwd ?? null, width };
+  }
+
+  // tabId がウィンドウを広げたタブなら、ウィンドウを元に戻す (利用者が大きさを変えていれば戻さない)
+  function restoreWidening(tabId: number): Promise<void> {
+    return serializeWindow(async () => {
+      if (widening?.tabId !== tabId) return;
+      const { original, applied } = widening;
+      widening = null;
+      const next = restoredWindow(original, applied, await windowRect());
+      if (next) await setWindowRect(next);
+    }).catch((e) => console.warn('Could not restore the window size:', e));
+  }
+
+  function closeSideTerminal(tabId: number) {
+    const tab = tabs.find((t) => t.id === tabId);
+    if (!tab?.side) return;
+    tab.side = undefined;
+    void restoreWidening(tabId);
+  }
+
+  // 境をドラッグしてサブターミナルの幅を変える
+  function startSideResize(event: PointerEvent, tabId: number) {
+    const handle = event.currentTarget as HTMLElement;
+    const row = handle.parentElement;
+    if (!row) return;
+    event.preventDefault();
+    handle.setPointerCapture(event.pointerId);
+    const bounds = row.getBoundingClientRect();
+    const move = (e: PointerEvent) => {
+      const tab = tabs.find((t) => t.id === tabId);
+      if (tab?.side) tab.side.width = clampPaneWidth(bounds.right - e.clientX, bounds.width);
+    };
+    const end = () => {
+      handle.removeEventListener('pointermove', move);
+      handle.removeEventListener('pointerup', end);
+      handle.removeEventListener('pointercancel', end);
+    };
+    handle.addEventListener('pointermove', move);
+    handle.addEventListener('pointerup', end);
+    handle.addEventListener('pointercancel', end);
   }
 
   function openCliRequest(request: CliTabRequest) {
@@ -171,6 +306,7 @@
     if (index === -1) return;
 
     tabs.splice(index, 1);
+    void restoreWidening(id);
     const resources = terminalResources.get(id);
     terminalResources.delete(id);
     delete chatTabs[id];
@@ -451,36 +587,87 @@
   <!-- ターミナルと入力エリアは常に同じ大きさで置いたままにし、チャットタブと新規タブの画面はその上に重ねる。
        前面のタブの種類で入力エリアを出し入れすると、裏にあるターミナルの cols / rows が変わってしまう。
        重ねる側に z-index が要るのは、ACE のガター (z-index: 4) が上に透けて出るため -->
-  <div class="relative flex flex-col flex-1 min-h-0">
-    <div class="relative flex-1 overflow-hidden" style="background-color: {TERMINAL_BG_COLOR};" bind:this={terminalHost}></div>
-    <div class="h-[100px] shrink-0 border-t border-[#444]" bind:this={editorElement}></div>
-    {#each tabs as tab (tab.id)}
-      {#if tab.kind === 'launcher'}
-        <NewTab active={tab.id === activeTabId} onOpen={(spec) => openTab(spec, tab.id)} />
-      {:else if tab.kind === 'chat'}
-        <ChatTab
-          bind:this={chatTabs[tab.id]}
-          active={tab.id === activeTabId}
-          target={tab.target}
-          agent={tab.agent}
-          presetMessage={tab.presetMessage}
-          initialCwd={tab.cwd}
-          initialResume={tab.resume}
-          initialNotes={tab.notes}
-          initialModel={tab.model}
-          persistent={tab.persistent ?? false}
-          generation={agentGeneration}
-          allocateProcessId={() => nextAgentProcessId++}
-          onTitleChange={(title) => setTabTitle(tab.id, title)}
-          onWaitingChange={(waiting) => setTabWaiting(tab.id, waiting)}
-          onMoveSession={(move) => createChatTab(move.target, 'claude', tab.id, move.message, move.cwd || undefined, move.resume, move.notes, move.model)}
-        />
+  <div class="flex flex-1 min-h-0">
+    <div class="relative flex flex-col flex-1 min-w-0" bind:this={mainElement}>
+      <div class="relative flex-1 overflow-hidden" style="background-color: {TERMINAL_BG_COLOR};" bind:this={terminalHost}></div>
+      <div class="h-[100px] shrink-0 border-t border-[#444]" bind:this={editorElement}></div>
+      {#if activeTab?.kind === 'terminal' && !activeTab.side}
+        {@const tabId = activeTab.id}
+        <!-- ターミナルタブにはヘッダーが無いので、サブターミナルを開くボタンを右上に重ねる (邪魔にならないよう半透明) -->
+        <button
+          type="button"
+          class="absolute top-2 right-5 z-10 flex items-center justify-center w-8 h-7 rounded bg-[#333] text-[#eee] opacity-40 hover:opacity-100 transition-opacity"
+          title="Open a terminal beside this one"
+          aria-label="Open a terminal"
+          onclick={() => openSideTerminal(tabId)}
+          data-annotate="open-side-terminal"
+        ><TerminalIcon /></button>
       {/if}
-    {/each}
-    {#if ready && tabs.length === 0}
-      <!-- タブが 1 つも無い時は、新規タブの画面と同じものを出す (タブバーには何も出さない)。
-           ここで Open したタブは末尾に足す -->
-      <NewTab active={true} onOpen={(spec) => openTab(spec)} />
+      {#each tabs as tab (tab.id)}
+        {#if tab.kind === 'launcher'}
+          <NewTab active={tab.id === activeTabId} onOpen={(spec) => openTab(spec, tab.id)} />
+        {:else if tab.kind === 'chat'}
+          <ChatTab
+            bind:this={chatTabs[tab.id]}
+            active={tab.id === activeTabId}
+            target={tab.target}
+            agent={tab.agent}
+            presetMessage={tab.presetMessage}
+            initialCwd={tab.cwd}
+            initialResume={tab.resume}
+            initialNotes={tab.notes}
+            initialModel={tab.model}
+            persistent={tab.persistent ?? false}
+            generation={agentGeneration}
+            allocateProcessId={() => nextAgentProcessId++}
+            onTitleChange={(title) => setTabTitle(tab.id, title)}
+            onWaitingChange={(waiting) => setTabWaiting(tab.id, waiting)}
+            onMoveSession={(move) => createChatTab(move.target, 'claude', tab.id, move.message, move.cwd || undefined, move.resume, move.notes, move.model)}
+            terminalOpen={tab.side !== undefined}
+            onToggleTerminal={(cwd) => (tab.side ? closeSideTerminal(tab.id) : openSideTerminal(tab.id, cwd))}
+          />
+        {/if}
+      {/each}
+      {#if ready && tabs.length === 0}
+        <!-- タブが 1 つも無い時は、新規タブの画面と同じものを出す (タブバーには何も出さない)。
+             ここで Open したタブは末尾に足す -->
+        <NewTab active={true} onOpen={(spec) => openTab(spec)} />
+      {/if}
+    </div>
+    {#if activeTab?.side}
+      {@const tabId = activeTab.id}
+      <!-- svelte-ignore a11y_no_static_element_interactions -->
+      <div
+        class="w-1 shrink-0 cursor-col-resize bg-[#333] hover:bg-[#666]"
+        onpointerdown={(event) => startSideResize(event, tabId)}
+        data-annotate="side-terminal-divider"
+      ></div>
     {/if}
+    <!-- 全タブのサブターミナルを置く列。幅は前面のタブのもの。裏のタブのサブターミナルは自分の幅のまま隠す
+         (列の幅に合わせると、タブを切り替えるたびに cols が変わる) -->
+    <div
+      class="relative shrink-0 overflow-hidden"
+      style:width="{activeTab?.side?.width ?? 0}px"
+      style:max-width="calc(100% - 320px)"
+    >
+      {#each tabs as tab (tab.id)}
+        {#if tab.side}
+          <div
+            class="absolute inset-y-0 left-0"
+            style:width={tab.id === activeTabId ? '100%' : `${tab.side.width}px`}
+            style:visibility={tab.id === activeTabId ? 'visible' : 'hidden'}
+          >
+            <SideTerminal
+              id={tab.side.shellId}
+              target={tab.target}
+              cwd={tab.side.cwd}
+              generation={tab.side.generation}
+              active={tab.id === activeTabId}
+              onClose={() => closeSideTerminal(tab.id)}
+            />
+          </div>
+        {/if}
+      {/each}
+    </div>
   </div>
 </div>
