@@ -227,7 +227,8 @@ exit 0
 // 最初のメッセージの行 (あれば) で出す。最後に出力した時刻の新しい順。
 // 起動時刻が合わないのに PID が生きている時は、消さずに一覧から外すだけにする。照合を誤った時に、
 // 動いている claude のディレクトリを消すと、一覧にも出ず止める手段も無い claude が残るため。
-// pid がまだ無いディレクトリは起動の途中なので触らない。中継が繋いでいるものも、その中継が片付けるので触らない
+// pid がまだ無いディレクトリは起動の途中なので触らない。中継が繋いでいるもの (lock を握って再生している途中を含む) も、
+// その中継が片付けるので触らない
 // (中継は claude の終わりに気づいてから、最後の出力を流し切るまで待つ。その間に消すと最後の応答が届かない)
 const LIST_SCRIPT: &str = r#"cd "$root" 2>/dev/null || exit 0
 for s in *; do
@@ -235,6 +236,8 @@ for s in *; do
   alive "$s" && continue
   kill -0 "$ap" 2>/dev/null && continue
   relaying "$s" "$s" && continue
+  # 繋いでいる途中 (再生の間は attach がまだ無い) か、終了の途中
+  lo=$(readlink "$s/lock" 2>/dev/null) && owned "$lo" && continue
   detach "$s"
   rm -rf "$s"
 done
@@ -1062,6 +1065,33 @@ mod tests {
         drop(second.stdin.take());
         let _ = run(&home, STOP_SCRIPT, &[id, "all"]);
         let _ = second.wait();
+        cleanup(&home);
+    }
+
+    #[test]
+    fn list_leaves_a_session_whose_lock_is_held_by_a_live_process() {
+        // Arrange: claude は終わっているが、繋ぐ途中の中継 (再生中で attach がまだ無い) が lock を握っている
+        let home = temp_home("list-lock");
+        let directory = home.join(".beckwell/sessions/0f1e2d3c-aaaa-bbbb-cccc-000000000016");
+        std::fs::create_dir_all(&directory).unwrap();
+        std::fs::write(directory.join("out.jsonl"), "{\"type\":\"result\"}\n").unwrap();
+        let mut ended = Command::new("true").spawn().unwrap();
+        let _ = ended.wait();
+        record_pid(&home, &directory, ended.id());
+        let mut holder = Command::new(fake_claude_sleep(&home)).arg("30").spawn().unwrap();
+        let started = String::from_utf8(run(&home, "started \"$1\"", &[&holder.id().to_string()]).stdout).unwrap();
+        std::os::unix::fs::symlink(format!("{}:{}", holder.id(), started.trim()), directory.join("lock")).unwrap();
+
+        // Act
+        run(&home, &LIST_SCRIPT.replace("MAX", "4000"), &[]);
+        let kept = directory.join("out.jsonl").exists();
+        let _ = holder.kill();
+        let _ = holder.wait();
+        run(&home, &LIST_SCRIPT.replace("MAX", "4000"), &[]);
+
+        // Assert: 握っている間は残し、放した (握った sh が終わった) 後は片付ける
+        assert!(kept);
+        assert!(!directory.exists());
         cleanup(&home);
     }
 
