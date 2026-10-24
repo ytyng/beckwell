@@ -10,13 +10,13 @@ function escapeHtml(text: string): string {
 const marked = new Marked({ gfm: true, breaks: true });
 
 const DETAILS_OPEN = /^ {0,3}<details\b[^>\n]*>/i;
-// 引用 (>) やリストの中で行頭にあるものも、入れ子のブロックになるので数える
-const LINE_DETAILS_OPEN = /^(?:[ \t]*>)*[ \t]*<details\b[^>\n]*>/i;
+const LINE_DETAILS_OPEN = /^<details\b[^>\n]*>/i;
 const DETAILS_CLOSE = /<\/details\s*>/gi;
 const FENCE_OPEN = /^ {0,3}(`{3,}|~{3,})/;
 const FENCE_CLOSE = /^ {0,3}(`{3,}|~{3,})[ \t]*$/;
 const CODE_SPAN = /(`+).*?\1/g;
-const QUOTE_PREFIX = /^(?:[ \t]*> ?)+/;
+// 引用 (>) とリストの印。本文の lexer はこれを外してから中身を読むので、その後ろの <details> やフェンスも行頭として扱う
+const BLOCK_PREFIX = /^(?:[ \t]*(?:>|(?:[-*+]|\d{1,9}[.)])(?=[ \t])))*[ \t]*/;
 
 // 入れ子は 1 段ごとに中身を走査し直すので、段数を抑える。超えた分の <details> は文字のまま
 const MAX_DETAILS_DEPTH = 8;
@@ -33,19 +33,19 @@ function findDetailsBlock(src: string): { raw: string; body: string } | null {
     const newline = src.indexOf('\n', start);
     const end = newline === -1 ? src.length : newline;
     const line = src.slice(start, end);
-    // 引用の中のフェンスも、> を外せばフェンスとして読める
-    const unquoted = line.replace(QUOTE_PREFIX, '');
+    const prefix = BLOCK_PREFIX.exec(line)?.[0].length ?? 0;
+    const content = line.slice(prefix);
     if (fence) {
-      const marker = FENCE_CLOSE.exec(unquoted)?.[1];
+      const marker = FENCE_CLOSE.exec(content)?.[1];
       if (marker && marker[0] === fence[0] && marker.length >= fence.length) fence = '';
     } else {
-      fence = FENCE_OPEN.exec(unquoted)?.[1] ?? '';
+      fence = FENCE_OPEN.exec(content)?.[1] ?? '';
       if (!fence) {
         // 一致した位置をそのまま src の位置に使えるよう、コードスパンは同じ長さの空白にする
         const text = line.replace(CODE_SPAN, (span) => ' '.repeat(span.length));
-        const lineOpen = LINE_DETAILS_OPEN.exec(text);
+        const lineOpen = LINE_DETAILS_OPEN.exec(text.slice(prefix));
         if (lineOpen) depth++;
-        DETAILS_CLOSE.lastIndex = lineOpen ? lineOpen[0].length : 0;
+        DETAILS_CLOSE.lastIndex = lineOpen ? prefix + lineOpen[0].length : 0;
         for (let m = DETAILS_CLOSE.exec(text); m; m = DETAILS_CLOSE.exec(text)) {
           if (--depth > 0) continue;
           const close = start + m.index;

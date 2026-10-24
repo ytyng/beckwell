@@ -80,6 +80,20 @@ describe('renderMarkdown', () => {
     expect(dom.querySelector(':scope > p:last-child')?.textContent).toBe('after');
   });
 
+  it('counts a <details> nested in a list item so that its close does not end the outer block', () => {
+    // Arrange
+    const text = '<details>\n\n- <details>\n  inner\n  </details>\n\nstill outer\n</details>\n\nafter';
+
+    // Act
+    const dom = parse(renderMarkdown(text));
+
+    // Assert
+    const outer = dom.querySelector(':scope > div.details');
+    expect(outer?.querySelector('li > div.details')?.textContent?.trim()).toBe('inner');
+    expect(outer?.querySelector(':scope > p')?.textContent).toBe('still outer');
+    expect(dom.querySelector(':scope > p:last-child')?.textContent).toBe('after');
+  });
+
   it('ignores <details> tags inside a code fence in a blockquote', () => {
     // Arrange
     const text = '<details>\n\n> ```html\n> </details>\n> ```\n\nstill outer\n</details>\n\nafter';
