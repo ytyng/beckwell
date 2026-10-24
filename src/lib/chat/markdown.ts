@@ -16,6 +16,7 @@ const DETAILS_CLOSE = /<\/details\s*>/gi;
 const FENCE_OPEN = /^ {0,3}(`{3,}|~{3,})/;
 const FENCE_CLOSE = /^ {0,3}(`{3,}|~{3,})[ \t]*$/;
 const CODE_SPAN = /(`+).*?\1/g;
+const QUOTE_PREFIX = /^(?:[ \t]*> ?)+/;
 
 // 入れ子は 1 段ごとに中身を走査し直すので、段数を抑える。超えた分の <details> は文字のまま
 const MAX_DETAILS_DEPTH = 8;
@@ -32,11 +33,13 @@ function findDetailsBlock(src: string): { raw: string; body: string } | null {
     const newline = src.indexOf('\n', start);
     const end = newline === -1 ? src.length : newline;
     const line = src.slice(start, end);
+    // 引用の中のフェンスも、> を外せばフェンスとして読める
+    const unquoted = line.replace(QUOTE_PREFIX, '');
     if (fence) {
-      const marker = FENCE_CLOSE.exec(line)?.[1];
+      const marker = FENCE_CLOSE.exec(unquoted)?.[1];
       if (marker && marker[0] === fence[0] && marker.length >= fence.length) fence = '';
     } else {
-      fence = FENCE_OPEN.exec(line)?.[1] ?? '';
+      fence = FENCE_OPEN.exec(unquoted)?.[1] ?? '';
       if (!fence) {
         // 一致した位置をそのまま src の位置に使えるよう、コードスパンは同じ長さの空白にする
         const text = line.replace(CODE_SPAN, (span) => ' '.repeat(span.length));

@@ -80,6 +80,20 @@ describe('renderMarkdown', () => {
     expect(dom.querySelector(':scope > p:last-child')?.textContent).toBe('after');
   });
 
+  it('ignores <details> tags inside a code fence in a blockquote', () => {
+    // Arrange
+    const text = '<details>\n\n> ```html\n> </details>\n> ```\n\nstill outer\n</details>\n\nafter';
+
+    // Act
+    const dom = parse(renderMarkdown(text));
+
+    // Assert
+    const outer = dom.querySelector(':scope > div.details');
+    expect(outer?.querySelector('blockquote pre code')?.textContent).toBe('</details>\n');
+    expect(outer?.querySelector(':scope > p')?.textContent).toBe('still outer');
+    expect(dom.querySelector(':scope > p:last-child')?.textContent).toBe('after');
+  });
+
   it('does not take a <details> tag that spans lines as a block', () => {
     // Arrange
     const text = '<details\nopen>\n<details>inner</details>\nrest';
