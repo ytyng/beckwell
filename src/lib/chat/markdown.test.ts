@@ -134,6 +134,20 @@ describe('renderMarkdown', () => {
     expect(dom.querySelector(':scope > p:last-child')?.textContent).toBe('after');
   });
 
+  it('does not open a code span with an escaped backtick', () => {
+    // Arrange
+    const text = '<details>\n\nUse \\` literally, and `</details>` as code.\n\nstill outer\n</details>\n\nafter';
+
+    // Act
+    const dom = parse(renderMarkdown(text));
+
+    // Assert
+    const outer = dom.querySelector(':scope > div.details');
+    expect(outer?.querySelector('p code')?.textContent).toBe('</details>');
+    expect(outer?.querySelector(':scope > p:last-child')?.textContent).toBe('still outer');
+    expect(dom.querySelector(':scope > p:last-child')?.textContent).toBe('after');
+  });
+
   it('keeps the indentation of the first line of the body', () => {
     // Arrange
     const text = '<details>\n<summary>x</summary>\n\n    const answer = 42;\n</details>';

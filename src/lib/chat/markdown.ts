@@ -18,15 +18,18 @@ const FENCE_CLOSE = /^ {0,3}(`{3,}|~{3,})[ \t]*$/;
 const BLOCK_PREFIX = /^(?:[ \t]*(?:>|(?:[-*+]|\d{1,9}[.)])(?=[ \t])))*[ \t]*/;
 
 // コードスパンを同じ長さの空白にする (一致した位置をそのまま元の行の位置に使えるように)。
-// コードスパンは、同じ長さのバッククォートの並びで閉じる。長さの違う並びは中身の一部
+// コードスパンは、同じ長さのバッククォートの並びで閉じる。長さの違う並びは中身の一部。
+// 開く側の並びの先頭が \ でエスケープされていれば、その 1 文字は文字のまま (閉じる側の \ はコードの中なので効かない)
 function maskCodeSpans(line: string): string {
   const runs = [...line.matchAll(/`+/g)];
   let masked = line;
   for (let i = 0; i < runs.length; i++) {
-    const length = runs[i][0].length;
+    const escaped = (/\\*$/.exec(line.slice(0, runs[i].index))?.[0].length ?? 0) % 2 === 1;
+    const length = runs[i][0].length - (escaped ? 1 : 0);
+    if (!length) continue;
     const j = runs.findIndex((run, k) => k > i && run[0].length === length);
     if (j === -1) continue;
-    const from = runs[i].index;
+    const from = runs[i].index + (escaped ? 1 : 0);
     const to = runs[j].index + length;
     masked = masked.slice(0, from) + ' '.repeat(to - from) + masked.slice(to);
     i = j;
