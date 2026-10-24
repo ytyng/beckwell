@@ -9,7 +9,111 @@ function escapeHtml(text: string): string {
 // 端末と同じく、1 つの改行をそのまま改行として見せる (breaks)
 const marked = new Marked({ gfm: true, breaks: true });
 
+const DETAILS_OPEN = /^ {0,3}<details\b[^>\n]*>/i;
+const LINE_DETAILS_OPEN = /^<details\b[^>\n]*>/i;
+const DETAILS_CLOSE = /<\/details\s*>/gi;
+const FENCE_OPEN = /^ {0,3}(`{3,}|~{3,})/;
+const FENCE_CLOSE = /^ {0,3}(`{3,}|~{3,})[ \t]*$/;
+// 引用 (>) とリストの印。本文の lexer はこれを外してから中身を読むので、その後ろの <details> やフェンスも行頭として扱う
+const BLOCK_PREFIX = /^(?:[ \t]*(?:>|(?:[-*+]|\d{1,9}[.)])(?=[ \t])))*[ \t]*/;
+
+// コードスパンを同じ長さの空白にする (一致した位置をそのまま元の行の位置に使えるように)。
+// コードスパンは、同じ長さのバッククォートの並びで閉じる。長さの違う並びは中身の一部。
+// 開く側の並びの先頭が \ でエスケープされていれば、その 1 文字は文字のまま (閉じる側の \ はコードの中なので効かない)
+function maskCodeSpans(line: string): string {
+  const runs = [...line.matchAll(/`+/g)];
+  let masked = line;
+  for (let i = 0; i < runs.length; i++) {
+    const escaped = (/\\*$/.exec(line.slice(0, runs[i].index))?.[0].length ?? 0) % 2 === 1;
+    const length = runs[i][0].length - (escaped ? 1 : 0);
+    if (!length) continue;
+    const j = runs.findIndex((run, k) => k > i && run[0].length === length);
+    if (j === -1) continue;
+    const from = runs[i].index + (escaped ? 1 : 0);
+    const to = runs[j].index + length;
+    masked = masked.slice(0, from) + ' '.repeat(to - from) + masked.slice(to);
+    i = j;
+  }
+  return masked;
+}
+
+// 入れ子は 1 段ごとに中身を走査し直すので、段数を抑える。超えた分の <details> は文字のまま
+const MAX_DETAILS_DEPTH = 8;
+let detailsDepth = 0;
+
+// 行頭の <details> から、対応する </details> まで。閉じていなければ (ストリーミング中) 末尾まで。
+// 本文のコード (フェンス・コードスパン) の中のタグは数えない。開くタグは、ブロックになる行頭のものだけを数える
+function findDetailsBlock(src: string): { raw: string; body: string } | null {
+  const open = DETAILS_OPEN.exec(src);
+  if (!open) return null;
+  let depth = 0;
+  let fence = '';
+  for (let start = 0; start < src.length; ) {
+    const newline = src.indexOf('\n', start);
+    const end = newline === -1 ? src.length : newline;
+    const line = src.slice(start, end);
+    const prefix = BLOCK_PREFIX.exec(line)?.[0].length ?? 0;
+    const content = line.slice(prefix);
+    if (fence) {
+      const marker = FENCE_CLOSE.exec(content)?.[1];
+      if (marker && marker[0] === fence[0] && marker.length >= fence.length) fence = '';
+    } else {
+      fence = FENCE_OPEN.exec(content)?.[1] ?? '';
+      if (!fence) {
+        const text = maskCodeSpans(line);
+        const lineOpen = LINE_DETAILS_OPEN.exec(text.slice(prefix));
+        if (lineOpen) depth++;
+        DETAILS_CLOSE.lastIndex = lineOpen ? prefix + lineOpen[0].length : 0;
+        for (let m = DETAILS_CLOSE.exec(text); m; m = DETAILS_CLOSE.exec(text)) {
+          if (--depth > 0) continue;
+          const close = start + m.index;
+          return { raw: src.slice(0, close + m[0].length), body: src.slice(open[0].length, close) };
+        }
+      }
+    }
+    start = end + 1;
+  }
+  return { raw: src, body: src.slice(open[0].length) };
+}
+
+// <details> / <summary> は折りたたまずに、枠と見出しを付けた div にする。ほかの HTML タグと同じく文字として見せると、
+// エージェントが補足を <details> で書いた時に読みにくい。中身は Markdown として解釈する
 marked.use({
+  extensions: [
+    {
+      name: 'details',
+      level: 'block',
+      // marked は段落の 2 文字目以降を渡してくるので、先頭の位置は行頭ではない。改行の直後だけを候補にする
+      start(src) {
+        const index = /\n {0,3}<details\b/i.exec(src)?.index;
+        return index === undefined ? undefined : index + 1;
+      },
+      tokenizer(src) {
+        if (detailsDepth >= MAX_DETAILS_DEPTH) return undefined;
+        const block = findDetailsBlock(src);
+        if (!block) return undefined;
+        const summary = /^\s*<summary\b[^>]*>([\s\S]*?)<\/summary>/i.exec(block.body);
+        const body = summary ? block.body.slice(summary[0].length) : block.body;
+        const token = { type: 'details', raw: block.raw, summaryTokens: [], tokens: [] };
+        if (summary) this.lexer.inline(summary[1].trim(), token.summaryTokens);
+        detailsDepth++;
+        try {
+          // 先頭の空行だけを落とす。trim だと最初の行の字下げ (インデントのコードブロック) も消える
+          this.lexer.blockTokens(body.replace(/^\s*\n/, '').trimEnd(), token.tokens);
+        } finally {
+          detailsDepth--;
+        }
+        return token;
+      },
+      renderer(token) {
+        const summary = token.summaryTokens.length
+          ? `<div class="summary">${this.parser.parseInline(token.summaryTokens)}</div>`
+          : '';
+        return `<div class="details">${summary}${this.parser.parse(token.tokens ?? [])}</div>\n`;
+      },
+      childTokens: ['summaryTokens', 'tokens'],
+    },
+  ],
   renderer: {
     // 本文中の HTML タグは文字として見せる。エージェントが HTML の書き方を説明する時に、タグが消えると読めない
     html({ text }) {
@@ -33,7 +137,7 @@ const SANITIZE_OPTIONS = {
   ALLOWED_TAGS: [
     'p', 'br', 'hr', 'strong', 'em', 'del', 'code', 'pre', 'blockquote',
     'ul', 'ol', 'li', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'a',
-    'table', 'thead', 'tbody', 'tr', 'th', 'td', 'input',
+    'table', 'thead', 'tbody', 'tr', 'th', 'td', 'input', 'div',
   ],
   ALLOWED_ATTR: ['href', 'title', 'align', 'start', 'class', 'type', 'checked', 'disabled'],
   ALLOW_DATA_ATTR: false,

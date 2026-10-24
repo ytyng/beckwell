@@ -181,6 +181,29 @@
   font-weight: 700;
 }
 
+.markdown .details {
+  margin: 0.6em 0;
+  padding: 0.5em 0.8em;
+  border: 1px solid #3a3a3a;
+  border-radius: 4px;
+  background: rgba(255, 255, 255, 0.03);
+}
+
+.markdown .details > .summary {
+  margin-bottom: 0.4em;
+  font-weight: 700;
+  color: #e0b36a;
+}
+
+.markdown .details > :last-child {
+  margin-bottom: 0;
+}
+
+.markdown .details > .summary + *,
+.markdown .details > :first-child {
+  margin-top: 0;
+}
+
 /* チャットの会話の中の検索 (Cmd+F) の一致。ChatTab が CSS.highlights に登録する */
 ::highlight(chat-find) {
   background-color: rgba(250, 204, 21, 0.35);
