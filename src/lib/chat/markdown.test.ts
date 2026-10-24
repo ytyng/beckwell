@@ -120,6 +120,20 @@ describe('renderMarkdown', () => {
     expect(dom.textContent).toContain('<details\nopen>');
   });
 
+  it('closes a code span only with a backtick run of the same length', () => {
+    // Arrange
+    const text = '<details>\n\nUse `a ``` </details>` here.\n\nstill outer\n</details>\n\nafter';
+
+    // Act
+    const dom = parse(renderMarkdown(text));
+
+    // Assert
+    const outer = dom.querySelector(':scope > div.details');
+    expect(outer?.querySelector('p code')?.textContent).toBe('a ``` </details>');
+    expect(outer?.querySelector(':scope > p:last-child')?.textContent).toBe('still outer');
+    expect(dom.querySelector(':scope > p:last-child')?.textContent).toBe('after');
+  });
+
   it('keeps the indentation of the first line of the body', () => {
     // Arrange
     const text = '<details>\n<summary>x</summary>\n\n    const answer = 42;\n</details>';

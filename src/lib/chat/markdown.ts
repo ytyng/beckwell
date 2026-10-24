@@ -14,9 +14,25 @@ const LINE_DETAILS_OPEN = /^<details\b[^>\n]*>/i;
 const DETAILS_CLOSE = /<\/details\s*>/gi;
 const FENCE_OPEN = /^ {0,3}(`{3,}|~{3,})/;
 const FENCE_CLOSE = /^ {0,3}(`{3,}|~{3,})[ \t]*$/;
-const CODE_SPAN = /(`+).*?\1/g;
 // 引用 (>) とリストの印。本文の lexer はこれを外してから中身を読むので、その後ろの <details> やフェンスも行頭として扱う
 const BLOCK_PREFIX = /^(?:[ \t]*(?:>|(?:[-*+]|\d{1,9}[.)])(?=[ \t])))*[ \t]*/;
+
+// コードスパンを同じ長さの空白にする (一致した位置をそのまま元の行の位置に使えるように)。
+// コードスパンは、同じ長さのバッククォートの並びで閉じる。長さの違う並びは中身の一部
+function maskCodeSpans(line: string): string {
+  const runs = [...line.matchAll(/`+/g)];
+  let masked = line;
+  for (let i = 0; i < runs.length; i++) {
+    const length = runs[i][0].length;
+    const j = runs.findIndex((run, k) => k > i && run[0].length === length);
+    if (j === -1) continue;
+    const from = runs[i].index;
+    const to = runs[j].index + length;
+    masked = masked.slice(0, from) + ' '.repeat(to - from) + masked.slice(to);
+    i = j;
+  }
+  return masked;
+}
 
 // 入れ子は 1 段ごとに中身を走査し直すので、段数を抑える。超えた分の <details> は文字のまま
 const MAX_DETAILS_DEPTH = 8;
@@ -41,8 +57,7 @@ function findDetailsBlock(src: string): { raw: string; body: string } | null {
     } else {
       fence = FENCE_OPEN.exec(content)?.[1] ?? '';
       if (!fence) {
-        // 一致した位置をそのまま src の位置に使えるよう、コードスパンは同じ長さの空白にする
-        const text = line.replace(CODE_SPAN, (span) => ' '.repeat(span.length));
+        const text = maskCodeSpans(line);
         const lineOpen = LINE_DETAILS_OPEN.exec(text.slice(prefix));
         if (lineOpen) depth++;
         DETAILS_CLOSE.lastIndex = lineOpen ? prefix + lineOpen[0].length : 0;
