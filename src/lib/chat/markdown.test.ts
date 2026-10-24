@@ -9,6 +9,112 @@ function parse(html: string): HTMLElement {
 }
 
 describe('renderMarkdown', () => {
+  it('renders <details> / <summary> as divs and parses the body as Markdown', () => {
+    // Arrange
+    const text = 'Done.\n<details><summary>English **tip**</summary>\n\n"まった" → *Wait*.\nnext line\n</details>\n\nafter';
+
+    // Act
+    const dom = parse(renderMarkdown(text));
+
+    // Assert
+    const details = dom.querySelector('div.details');
+    expect(details?.querySelector(':scope > div.summary strong')?.textContent).toBe('tip');
+    expect(details?.querySelector('p em')?.textContent).toBe('Wait');
+    expect(details?.textContent).not.toContain('<');
+    expect(dom.querySelector(':scope > p:first-child')?.textContent).toBe('Done.');
+    expect(dom.querySelector(':scope > p:last-child')?.textContent).toBe('after');
+  });
+
+  it('nests <details> and keeps an unclosed one open until the end (text that is still streaming)', () => {
+    // Arrange
+    const text = '<details>\n<summary>outer</summary>\n<details><summary>inner</summary>x</details>\nstill outer';
+
+    // Act
+    const dom = parse(renderMarkdown(text));
+
+    // Assert
+    const outer = dom.querySelector(':scope > div.details');
+    expect(outer?.querySelector(':scope > div.details > div.summary')?.textContent).toBe('inner');
+    expect(outer?.querySelector(':scope > p')?.textContent).toBe('still outer');
+  });
+
+  it('keeps <details> in code and in the middle of a line as text', () => {
+    // Arrange
+    const text = '```\n<details>\n```\n\n`<details>` and <details>';
+
+    // Act
+    const dom = parse(renderMarkdown(text));
+
+    // Assert
+    expect(dom.querySelector('div.details')).toBeNull();
+    expect(dom.querySelector('pre code')?.textContent).toBe('<details>\n');
+    expect(dom.querySelector('p')?.textContent).toBe('<details> and <details>');
+  });
+
+  it('ignores <details> tags inside code in the body when finding the end of the block', () => {
+    // Arrange
+    const text = '<details>\n<summary>x</summary>\n\nUse `<details>` and `</details>` like this.\n\n```html\n</details>\n```\nmore\n</details>\n\nafter';
+
+    // Act
+    const dom = parse(renderMarkdown(text));
+
+    // Assert
+    const details = dom.querySelector(':scope > div.details');
+    expect(details?.querySelector('p')?.textContent).toBe('Use <details> and </details> like this.');
+    expect(details?.querySelector('pre code')?.textContent).toBe('</details>\n');
+    expect(details?.querySelector(':scope > p:last-child')?.textContent).toBe('more');
+    expect(dom.querySelector(':scope > p:last-child')?.textContent).toBe('after');
+  });
+
+  it('counts a <details> nested in a blockquote so that its close does not end the outer block', () => {
+    // Arrange
+    const text = '<details>\n\n> <details>\n> quoted\n> </details>\n\nstill outer\n</details>\n\nafter';
+
+    // Act
+    const dom = parse(renderMarkdown(text));
+
+    // Assert
+    const outer = dom.querySelector(':scope > div.details');
+    expect(outer?.querySelector(':scope > blockquote > div.details')?.textContent?.trim()).toBe('quoted');
+    expect(outer?.querySelector(':scope > p')?.textContent).toBe('still outer');
+    expect(dom.querySelector(':scope > p:last-child')?.textContent).toBe('after');
+  });
+
+  it('does not take a <details> tag that spans lines as a block', () => {
+    // Arrange
+    const text = '<details\nopen>\n<details>inner</details>\nrest';
+
+    // Act
+    const dom = parse(renderMarkdown(text));
+
+    // Assert
+    expect(dom.querySelector('div.details')).toBeNull();
+    expect(dom.textContent).toContain('<details\nopen>');
+  });
+
+  it('keeps the indentation of the first line of the body', () => {
+    // Arrange
+    const text = '<details>\n<summary>x</summary>\n\n    const answer = 42;\n</details>';
+
+    // Act
+    const dom = parse(renderMarkdown(text));
+
+    // Assert
+    expect(dom.querySelector('div.details pre code')?.textContent).toBe('const answer = 42;\n');
+  });
+
+  it('stops nesting <details> at the depth limit and shows the deeper tags as text', () => {
+    // Arrange
+    const text = '<details>\n'.repeat(10) + 'x';
+
+    // Act
+    const dom = parse(renderMarkdown(text));
+
+    // Assert
+    expect(dom.querySelectorAll('div.details')).toHaveLength(8);
+    expect(dom.textContent).toContain('<details>');
+  });
+
   it('renders headings, emphasis, lists and inline code', () => {
     // Arrange
     const text = '# Title\n\nSome **bold** and `code`.\n\n- one\n- two';
