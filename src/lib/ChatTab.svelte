@@ -1,5 +1,6 @@
 <script lang="ts">
   import { isWaitingForInput } from '$lib/chat/waiting';
+  import { isNearBottom } from '$lib/chat/scroll';
   import { onMount, onDestroy, tick, untrack } from 'svelte';
   import { invoke } from '@tauri-apps/api/core';
   import { listen, type UnlistenFn } from '@tauri-apps/api/event';
@@ -169,13 +170,24 @@
 
   // 過去の会話を並べる時は項目を続けて数百個足すので、画面の更新 1 回につき 1 度だけスクロールする
   let scrollScheduled = false;
-  async function scrollToBottom() {
+  // 会話の末尾を読んでいるか。項目が増える前の位置で決めたいので、スクロールのたびに記録しておく
+  // (足した後に測ると、増えた分だけ末尾から離れて見える)
+  let followBottom = true;
+  function handleLogScroll() {
+    followBottom = isNearBottom(logElement);
+  }
+
+  // 末尾を読んでいる時だけ末尾へ送る。履歴の途中を読んでいる時は動かさない。
+  // 利用者が自分で送った時など、末尾を見せるべき時は force で送る
+  async function scrollToBottom(force = false) {
+    if (force) followBottom = true;
     // 検索の一致を見ている間は、ストリーミングの描画で末尾へ引き戻さない
-    if (scrollScheduled || (findOpen && findCount > 0)) return;
+    if (scrollScheduled || !followBottom || (findOpen && findCount > 0)) return;
     scrollScheduled = true;
     await tick();
     scrollScheduled = false;
-    logElement?.scrollTo({ top: logElement.scrollHeight });
+    // 待つ間に利用者が上へ戻っていたら送らない
+    if (followBottom) logElement?.scrollTo({ top: logElement.scrollHeight });
   }
 
   function setTitle(cwd: string | null) {
@@ -241,6 +253,7 @@
       clear: () => {
         if (!current()) return;
         items = [];
+        followBottom = true;
         // 始め直した会話のセッション ID は、次の init イベントまで分からない。
         // それまでに起動し直す時 (sandbox の切り替え) に、消した会話の続きにしない
         session = null;
@@ -321,6 +334,7 @@
       processId = allocateProcessId();
       const id = processId;
       items = [];
+      followBottom = true;
       session = null;
       busy = false;
       ready = false;
@@ -596,7 +610,7 @@
       return;
     }
     sessionPickerOpen = true;
-    scrollToBottom();
+    scrollToBottom(true);
   }
 
   // モデルの選択欄を変えた時。起動中に切り替えられるエージェントでは、その場で切り替える
@@ -664,6 +678,8 @@
     turnSerial++;
     busy = true;
     persistentFresh = false;
+    // 自分で送ったメッセージと、その応答は見えるようにする
+    followBottom = true;
     push({ kind: 'user', text });
     await protocol.send(text);
   }
@@ -1309,14 +1325,14 @@
         <button type="button" class="px-1.5 py-0.5 rounded hover:bg-[#333] text-[#ccc]" title="Close (Esc)" onclick={closeFind}>✕</button>
       </div>
     {/if}
-    <div class="flex-1 overflow-y-auto px-4 py-3 space-y-3" bind:this={logElement}>
+    <div class="flex-1 overflow-y-auto px-4 py-3 space-y-3" bind:this={logElement} onscroll={handleLogScroll}>
       {#each items as item, itemIndex}
         {#if item.kind === 'user'}
           <div class="flex justify-end">
             <Markdown text={item.text} class="max-w-[80%] rounded-lg px-3 py-2 bg-[#3a2a12]" />
           </div>
         {:else if item.kind === 'text'}
-          <Markdown text={item.text} streaming={item.streaming} class="leading-relaxed {item.streaming ? 'opacity-80' : ''}" onRender={scrollToBottom} />
+          <Markdown text={item.text} streaming={item.streaming} class="leading-relaxed {item.streaming ? 'opacity-80' : ''}" onRender={() => scrollToBottom()} />
         {:else if item.kind === 'thinking'}
           {#if item.text}
             <details class="text-[#8a8a8a] text-xs">
