@@ -234,8 +234,8 @@ Agent に Claude / Codex を選ぶと、そのコマンドを実行します (�
 メニューの Beckwell → Install beckwell CLI で、`/usr/local/bin/beckwell` にアプリの実行ファイルへの symlink を作ります (書き込めない時は管理者のパスワードを尋ねます)。`.app` を移動したら、もう一度インストールしてください。
 
 ```bash
-beckwell --new-tab .                        # 現在のディレクトリで新しいタブを開く
-beckwell --new-tab ~/workspace/my-project   # 指定したディレクトリで開く
+beckwell .                                 # 現在のディレクトリで新しいタブを開く
+beckwell ~/workspace/my-project            # 指定したディレクトリで開く
 beckwell                                   # ウィンドウを前面に出すだけ
 beckwell -p "この PR をレビューして"          # 新しいタブを開き、入力欄にメッセージを入れる
 git diff | beckwell                        # 標準入力の内容をメッセージにする
@@ -251,7 +251,7 @@ beckwell -p "ls -la" --mode terminal --agent shell
 | `--mode <chat\|terminal>` | 画面 (既定は `chat`) |
 | `--agent <claude\|codex\|shell>` | 起動するもの (既定は `claude`) |
 
-- `--new-tab <DIRECTORY>` で cwd を指定できます。ローカルの相対パスは CLI を実行したディレクトリから解決するため、`--new-tab .` は `--new-tab "${PWD}"` と同じです。ローカルのチャット・ターミナル両方で使えます。リモートの接続先にはフォルダ引数を指定できません。接続先の `workingDirectory` を設定してください
+- `DIRECTORY` を指定すると、そのディレクトリを cwd にした新しいタブを開きます (`-t` は要りません)。ローカルの相対パスは CLI を実行したディレクトリから解決するため、`beckwell .` は `beckwell "${PWD}"` と同じです。`-t` が無ければ、標準入力のメッセージと組み合わせられます (`git diff | beckwell .`)。ローカルのチャット・ターミナル両方で使えます。リモートの接続先にはフォルダ引数を指定できません。接続先の `workingDirectory` を設定してください
 - `-p` も `-t` も無い時、標準入力がパイプかファイルなら、その内容をメッセージにします。端末からの入力は読みません
 - `--target` / `--mode` / `--agent` は、新しいタブを開く時だけ使います
 - 接続先が `targets` に無い時や、その接続先で使えないエージェントを指定した時は、エラーを表示して終了します

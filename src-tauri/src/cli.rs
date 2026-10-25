@@ -14,7 +14,7 @@ const USAGE: &str = "\
 Usage: beckwell [options] [DIRECTORY]
 
 Without options, brings the window to the front.
-DIRECTORY with --new-tab sets the local working directory (relative to the caller).
+DIRECTORY opens a new tab in that local working directory (relative to the caller).
 
 Options:
   -p, --preset-message <TEXT>  Open a new tab with TEXT in the message input
@@ -26,7 +26,7 @@ Options:
   -h, --help                   Show this help
 
 If standard input is a pipe or a file and neither --preset-message nor
---new-tab is given, its contents are used as the preset message.
+--new-tab is given, its contents are used as the preset message (also with DIRECTORY).
 --target / --mode / --agent are ignored unless a new tab is opened.";
 
 #[derive(Debug, Default, PartialEq)]
@@ -42,7 +42,11 @@ pub struct Options {
 
 impl Options {
     fn opens_tab(&self) -> bool {
-        self.new_tab || self.message.is_some()
+        self.new_tab || self.message.is_some() || self.cwd.is_some()
+    }
+
+    fn reads_stdin(&self) -> bool {
+        !self.new_tab && self.message.is_none()
     }
 
     fn has_tab_spec(&self) -> bool {
@@ -94,9 +98,6 @@ pub fn parse_args<I: IntoIterator<Item = String>>(args: I) -> Result<Options, St
             _ if !arg.starts_with('-') && options.cwd.is_none() => options.cwd = Some(arg),
             _ => return Err(format!("Unknown argument: {}", arg)),
         }
-    }
-    if options.cwd.is_some() && !options.new_tab {
-        return Err("DIRECTORY requires --new-tab".to_string());
     }
     Ok(options)
 }
@@ -241,7 +242,7 @@ fn client_main() -> Result<(), String> {
         return Ok(());
     }
     // 起動済みのインスタンスには引数しか渡らないので、標準入力はここで読んで引数にする
-    if !options.opens_tab() && stdin_is_pipe_or_file() {
+    if options.reads_stdin() && stdin_is_pipe_or_file() {
         let mut text = String::new();
         std::io::stdin()
             .read_to_string(&mut text)
@@ -477,7 +478,6 @@ mod tests {
     #[test]
     fn parse_args_rejects_unknown_and_missing_values() {
         assert!(parse_args(args(&["--unknown"])).is_err());
-        assert!(parse_args(args(&["hello"])).is_err());
         assert!(parse_args(args(&["-p"])).is_err());
         assert!(parse_args(args(&["--mode=window"])).is_err());
         assert!(parse_args(args(&["--agent", "gemini"])).is_err());
@@ -565,6 +565,16 @@ mod tests {
     }
 
     #[test]
+    fn directory_without_new_tab_opens_a_tab() {
+        let options = parse_args(args(&["."])).unwrap();
+        let request = resolve_request(&options, || Ok(vec![])).unwrap().unwrap();
+        let expected = std::env::current_dir().unwrap().canonicalize().unwrap();
+        assert_eq!(request.cwd.as_deref(), expected.to_str());
+        assert_eq!(request.message, None);
+        assert!(options.reads_stdin());
+    }
+
+    #[test]
     fn second_instance_resolves_relative_path_from_caller() {
         // Arrange: アプリと呼び出し元の cwd が違う
         let base = std::env::temp_dir().canonicalize().unwrap();
@@ -579,6 +589,7 @@ mod tests {
     #[test]
     fn new_tab_rejects_missing_directory_and_multiple_paths() {
         assert!(parse_args(args(&["--new-tab", ".", "."])).is_err());
+        assert!(parse_args(args(&[".", "."])).is_err());
         let options = parse_args(args(&["--new-tab", "/beckwell-missing-directory"])).unwrap();
         assert!(resolve_request(&options, || Ok(vec![])).is_err());
         let options = parse_args(args(&["--new-tab", "Cargo.toml"])).unwrap();
