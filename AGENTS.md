@@ -80,6 +80,7 @@ pgrep -P "$(pgrep -f target/debug/beckwell | head -1)"  # アプリの子プロ�
 - `src-tauri/src/persistent_session.rs`: チャットタブの永続セッション。接続先で切り離して動かすエージェントの起動・中継・再生・一覧・終了の sh スクリプト
 - `src-tauri/src/attachments.rs`: チャットタブに貼り付け / ドロップされた画像を tmp に置く (`save_attachment` は raw body、`import_attachment` はパスの複製。丸ごと読まずに `io::copy` で流す)
 - `src-tauri/src/target.rs`: 接続先 (ローカル / SSH / Kubernetes) の設定の検証と、接続先ごとのコマンドの組み立て
+- `src-tauri/src/avatar.rs`: 接続先のアバター (`targets[].avatar`) の解釈と、手元の画像ファイルの読み込み
 - 設定ファイル: `~/.config/beckwell/config.yaml` (`startupCommand`、`workingDirectory`、`targets`、`startupTab`)。環境変数 `BECKWELL_CONFIG` で別のパスを読ませられる
 
 ## 設計上の要点
@@ -114,12 +115,14 @@ targets:
     workingDirectory: /workspace
     agents: [claude]                   # 任意。その接続先で使えるエージェント (省略時は claude と codex の両方)
     skipPermissions: true              # 任意。権限確認を飛ばして起動する (既定は false)
+    avatar: ~/Pictures/york.png        # 任意。タブと会話の先頭に出すアイコン (http(s) の URL も可)
 ```
 
 - 検証は `target::build_targets`。`ssh` と `kubernetes` はどちらか一方だけ。`-` で始まる値は拒否する (ssh / kubectl のオプションとして解釈され、`-oProxyCommand=...` なら任意のコマンドを実行できるため)
 - `agents` に無いエージェントは、新規タブの画面で選べない (`get_targets` が接続先ごとの `agents` を返し、`tab-spec.ts` の `agentChoices` が判定する)。`start_shell` / `agent_start` も `Target::check_agent` で断る。素のシェルは常に開ける
 - `skipPermissions: true` の接続先では、エージェントを権限確認なしで起動する。足す引数は `target.rs` の `Agent` が持つ: Claude は `--dangerously-skip-permissions` (チャットもターミナルも)、Codex はターミナルが `--dangerously-bypass-approvals-and-sandbox`、チャットの `codex app-server` にはそのフラグが無いので `-c approval_policy="never" -c sandbox_mode="danger-full-access"` (`thread/start` の既定になる。codex 0.162 で確認)。チャットは `agent_argv`、ターミナルは `remote_pty_script` / `pty_initial_input` で足す。フロントの `codex.ts` は変えていない (承認方針を渡さない設計のまま)。`get_targets` が `skipPermissions` を返し、新規タブの画面は Claude / Codex のボタンの右上に `Yolo` の印を出す。ローカルは `targets` に書けないので対象外。Claude の `--dangerously-skip-permissions` でも `AskUserQuestion` は `can_use_tool` で届く (2.1.305 で確認)。手元の `~/.claude/settings.json` に `permissions.defaultMode: auto` があると、init イベントの `permissionMode` は `auto` のままになる (フラグが無い時は `default`、素の設定にフラグを付けると `bypassPermissions`)。Claude Code は root では `--dangerously-skip-permissions` を拒否する (`IS_SANDBOX=1` で通る)
 - `forwardAgent: true` の ssh の接続先は `ssh -A`、それ以外の ssh は `ssh -a` (`connector`)。無効の時も `-a` を明示して、`~/.ssh/config` の `ForwardAgent yes` を効かせない。Kubernetes の接続先に書くと `build_targets` が拒否する
+- `avatar` (CYBERNEURA-DEV-1146、`avatar.rs`) は http(s) の URL か、手元の画像ファイルの絶対パス (`~/` 可。png / jpg / gif / webp。SVG はスクリプトを含められるので断る)。`build_targets` が解釈し、それ以外の値は設定の誤りにする。フロントは `target_avatar(target)` に接続先の名前だけを渡し、Rust が config.yaml に書かれたファイルを 2MB まで読んで data URL で返す (URL はそのまま返す)。WebView から任意のパスを読める口を作らないため、asset プロトコルは使わず、パスも受け取らない。ページはタブを開くたびに読み直して `avatars` に持ち、タブバー (`tab-bar.ts` の `tabLabel` が先頭の `<接続先>: ` を落とし、`tabHoverTitle` がホバーの説明に名前を残す) とチャットタブの会話の先頭 (`ChatTab` の `avatar`) に出す。img の読み込みに失敗した src は `brokenAvatars` に入れて名前の表示に戻す。URL の画像は WebView が直接読む (CSP は設定していない。`referrerpolicy="no-referrer"`)
 - パイプで繋ぐ ssh (チャットタブ、記録の読み書き) には `ServerAliveInterval=15` / `ServerAliveCountMax=4` を付ける。回線が黙って切れた時に、1 分ほどで ssh が終わって `agent_exit` が届く (永続セッションの Reconnect が出る)
 - 設定を読めない時、新規タブの画面は理由を表示し、接続先はローカルだけになる。ローカルは既定値で使える
 - 手元で起動する `claude` / `codex` / `ssh` / `kubectl` も、対話ログインシェル (`-lic`) 経由にして探す (チャットタブは `target::launch_script`、リモートのターミナルタブは `pty_command` の `$SHELL -lic 'exec "$@"'`)。GUI から起動したアプリはシェルの PATH を引き継がず、PATH を `.zshrc` で通しているコマンドは非対話のログインシェル (`-lc`) では見つからないため。`pnpm tauri dev` はターミナルの PATH を引き継ぐので、この種の不具合は dev では再現しない。確かめる時は `env -i HOME=$HOME SHELL=$SHELL PATH=/usr/bin:/bin` のように PATH を落として実行する

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { tabClasses, tabTitle, WAITING_BADGE, WAITING_TITLE_SUFFIX } from './tab-bar';
+import { tabClasses, tabHoverTitle, tabLabel, tabTitle, WAITING_BADGE, WAITING_TITLE_SUFFIX } from './tab-bar';
 
 describe('tabClasses', () => {
   it('keeps the plain colours when nothing is waiting', () => {
@@ -24,5 +24,23 @@ describe('tabTitle / badge', () => {
 
   it('has a one-character badge', () => {
     expect(WAITING_BADGE).toHaveLength(1);
+  });
+});
+
+describe('tabLabel / tabHoverTitle (avatar)', () => {
+  it('replaces the target name with the avatar only when there is one', () => {
+    expect(tabLabel('york: workspace', 'york', false)).toBe('york: workspace');
+    expect(tabLabel('york: workspace', 'york', true)).toBe('workspace');
+    expect(tabLabel('york', 'york', true)).toBe('');
+    // 名前が一致するだけの別の題は削らない
+    expect(tabLabel('yorkshire: x', 'york', true)).toBe('yorkshire: x');
+    expect(tabLabel('user@host: ~', 'york', true)).toBe('user@host: ~');
+  });
+
+  it('keeps the target name in the hover text', () => {
+    expect(tabHoverTitle('york: workspace', 'york', true)).toBe('york: workspace');
+    expect(tabHoverTitle('york', 'york', true)).toBe('york');
+    expect(tabHoverTitle('user@host: ~', 'york', true)).toBe('york: user@host: ~');
+    expect(tabHoverTitle('user@host: ~', 'york', false)).toBe('user@host: ~');
   });
 });
