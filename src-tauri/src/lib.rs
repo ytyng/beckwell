@@ -4,7 +4,7 @@ use std::collections::HashMap;
 use std::io::{Read, Write};
 use std::sync::mpsc::{self, SyncSender, TrySendError};
 use std::sync::{Arc, Mutex};
-use tauri::menu::{MenuBuilder, MenuItemBuilder, SubmenuBuilder};
+use tauri::menu::{AboutMetadataBuilder, MenuBuilder, MenuItemBuilder, SubmenuBuilder};
 use tauri::{AppHandle, Emitter, Manager};
 
 mod agent_process;
@@ -514,7 +514,8 @@ fn build_menu(app: &tauri::App) -> tauri::Result<tauri::menu::Menu<tauri::Wry>> 
     let install_cli = MenuItemBuilder::with_id("install_cli", "Install beckwell CLI").build(app)?;
 
     let app_menu = SubmenuBuilder::new(app, "Beckwell")
-        .about(None)
+        // バージョンは .app の Info.plist の既定のまま出し、ビルド日時を credits に足す (credits は macOS だけ表示される)
+        .about(Some(AboutMetadataBuilder::new().credits(Some(concat!("Built ", env!("BECKWELL_BUILD_DATE")))).build()))
         .separator()
         .item(&install_cli)
         .separator()

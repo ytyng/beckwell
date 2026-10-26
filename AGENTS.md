@@ -282,6 +282,7 @@ Markdown の表示 (`markdown.ts`):
 共通:
 
 - プロセス ID はタブ ID とは別の連番で、ページ (`+page.svelte`) が採番して各 `ChatTab` に渡す (`agent_start` が返る前に届くイベントを振り分けるため)。Restart のたびに新しい ID を使い、古いプロセスの残りイベントは ID の不一致で捨てる。`agent_event` などは全タブに届くので、各 `ChatTab` が自分の ID のものだけを拾う
+- 新しい項目やストリーミングの描画で末尾へ送る (`scrollToBottom`) のは、会話の末尾を読んでいる時だけ (CYBERNEURA-DEV-1116)。見えている範囲の下端が内容全体の下部 5% に入っているか (`chat/scroll.ts` の `isNearBottom`) を、ログの `scroll` イベントのたびに `followBottom` に記録しておく (項目を足した後に測ると、増えた分だけ末尾から離れて見えるため)。利用者が送った時・`/resume` の一覧を出す時・会話を消した時は末尾に戻す
 - 最後の `result` の項目の後ろに、ターンが終わってからの時間 (`10 seconds ago` など。`formatElapsed`) を出す。段階が粗いので 10 秒ごとに描き直す。永続セッションの再生で届いた `result` は終わった時刻が分からないので出さない。検索の対象にはしない (`data-find-ignore`。項目の中の要素に付けても効く)
 - フロントの初期化時に `agent_reset` を呼ぶ。残っているプロセスを全て終了させて世代を進め、これまでに使われた最大の ID と世代を返す。フロントはその次の ID から採番する
 - フロントは世代を `agent_start(id, generation, target, agent, cwd, model, resume)` に添え、Rust は世代が違う要求 (再読み込み前のページが送ったもの) を拒否する。ターミナルタブの `start_shell(id, generation)` と同じ考え方
@@ -306,6 +307,8 @@ Tauri 標準メニューの Cmd+W は「ウィンドウを閉じる」で WebVie
 ウィンドウの閉じるボタンはアプリを隠す (`CloseRequested` を止めて `app_handle.hide()`)。
 
 アプリのメニューの Install beckwell CLI (`install_cli`) は、フロントを通さず Rust が処理する (`cli::install_cli`)。
+
+アプリのメニューの About は macOS 標準のパネル。バージョンは `.app` の Info.plist の既定のまま出し、ビルド日時 (UTC) を `AboutMetadata` の `credits` に入れる (CYBERNEURA-DEV-1143。credits は macOS だけ表示される)。日時は `build.rs` が `BECKWELL_BUILD_DATE` として埋め込む (`SOURCE_DATE_EPOCH` があればそれを使う)。tauri-build は設定ファイルにしか `rerun-if-changed` を出さないので、存在しないパスの `rerun-if-changed` で build.rs を毎回走らせている (ソースだけを変えたビルドで古い日時が残らないように)
 
 ### コマンドライン
 
