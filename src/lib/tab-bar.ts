@@ -25,3 +25,23 @@ export function tabClasses(active: boolean, waiting: boolean): string {
 export function tabTitle(title: string, waiting: boolean): string {
   return waiting ? `${title}${WAITING_TITLE_SUFFIX}` : title;
 }
+
+// 接続先のアバター (CYBERNEURA-DEV-1146)。アバターのある接続先のタブは、タイトルの先頭の接続先の名前を
+// アバターに置き換える。名前はホバーで出す説明 (`title` 属性) に残す
+
+/** タブに出す文字。アバターを出す時は、先頭の `<接続先>: ` を落とす (タイトルが接続先の名前だけなら空) */
+export function tabLabel(title: string, target: string, hasAvatar: boolean): string {
+  if (!hasAvatar) return title;
+  if (title === target) return '';
+  const prefix = `${target}: `;
+  return title.startsWith(prefix) ? title.slice(prefix.length) : title;
+}
+
+/**
+ * アバターを出すタブの、ホバーの説明に使うタイトル。接続先の名前を含んでいなければ前に足す
+ * (ターミナルタブはシェルが付けた題に替わり、接続先の名前が消えることがある)
+ */
+export function tabHoverTitle(title: string, target: string, hasAvatar: boolean): string {
+  if (!hasAvatar || title === target || title.startsWith(`${target}: `)) return title;
+  return `${target}: ${title}`;
+}

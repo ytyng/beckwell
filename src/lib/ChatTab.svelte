@@ -38,6 +38,8 @@
     // プロセス ID はページ全体で採番する (タブをまたいで重複させず、再利用もしない)
     allocateProcessId: () => number;
     onTitleChange: (title: string) => void;
+    // 接続先のアバター (img の src)。会話の先頭に出す。無ければ出さない
+    avatar?: string;
     // 権限確認や質問の返事を待ち始めた / 待ち終えた時に呼ぶ (タブバーの印と色のため)
     onWaitingChange?: (waiting: boolean) => void;
     // セッションの記録を別の接続先へ移した後に呼ぶ。ページがこのタブを、移した先で続きから始めるタブに入れ替える
@@ -51,7 +53,7 @@
     // タブを閉じても回線が切れても動かし続ける。繋ぎ直すと、それまでの出力を再生してから続ける
     persistent?: boolean;
   };
-  let { active, target, agent, presetMessage, initialCwd, initialResume, initialNotes, initialModel, persistent = false, generation, allocateProcessId, onTitleChange, onWaitingChange, onMoveSession, terminalOpen = false, onToggleTerminal }: Props = $props();
+  let { active, target, avatar, agent, presetMessage, initialCwd, initialResume, initialNotes, initialModel, persistent = false, generation, allocateProcessId, onTitleChange, onWaitingChange, onMoveSession, terminalOpen = false, onToggleTerminal }: Props = $props();
   const remote = target !== LOCAL_TARGET;
   const agentLabel = AGENT_LABELS[agent];
   // 起動するとエージェントが報告した一覧に置き換わる (Claude)
@@ -1326,6 +1328,10 @@
       </div>
     {/if}
     <div class="flex-1 overflow-y-auto px-4 py-3 space-y-3" bind:this={logElement} onscroll={handleLogScroll}>
+      {#if avatar}
+        <!-- 接続先のアバター (CYBERNEURA-DEV-1146)。会話を消しても残る。読み込みに失敗した時はページがタブの表示と一緒に外す -->
+        <img src={avatar} alt={target} title={target} class="w-16 h-16 rounded-lg object-cover" referrerpolicy="no-referrer" draggable="false" data-find-ignore />
+      {/if}
       {#each items as item, itemIndex}
         {#if item.kind === 'user'}
           <div class="flex justify-end">

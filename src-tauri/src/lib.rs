@@ -9,6 +9,7 @@ use tauri::{AppHandle, Emitter, Manager};
 
 mod agent_process;
 mod attachments;
+mod avatar;
 mod cli;
 mod claude_sandbox;
 mod claude_sessions;
@@ -666,6 +667,23 @@ async fn get_targets() -> TargetList {
     }
 }
 
+// 接続先のアバターを img の src に入れる文字列で返す。設定が無ければ None。
+// フロントは接続先の名前だけを渡し、読むファイルは config.yaml に書かれたものに限る (avatar.rs)
+#[tauri::command]
+async fn target_avatar(target: String) -> Result<Option<String>, String> {
+    if target == target::LOCAL_TARGET {
+        return Ok(None);
+    }
+    let (found, _) = resolve_target(Some(&target))?;
+    match found.avatar {
+        Some(avatar) => tauri::async_runtime::spawn_blocking(move || avatar::image_source(&avatar))
+            .await
+            .map_err(|e| e.to_string())?
+            .map(Some),
+        None => Ok(None),
+    }
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     if cli::invoked_via_symlink() {
@@ -718,6 +736,7 @@ pub fn run() {
             shell_cwd,
             hide_app,
             get_targets,
+            target_avatar,
             get_startup_tab,
             cli::take_cli_requests,
             reset_shells,

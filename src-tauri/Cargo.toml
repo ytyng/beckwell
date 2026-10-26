@@ -1,6 +1,6 @@
 [package]
 name = "beckwell"
-version = "0.30.0"
+version = "0.31.0"
 description = "A Tauri App"
 authors = ["you"]
 edition = "2021"
@@ -28,6 +28,7 @@ portable-pty = "0.8"
 tokio = { version = "1", features = ["full"] }
 tauri-plugin-single-instance = "2.3.5"
 tauri-plugin-dialog = "2"
+base64 = "0.22"
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"

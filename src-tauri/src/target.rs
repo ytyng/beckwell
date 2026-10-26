@@ -21,6 +21,8 @@ pub struct TargetConfig {
     // ssh のエージェントフォワーディング (ssh だけ)。省略時は -a で無効にする。
     // Option なのは、Kubernetes の接続先に書かれた時に (false でも) 設定の誤りとして断るため
     pub forward_agent: Option<bool>,
+    // タブと会話の先頭に出すアバター。http(s) の URL か、手元の画像ファイルのパス (avatar.rs)
+    pub avatar: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -50,6 +52,7 @@ pub struct Target {
     pub agents: Vec<Agent>,
     pub skip_permissions: bool,
     pub forward_agent: bool,
+    pub avatar: Option<crate::avatar::Avatar>,
 }
 
 impl Target {
@@ -62,6 +65,7 @@ impl Target {
             // ローカルは config.yaml の targets に書けないので、手元で権限確認を飛ばす経路は無い
             skip_permissions: false,
             forward_agent: false,
+            avatar: None,
         }
     }
 
@@ -205,6 +209,11 @@ pub fn build_targets(configs: &[TargetConfig]) -> Result<Vec<Target>, String> {
             }
         };
 
+        let avatar = match &config.avatar {
+            Some(value) => Some(crate::avatar::parse(&format!("targets.{}.avatar", name), value)?),
+            None => None,
+        };
+
         targets.push(Target {
             name: name.to_string(),
             connection,
@@ -212,6 +221,7 @@ pub fn build_targets(configs: &[TargetConfig]) -> Result<Vec<Target>, String> {
             agents,
             skip_permissions: config.skip_permissions,
             forward_agent: config.forward_agent.unwrap_or(false),
+            avatar,
         });
     }
     Ok(targets)
@@ -432,6 +442,7 @@ mod tests {
             agents: None,
             skip_permissions: false,
             forward_agent: None,
+            avatar: None,
         }
     }
 
@@ -449,6 +460,7 @@ mod tests {
             agents: ALL_AGENTS.to_vec(),
             skip_permissions: false,
             forward_agent: false,
+            avatar: None,
         }
     }
 
@@ -708,6 +720,7 @@ mod tests {
             agents: ALL_AGENTS.to_vec(),
             skip_permissions: false,
             forward_agent: false,
+            avatar: None,
         };
         let argument = "it's \"a\" $HOME `id` ; b";
         let command = pipe_command(&target, Some(home.to_str().unwrap()), &strings(&["report", argument]));
@@ -733,6 +746,7 @@ mod tests {
             agents: ALL_AGENTS.to_vec(),
             skip_permissions: false,
             forward_agent: false,
+            avatar: None,
         };
         let remote_command = strings(&["sh", "-c", "echo 'a b'"]);
 
@@ -803,6 +817,19 @@ mod tests {
             ])
         );
         assert_eq!(terminal[8], "-it");
+    }
+
+    #[test]
+    fn avatar_is_parsed_per_target_and_invalid_values_reject_the_config() {
+        let url = TargetConfig { avatar: Some("https://example.com/york.png".into()), ..ssh_config("a", "host") };
+        let file = TargetConfig { avatar: Some("/icons/york.jpg".into()), ..ssh_config("b", "host") };
+        let targets = build_targets(&[url, file, ssh_config("c", "host")]).unwrap();
+        assert_eq!(targets[0].avatar, Some(crate::avatar::Avatar::Url("https://example.com/york.png".into())));
+        assert_eq!(targets[1].avatar, Some(crate::avatar::Avatar::File("/icons/york.jpg".into())));
+        assert_eq!(targets[2].avatar, None);
+
+        let bad = TargetConfig { avatar: Some("file:///etc/passwd".into()), ..ssh_config("a", "host") };
+        assert!(build_targets(&[bad]).unwrap_err().contains("targets.a.avatar"));
     }
 
     #[test]

@@ -12,7 +12,7 @@
   import { quotePath } from '$lib/chat/attachments';
   import NewTab from '$lib/NewTab.svelte';
   import { DEFAULT_TAB_SPEC, LOCAL_TARGET, normalizeTabSpec, type Agent, type TabSpec, type TargetInfo } from '$lib/tab-spec';
-  import { tabClasses, tabTitle, WAITING_BADGE } from '$lib/tab-bar';
+  import { tabClasses, tabHoverTitle, tabLabel, tabTitle, WAITING_BADGE } from '$lib/tab-bar';
   import type { ChatAgent } from '$lib/chat';
   import type { TransferNote } from '$lib/chat/transfer';
 
@@ -40,6 +40,10 @@
   let idleEditorSession: any;
 
   let tabs = $state<TabInfo[]>([]);
+  // 接続先ごとのアバター (img の src。URL か data URL)。タブを開くたびに読み直す (config.yaml の変更を拾う)。
+  // 読み込みに失敗した src は brokenAvatars に入れ、そのタブは名前の表示に戻す
+  let avatars = $state<Record<string, string | null>>({});
+  let brokenAvatars = $state<Record<string, true>>({});
   let activeTabId = $state<number | null>(null);
   const activeTab = $derived(tabs.find((t) => t.id === activeTabId));
   // ACE・イベント購読・reset_shells / agent_reset が終わるまでタブを作らせない
@@ -65,7 +69,28 @@
   }
 
   // タブを末尾に足す。replaceId があれば、そのタブ (選ぶ画面) があった位置に入れ替える
+  async function loadAvatar(target: string) {
+    if (target === LOCAL_TARGET) return;
+    try {
+      const src = await invoke<string | null>('target_avatar', { target });
+      // 前に読み込みに失敗した src も、タブを開き直したら試し直す (一時的な通信の失敗で出なくなったままにしない)
+      if (src) delete brokenAvatars[src];
+      avatars[target] = src;
+    } catch (e) {
+      console.warn(`avatar of ${target}:`, e);
+      avatars[target] = null;
+    }
+  }
+
+  // タブバーと会話の先頭に出すアバター。読めていない・壊れている時は undefined
+  function avatarOf(tab: TabInfo): string | undefined {
+    if (tab.kind === 'launcher') return undefined;
+    const src = avatars[tab.target];
+    return src && !brokenAvatars[src] ? src : undefined;
+  }
+
   function addTab(tab: TabInfo, replaceId?: number) {
+    if (tab.kind !== 'launcher') void loadAvatar(tab.target);
     const index = replaceId === undefined ? -1 : tabs.findIndex((t) => t.id === replaceId);
     if (index === -1) tabs.push(tab);
     else tabs.splice(index, 1, tab);
@@ -540,10 +565,11 @@
   <div class="flex items-stretch h-8 shrink-0 bg-[#141414] border-b border-[#333] text-xs select-none">
     <div class="flex flex-1 min-w-0 overflow-x-auto">
       {#each tabs as tab, index (tab.id)}
+        {@const avatar = avatarOf(tab)}
         <div
           class="group flex items-center min-w-0 max-w-[200px] border-r border-[#333] cursor-default {tabClasses(tab.id === activeTabId, tab.waiting ?? false)}"
           style={tab.id === activeTabId ? `background-color: ${TERMINAL_BG_COLOR};` : ''}
-          title={tabTitle(tab.title, tab.waiting ?? false)}
+          title={tabTitle(tabHoverTitle(tab.title, tab.target, avatar !== undefined), tab.waiting ?? false)}
         >
           <button
             type="button"
@@ -556,7 +582,20 @@
             {#if tab.kind === 'terminal'}
               <span class="shrink-0 font-mono text-[10px] text-[#666]">&gt;_</span>
             {/if}
-            <span class="truncate">{tab.title}</span>
+            {#if avatar}
+              <!-- 接続先の名前の代わりに出す。名前はホバーの説明 (親の title) に残す -->
+              <img
+                src={avatar}
+                alt={tab.target}
+                class="shrink-0 w-4 h-4 rounded-sm object-cover"
+                referrerpolicy="no-referrer"
+                draggable="false"
+                onerror={() => (brokenAvatars[avatar] = true)}
+              />
+            {/if}
+            {#if tabLabel(tab.title, tab.target, avatar !== undefined)}
+              <span class="truncate">{tabLabel(tab.title, tab.target, avatar !== undefined)}</span>
+            {/if}
             {#if tab.waiting}
               <!-- 返事待ちのバッヂ。文字色と同じ琥珀色の丸に、濃い文字。裏のタブでも目に入るよう、
                    タイトルの右に固定幅で置く (truncate の対象にしない) -->
@@ -611,6 +650,7 @@
             bind:this={chatTabs[tab.id]}
             active={tab.id === activeTabId}
             target={tab.target}
+            avatar={avatarOf(tab)}
             agent={tab.agent}
             presetMessage={tab.presetMessage}
             initialCwd={tab.cwd}
