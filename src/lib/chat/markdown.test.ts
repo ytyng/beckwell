@@ -9,6 +9,28 @@ function parse(html: string): HTMLElement {
 }
 
 describe('renderMarkdown', () => {
+  it('wraps a code block with a copy button that has no text of its own', () => {
+    // Act
+    const dom = parse(renderMarkdown('```js\nconst a = 1;\n```'));
+
+    // Assert
+    const block = dom.querySelector(':scope > div.code-block');
+    expect(block?.querySelector(':scope > pre > code')?.textContent).toBe('const a = 1;\n');
+    const button = block?.querySelector(':scope > button.copy-code');
+    expect(button?.getAttribute('type')).toBe('button');
+    expect(button?.getAttribute('aria-label')).toBe('Copy');
+    expect(button?.textContent).toBe('');
+  });
+
+  it('keeps a <button> written in the text as text', () => {
+    // Act
+    const dom = parse(renderMarkdown('<button class="copy-code" onclick="x()">b</button>'));
+
+    // Assert
+    expect(dom.querySelector('button')).toBeNull();
+    expect(dom.textContent).toContain('<button');
+  });
+
   it('renders <details> / <summary> as divs and parses the body as Markdown', () => {
     // Arrange
     const text = 'Done.\n<details><summary>English **tip**</summary>\n\n"まった" → *Wait*.\nnext line\n</details>\n\nafter';

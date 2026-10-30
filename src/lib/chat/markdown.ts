@@ -1,5 +1,6 @@
 import DOMPurify from 'dompurify';
-import { Marked } from 'marked';
+import { Marked, Renderer } from 'marked';
+import { COPY_BUTTON_HTML } from './copy';
 
 // 属性値とテキストのどちらにも使える形にする。文字参照 (&amp; など) は二重に変換しない
 function escapeHtml(text: string): string {
@@ -124,6 +125,10 @@ marked.use({
       if (token.type === 'text' && token.escaped && !token.tokens) return escapeHtml(token.text);
       return false;
     },
+    // コードブロックには、ホバーで右上に出るコピーボタンを添える (クリックは ChatTab が受ける)
+    code(token) {
+      return `<div class="code-block">${Renderer.prototype.code.call(this, token)}${COPY_BUTTON_HTML}</div>\n`;
+    },
     // 画像は読み込まず、リンクにする。表示するだけで外部のサーバーへアクセスが飛ぶのを避ける
     image({ href, text, tokens }) {
       const label = tokens ? this.parser.parseInline(tokens, this.parser.textRenderer) : text;
@@ -137,9 +142,9 @@ const SANITIZE_OPTIONS = {
   ALLOWED_TAGS: [
     'p', 'br', 'hr', 'strong', 'em', 'del', 'code', 'pre', 'blockquote',
     'ul', 'ol', 'li', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'a',
-    'table', 'thead', 'tbody', 'tr', 'th', 'td', 'input', 'div',
+    'table', 'thead', 'tbody', 'tr', 'th', 'td', 'input', 'div', 'button',
   ],
-  ALLOWED_ATTR: ['href', 'title', 'align', 'start', 'class', 'type', 'checked', 'disabled'],
+  ALLOWED_ATTR: ['href', 'title', 'align', 'start', 'class', 'type', 'checked', 'disabled', 'aria-label'],
   ALLOW_DATA_ATTR: false,
 };
 

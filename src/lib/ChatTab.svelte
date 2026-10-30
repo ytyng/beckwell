@@ -14,6 +14,7 @@
   import MessageQueue from '$lib/chat/MessageQueue.svelte';
   import { canDispatch, createQueued, mergeUp, takeNext, type QueuedMessage } from '$lib/chat/queue';
   import { isExternalLink, LINK_ATTRIBUTE } from '$lib/chat/markdown';
+  import { COPY_BUTTON_CLASS, handleCopyClick } from '$lib/chat/copy';
   import { clearHighlights, findMatches, paintHighlights, revealRange } from '$lib/chat/find';
   import { openUrl } from '@tauri-apps/plugin-opener';
   import { commandCompletions, isCommandPrefix, isResumeCommand, withAppCommands } from '$lib/chat/slash-commands';
@@ -1051,8 +1052,9 @@
     return json.length > 120 ? json.slice(0, 120) + '…' : json;
   }
 
-  // 会話の中のリンクは外部のアプリで開く
+  // 会話の中のリンクは外部のアプリで開く。整形済みテキストのコピーボタンもここで受ける
   function handleLogClick(event: MouseEvent) {
+    if (handleCopyClick(event)) return;
     const link = (event.target as Element | null)?.closest?.(`a[${LINK_ATTRIBUTE}]`);
     if (!link) return;
     event.preventDefault();
@@ -1356,9 +1358,15 @@
                 {item.result === null ? 'running' : item.isError ? 'error' : 'done'}
               </span>
             </summary>
-            <pre class="px-3 py-2 border-t border-[#333] overflow-x-auto text-[#bbb]">{JSON.stringify(item.input, null, 2)}</pre>
+            <div class="code-block">
+              <pre class="px-3 py-2 border-t border-[#333] overflow-x-auto text-[#bbb]">{JSON.stringify(item.input, null, 2)}</pre>
+              <button type="button" class={COPY_BUTTON_CLASS} title="Copy" aria-label="Copy"></button>
+            </div>
             {#if item.result !== null}
-              <pre class="px-3 py-2 border-t border-[#333] overflow-x-auto max-h-64 {item.isError ? 'text-red-300' : 'text-[#9c9]'}">{item.result}</pre>
+              <div class="code-block">
+                <pre class="px-3 py-2 border-t border-[#333] overflow-x-auto max-h-64 {item.isError ? 'text-red-300' : 'text-[#9c9]'}">{item.result}</pre>
+                <button type="button" class={COPY_BUTTON_CLASS} title="Copy" aria-label="Copy"></button>
+              </div>
             {/if}
           </details>
         {:else if item.kind === 'permission'}
@@ -1375,7 +1383,10 @@
                 </div>
               {/if}
             </div>
-            <pre class="mt-2 overflow-x-auto max-h-48 text-[#bbb]">{JSON.stringify(item.input, null, 2)}</pre>
+            <div class="code-block mt-2">
+              <pre class="overflow-x-auto max-h-48 text-[#bbb]">{JSON.stringify(item.input, null, 2)}</pre>
+              <button type="button" class={COPY_BUTTON_CLASS} title="Copy" aria-label="Copy"></button>
+            </div>
           </div>
         {:else if item.kind === 'question'}
           <QuestionCard {item} onAnswer={(answers) => answerQuestion(item, answers)} />
