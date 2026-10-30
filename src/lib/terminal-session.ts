@@ -2,6 +2,8 @@ import type { Agent } from '$lib/tab-spec';
 import { invoke } from '@tauri-apps/api/core';
 import { openUrl } from '@tauri-apps/plugin-opener';
 import type { Terminal } from '@xterm/xterm';
+import type { SearchAddon } from '@xterm/addon-search';
+import { TERMINAL_FIND_HIGHLIGHT_LIMIT, TERMINAL_FIND_OPTIONS } from '$lib/terminal-find';
 
 export const TERMINAL_BG_COLOR = '#231003';
 const TERMINAL_FG_COLOR = '#d4d4d4';
@@ -13,24 +15,26 @@ type XtermModules = {
   WebglAddon: typeof import('@xterm/addon-webgl').WebglAddon;
   Unicode11Addon: typeof import('@xterm/addon-unicode11').Unicode11Addon;
   WebLinksAddon: typeof import('@xterm/addon-web-links').WebLinksAddon;
+  SearchAddon: typeof import('@xterm/addon-search').SearchAddon;
 };
 
 let xtermModulesPromise: Promise<XtermModules> | null = null;
 
 async function loadXtermModules(): Promise<XtermModules> {
   xtermModulesPromise ??= (async () => {
-    const [{ Terminal }, { WebglAddon }, { Unicode11Addon }, { WebLinksAddon }] = await Promise.all([
+    const [{ Terminal }, { WebglAddon }, { Unicode11Addon }, { WebLinksAddon }, { SearchAddon }] = await Promise.all([
       import('@xterm/xterm'),
       import('@xterm/addon-webgl'),
       import('@xterm/addon-unicode11'),
       import('@xterm/addon-web-links'),
+      import('@xterm/addon-search'),
     ]);
 
     // フォントを明示的にロード
     await document.fonts.ready;
     await document.fonts.load('14px "RobotoMono Nerd Font Mono"');
 
-    return { Terminal, WebglAddon, Unicode11Addon, WebLinksAddon };
+    return { Terminal, WebglAddon, Unicode11Addon, WebLinksAddon, SearchAddon };
   })();
   return xtermModulesPromise;
 }
@@ -41,6 +45,8 @@ function openLinkWithModifier(event: MouseEvent, uri: string) {
   openUrl(uri).catch((e) => console.error('Failed to open link:', e));
 }
 
+export type FindResults = { resultIndex: number; resultCount: number };
+
 export type TerminalSessionOptions = {
   onTitleChange: (title: string) => void;
 };
@@ -50,6 +56,12 @@ export class TerminalSession {
   readonly id: number;
   readonly element: HTMLDivElement;
   private terminal: Terminal | null = null;
+  private search: SearchAddon | null = null;
+  // 検索の件数が変わった時に呼ぶ (出力が増えると addon が自分で数え直して知らせてくる)
+  onFindResults: ((results: FindResults) => void) | null = null;
+  // 検索中か。検索中は最上部からの自動スクロールを止める (先頭近くの一致へ移ると viewportY が 0 になり、
+  // 止めないと 1 秒以内に最下部へ戻されて一致が見えなくなる)
+  private finding = false;
   private resizeObserver: ResizeObserver | null = null;
   private scrollPollingInterval: ReturnType<typeof setInterval> | null = null;
   // ちらつき対策: 書き込みバッファリング用変数
@@ -82,7 +94,7 @@ export class TerminalSession {
   }
 
   async open(options: TerminalSessionOptions) {
-    const { Terminal, WebglAddon, Unicode11Addon, WebLinksAddon } = await loadXtermModules();
+    const { Terminal, WebglAddon, Unicode11Addon, WebLinksAddon, SearchAddon } = await loadXtermModules();
     // モジュール読み込み中にタブが閉じられた場合、外された要素に xterm を作らない
     if (this.disposed) return;
 
@@ -109,6 +121,16 @@ export class TerminalSession {
     terminal.unicode.activeVersion = '11';
 
     terminal.loadAddon(new WebLinksAddon(openLinkWithModifier));
+
+    // Cmd+F の検索。addon は各行の文字をキャッシュし、改行・カーソル移動・リサイズの時だけ捨てる。
+    // 全画面のアプリが同じ位置にカーソルを戻して描き直すと古い文字で探すことになるので、書き込みのたびに捨てる。
+    // addon も onWriteParsed で一致を数え直すので、それより先に捨てるよう loadAddon の前に購読する。
+    // 非公開のメソッドなので、無ければ何もしない (cyberneura/astragal の search.ts と同じ対処)
+    const search = new SearchAddon({ highlightLimit: TERMINAL_FIND_HIGHLIGHT_LIMIT });
+    terminal.onWriteParsed(() => (search as unknown as { _destroyLinesCache?: () => void })._destroyLinesCache?.());
+    terminal.loadAddon(search);
+    search.onDidChangeResults((results) => this.onFindResults?.(results));
+    this.search = search;
 
     // WebGL アドオンを読み込み (高速レンダリング)
     try {
@@ -160,7 +182,7 @@ export class TerminalSession {
 
     // 1秒ごとに最上部にいたら最下部にスクロールする
     this.scrollPollingInterval = setInterval(() => {
-      if (terminal.buffer.active.viewportY === 0) {
+      if (!this.finding && terminal.buffer.active.viewportY === 0) {
         terminal.scrollToBottom();
       }
     }, 1000);
@@ -225,6 +247,33 @@ export class TerminalSession {
     this.terminal?.focus();
   }
 
+  // 次 (1) / 前 (-1) の一致を選ぶ。incremental は入力のたびの検索で、今の一致が語に合い続ける限りそこに留まる。
+  // 空の語では強調と選択を消すだけで、件数は知らせてこない
+  find(term: string, direction: 1 | -1, incremental: boolean) {
+    const search = this.search;
+    if (!search) return;
+    this.finding = true;
+    const options = { ...TERMINAL_FIND_OPTIONS, incremental };
+    if (direction === 1) search.findNext(term, options);
+    else search.findPrevious(term, options);
+  }
+
+  // 強調を消す。今の一致の選択は残す (見つけた所をそのまま Cmd+C でコピーできるように)。
+  // addon は出力のたびに 200ms 後の数え直しを予約し、その時の検索語で探し直す。閉じた直後に走ると
+  // 消した (空の) 語で探して選択を外すので、予約を取り消す。非公開のプロパティなので、無ければ何もしない
+  clearFind() {
+    this.finding = false;
+    const search = this.search;
+    if (!search) return;
+    const internals = search as unknown as { _highlightTimeout?: ReturnType<typeof setTimeout> };
+    if (internals._highlightTimeout) clearTimeout(internals._highlightTimeout);
+    search.clearDecorations();
+  }
+
+  getSelection(): string {
+    return this.terminal?.getSelection() ?? '';
+  }
+
   setActive(active: boolean) {
     this.element.style.visibility = active ? 'visible' : 'hidden';
   }
@@ -265,7 +314,7 @@ export class TerminalSession {
     if (!this.writeBufferPending) {
       this.writeBufferPending = true;
       // 書き込み前にスクロール位置をチェック (最上部にいるか)
-      const isAtTop = terminal.buffer.active.viewportY === 0;
+      const isAtTop = !this.finding && terminal.buffer.active.viewportY === 0;
 
       this.writeBufferTimer = setTimeout(() => {
         if (this.writeBufferData) {
