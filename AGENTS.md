@@ -9,7 +9,7 @@ Claude Code などの CLI エージェントを快適に使うための Tauri �
 
 ## 技術スタック
 
-- フロントエンド: SvelteKit 5 (runes)、Tailwind CSS 4 (`@tailwindcss/vite`)、xterm.js 5.5 (WebGL / Unicode11 / web-links アドオン)、ACE Editor (Markdown モード、Monokai、VSCode キーバインド)、marked + DOMPurify (チャットタブの Markdown 表示)
+- フロントエンド: SvelteKit 5 (runes)、Tailwind CSS 4 (`@tailwindcss/vite`)、xterm.js 5.5 (WebGL / Unicode11 / web-links / search アドオン)、ACE Editor (Markdown モード、Monokai、VSCode キーバインド)、marked + DOMPurify (チャットタブの Markdown 表示)
 - バックエンド: Tauri 2、Rust、portable-pty
 - パッケージマネージャは pnpm。`package-lock.json` も残っているので、`package.json` を変えたら `npm install --package-lock-only --ignore-scripts` で追従させる
 
@@ -69,7 +69,7 @@ pgrep -P "$(pgrep -f target/debug/beckwell | head -1)"  # アプリの子プロ�
 - `src/lib/ChatTab.svelte`: チャットタブ 1 つぶんの画面。自分の入力欄とエージェントのプロセスを持つ。通信の解釈は `src/lib/chat/` に任せる
 - `src/lib/chat/`: エージェントごとの通信の解釈。`types.ts` (画面に並べる `Item`、`ChatHost`、`ChatProtocol`)、`claude.ts` (stream-json)、`claude-sessions.ts` (Claude Code がディスクに残したセッションの記録の解釈)、`slash-commands.ts` (入力欄のスラッシュコマンドの補完)、`questions.ts` (AskUserQuestion の質問の解釈と答えの組み立て)、`attachments.ts` (画像の貼り付け / ドロップの判定と入力欄に入れる印)、`QuestionCard.svelte` (その表示。選んでいる途中の答えはこの中に持つ)、`codex.ts` (app-server の JSON-RPC)、`index.ts` (エージェントからの選択)、`markdown.ts` (会話の Markdown を HTML にする)、`Markdown.svelte` (その表示)、`find.ts` (会話の中の検索)、`transfer.ts` (セッションを移した後の注記と下書き)、`persistent.ts` (永続セッションの一覧の解釈)、`queue.ts` / `MessageQueue.svelte` (応答待ちの間に溜めた指示の列)
 - `src/lib/terminal-session.ts`: ターミナルタブ 1 つぶんの xterm (アダプティブレンダリング、リサイズ、スクロールポーリング、リンク、入力キュー)
-- `src/lib/SideTerminal.svelte`: タブの右に開くサブターミナル。`side-terminal.ts` がウィンドウの広げ方・戻し方と区画の幅を計算する。`TerminalIcon.svelte` はそのアイコン
+- `src/lib/SideTerminal.svelte`: タブの右に開くサブターミナル。`terminal-find.ts` はその検索のキーの判定と件数の表示。`side-terminal.ts` がウィンドウの広げ方・戻し方と区画の幅を計算する。`TerminalIcon.svelte` はそのアイコン
 - `src/lib/show-window.ts`: 初回描画後にウィンドウを表示する処理
 - `src-tauri/src/lib.rs`: PTY セッション管理、ネイティブメニュー、設定ファイル読み込み
 - `src-tauri/src/cli.rs`: コマンドラインの引数の解釈、symlink から実行された時のクライアントの処理、CLI のインストール
@@ -143,6 +143,7 @@ targets:
 - ChatTab の window のキー処理 (Esc、Cmd+F) は、ChatTab の外 (サブターミナル) で押されたキーには反応しない
 - 開いた直後だけサブターミナルにフォーカスを移す。タブが前面に出た時は、そのタブの入力欄が受け取る
 - `SideTerminal` の表示の切り替えは `$effect` で `active` を先に読む (`terminal?.setActive(active)` は、`terminal` が null の初回に `active` を読まず依存に入らない)
+- 検索 (CYBERNEURA-DEV-1174): サブターミナルの中で Cmd+F (macOS 以外は Ctrl+F) を押すと、区画の右上に検索バーを出す。Enter / Shift+Enter (Cmd+G / Cmd+Shift+G) で次 / 前、Esc で閉じる。キーは区画のルートの keydown を capture で拾い、xterm に届く前に止める (G は検索バーが開いている時だけ。Esc は検索バーの中だけで、ターミナルの Esc はアプリに渡す。macOS の Ctrl+F は readline に渡す)。ChatTab の Cmd+F は区画の外のキーしか拾わないので二重に開かない。探すのは `@xterm/addon-search` (`TerminalSession.find` / `clearFind`。強調は addon の decorations で、`allowProposedApi` が要る)。件数は addon の `onDidChangeResults` で受け、出力が増えると addon が数え直す。強調は `TERMINAL_FIND_HIGHLIGHT_LIMIT` (1000) までで、超えると `+` を付ける。addon は行の文字のキャッシュを改行・カーソル移動・リサイズでしか捨てないので、`onWriteParsed` のたびに非公開の `_destroyLinesCache` を呼ぶ (addon の数え直しより先に走るよう `loadAddon` の前に購読する。astragal と同じ対処)。閉じても今の一致の選択は残す (Cmd+C でコピーできるように)。開く時にターミナルの 1 行の選択があれば検索語にする
 
 ### ターミナルタブと PTY の対応
 
@@ -247,7 +248,7 @@ Markdown の表示 (`markdown.ts`):
 - 探すのは会話の項目 (ログの子要素) ごとに、見えている文字をつなげたもの。項目をまたぐ一致は作らない。閉じたツールの項目 (`<details>`) の中身、`aria-hidden` の飾り、`data-find-ignore` を付けた子要素 (過去のセッションの一覧、作業中の表示) は探さない。大文字と小文字は区別しない (正規表現の `giu` で探す。小文字にしたコピー同士の比較は `İ` のように長さが変わる文字でずれる)
 - 検索バーを開いている間は MutationObserver で会話の変更 (ストリーミング、ツールの項目の開閉) を見て、次のフレームで探し直す。探し直しではスクロールしない (読んでいる場所がエージェントの出力に引っ張られないように)。一致がある間は、ストリーミングの描画による末尾への自動スクロール (`scrollToBottom`) も止める
 - 一致は `FIND_MAX_MATCHES` (5000) で打ち切り、件数に `+` を付ける
-- ターミナルタブには検索は無い (xterm の addon-search は入れていない)
+- ターミナルタブには検索は無い (addon-search は `TerminalSession` が全てのターミナルに載せているが、検索バーはサブターミナルにしか無い)
 
 応答の中止 (Stop ボタン / Esc):
 
