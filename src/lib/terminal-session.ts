@@ -59,6 +59,9 @@ export class TerminalSession {
   private search: SearchAddon | null = null;
   // 検索の件数が変わった時に呼ぶ (出力が増えると addon が自分で数え直して知らせてくる)
   onFindResults: ((results: FindResults) => void) | null = null;
+  // 検索中か。検索中は最上部からの自動スクロールを止める (先頭近くの一致へ移ると viewportY が 0 になり、
+  // 止めないと 1 秒以内に最下部へ戻されて一致が見えなくなる)
+  private finding = false;
   private resizeObserver: ResizeObserver | null = null;
   private scrollPollingInterval: ReturnType<typeof setInterval> | null = null;
   // ちらつき対策: 書き込みバッファリング用変数
@@ -179,7 +182,7 @@ export class TerminalSession {
 
     // 1秒ごとに最上部にいたら最下部にスクロールする
     this.scrollPollingInterval = setInterval(() => {
-      if (terminal.buffer.active.viewportY === 0) {
+      if (!this.finding && terminal.buffer.active.viewportY === 0) {
         terminal.scrollToBottom();
       }
     }, 1000);
@@ -249,6 +252,7 @@ export class TerminalSession {
   find(term: string, direction: 1 | -1, incremental: boolean) {
     const search = this.search;
     if (!search) return;
+    this.finding = true;
     const options = { ...TERMINAL_FIND_OPTIONS, incremental };
     if (direction === 1) search.findNext(term, options);
     else search.findPrevious(term, options);
@@ -258,6 +262,7 @@ export class TerminalSession {
   // addon は出力のたびに 200ms 後の数え直しを予約し、その時の検索語で探し直す。閉じた直後に走ると
   // 消した (空の) 語で探して選択を外すので、予約を取り消す。非公開のプロパティなので、無ければ何もしない
   clearFind() {
+    this.finding = false;
     const search = this.search;
     if (!search) return;
     const internals = search as unknown as { _highlightTimeout?: ReturnType<typeof setTimeout> };
@@ -309,7 +314,7 @@ export class TerminalSession {
     if (!this.writeBufferPending) {
       this.writeBufferPending = true;
       // 書き込み前にスクロール位置をチェック (最上部にいるか)
-      const isAtTop = terminal.buffer.active.viewportY === 0;
+      const isAtTop = !this.finding && terminal.buffer.active.viewportY === 0;
 
       this.writeBufferTimer = setTimeout(() => {
         if (this.writeBufferData) {
