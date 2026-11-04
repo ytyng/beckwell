@@ -23,6 +23,24 @@ pub struct TargetConfig {
     pub forward_agent: Option<bool>,
     // タブと会話の先頭に出すアバター。http(s) の URL か、手元の画像ファイルのパス (avatar.rs)
     pub avatar: Option<String>,
+    // op-bridge の逆トンネル (ssh だけ)。接続先の op が Mac の 1Password に読み取りを頼めるようにする
+    pub op_bridge: Option<OpBridgeConfig>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct OpBridgeConfig {
+    // 接続先のホームディレクトリ。転送先のソケットは <remoteHome>/.op-bridge/ に作る。
+    // ssh の -R は接続先の ~ を展開しないので、絶対パスで書く
+    pub remote_home: String,
+    // Mac 側のソケット名 (~/.op-bridge/<host>.sock)。承認ダイアログに出る名前でもある。省略時は接続先の name
+    pub host: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct OpBridge {
+    pub host: String,
+    pub remote_home: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -53,6 +71,7 @@ pub struct Target {
     pub skip_permissions: bool,
     pub forward_agent: bool,
     pub avatar: Option<crate::avatar::Avatar>,
+    pub op_bridge: Option<OpBridge>,
 }
 
 impl Target {
@@ -66,6 +85,7 @@ impl Target {
             skip_permissions: false,
             forward_agent: false,
             avatar: None,
+            op_bridge: None,
         }
     }
 
@@ -186,6 +206,9 @@ pub fn build_targets(configs: &[TargetConfig]) -> Result<Vec<Target>, String> {
                 if config.forward_agent.is_some() {
                     return Err(format!("targets.{}.forwardAgent: only ssh targets can forward the agent", name));
                 }
+                if config.op_bridge.is_some() {
+                    return Err(format!("targets.{}.opBridge: only ssh targets can use op-bridge", name));
+                }
                 Connection::Kubernetes(kubernetes.clone())
             }
             _ => {
@@ -214,6 +237,11 @@ pub fn build_targets(configs: &[TargetConfig]) -> Result<Vec<Target>, String> {
             None => None,
         };
 
+        let op_bridge = match &config.op_bridge {
+            Some(op) => Some(build_op_bridge(name, op)?),
+            None => None,
+        };
+
         targets.push(Target {
             name: name.to_string(),
             connection,
@@ -222,9 +250,70 @@ pub fn build_targets(configs: &[TargetConfig]) -> Result<Vec<Target>, String> {
             skip_permissions: config.skip_permissions,
             forward_agent: config.forward_agent.unwrap_or(false),
             avatar,
+            op_bridge,
         });
     }
     Ok(targets)
+}
+
+// ソケットのパスは `-R <remote>:<local>` に入れる。ssh は `:` で区切り、`\\` をエスケープとして消費する。
+// 空白は home-files の `$(op-bridge ssh-forward-arg ...)` と同じく断っておく
+fn unsafe_in_forward(path: &str) -> bool {
+    path.contains(':') || path.contains('\\') || path.chars().any(char::is_whitespace)
+}
+
+fn build_op_bridge(name: &str, config: &OpBridgeConfig) -> Result<OpBridge, String> {
+    let home = config.remote_home.trim_end_matches('/');
+    if !home.starts_with('/') || unsafe_in_forward(home) {
+        return Err(format!(
+            "targets.{}.opBridge.remoteHome must be an absolute path without ':', '\\' or spaces: {}",
+            name, config.remote_home
+        ));
+    }
+    let host = config.host.clone().unwrap_or_else(|| name.to_string());
+    let valid_label = !host.is_empty()
+        && host.len() <= 64
+        && !host.starts_with('.')
+        && host.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'));
+    if !valid_label {
+        return Err(format!(
+            "targets.{}.opBridge.host: use letters, digits, '.', '_' or '-': {}",
+            name, host
+        ));
+    }
+    Ok(OpBridge { host, remote_home: home.to_string() })
+}
+
+fn op_bridge_socket_dir() -> Option<std::path::PathBuf> {
+    dirs::home_dir().map(|h| h.join(".op-bridge"))
+}
+
+// ssh に足す `-o ControlPath=none -R <remote>:<local>`。ControlPath=none は、接続共有 (ControlMaster) の親接続に
+// 転送を載せないため (載るとタブを閉じても転送が残る)。Mac 側で op-bridge daemon が動いていない (ソケットが無い) 時は何も足さない。
+// 転送先のソケットは ssh ごとに別の名前にする。sshd は切断時にソケットのファイルを消さないので、
+// 同じ名前だと次の接続が bind に失敗する (接続先の op-bridge が、繋がらないソケットを消して生きているものを探す)
+fn op_bridge_forward(op: &OpBridge, local_dir: &std::path::Path) -> Option<[String; 4]> {
+    use std::os::unix::fs::FileTypeExt;
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static SEQUENCE: AtomicU64 = AtomicU64::new(0);
+    let local = local_dir.join(format!("{}.sock", op.host));
+    let is_socket = std::fs::symlink_metadata(&local).is_ok_and(|m| m.file_type().is_socket());
+    let local = local.to_string_lossy().into_owned();
+    if !is_socket || unsafe_in_forward(&local) {
+        return None;
+    }
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.subsec_nanos())
+        .unwrap_or(0);
+    let remote = format!(
+        "{}/.op-bridge/beckwell-{}-{:08x}-{}.sock",
+        op.remote_home,
+        std::process::id(),
+        nanos,
+        SEQUENCE.fetch_add(1, Ordering::Relaxed)
+    );
+    Some(["-o".to_string(), "ControlPath=none".to_string(), "-R".to_string(), format!("{}:{}", remote, local)])
 }
 
 pub fn expand_home(path: &str) -> String {
@@ -289,8 +378,11 @@ fn launch_script(working_directory: Option<&str>, argv: &[String]) -> String {
     script
 }
 
-// 手元で起動するプログラムと引数 (ssh / kubectl)。ローカルの接続先では None
-fn connector(target: &Target, tty: bool, remote_command: &[String]) -> Option<Vec<String>> {
+// 手元で起動するプログラムと引数 (ssh / kubectl)。ローカルの接続先では None。
+// op_bridge_dir は Mac 側の op-bridge のソケットのディレクトリ。タブが開いている間続く接続 (ターミナル・チャットの
+// エージェント) にだけ渡し、op-bridge の逆トンネルを付ける (一覧の取得などの短い ssh に付けると、
+// 終わるたびに使えないソケットが接続先に残る)
+fn connector(target: &Target, tty: bool, op_bridge_dir: Option<&std::path::Path>, remote_command: &[String]) -> Option<Vec<String>> {
     match &target.connection {
         Connection::Local => None,
         Connection::Ssh(destination) => {
@@ -312,6 +404,11 @@ fn connector(target: &Target, tty: bool, remote_command: &[String]) -> Option<Ve
             }
             // 無効の時も -a を明示する。~/.ssh/config の ForwardAgent yes が効かないように
             args.push(if target.forward_agent { "-A" } else { "-a" }.into());
+            if let (Some(op), Some(dir)) = (&target.op_bridge, op_bridge_dir) {
+                if let Some(forward) = op_bridge_forward(op, dir) {
+                    args.extend(forward);
+                }
+            }
             args.extend(["--".into(), destination.clone()]);
             // ssh は残りの引数を空白で連結して相手のログインシェルに渡すので、1 つの文字列にまとめて引用する
             let joined: Vec<String> = remote_command.iter().map(|a| sh_quote(a)).collect();
@@ -350,12 +447,26 @@ fn local_shell() -> String {
 // launch_script で対話ログインシェル経由にする (開発時はターミナルの PATH を引き継ぐので、-lc でも見つかってしまう)。
 // スクリプトは最後まで exec で置き換えるので、子プロセスの PID は起動したプログラム自身を指す
 pub fn pipe_command(target: &Target, working_directory: Option<&str>, argv: &[String]) -> Command {
+    pipe_command_with(target, working_directory, argv, None)
+}
+
+// チャットタブのエージェント用。タブが開いている間続くので、op-bridge の逆トンネルを付ける
+pub fn agent_pipe_command(target: &Target, working_directory: Option<&str>, argv: &[String]) -> Command {
+    pipe_command_with(target, working_directory, argv, op_bridge_socket_dir().as_deref())
+}
+
+fn pipe_command_with(
+    target: &Target,
+    working_directory: Option<&str>,
+    argv: &[String],
+    op_bridge_dir: Option<&std::path::Path>,
+) -> Command {
     let remote_command = vec![
         "sh".to_string(),
         "-c".to_string(),
         launch_script(working_directory, argv),
     ];
-    let script = match connector(target, false, &remote_command) {
+    let script = match connector(target, false, op_bridge_dir, &remote_command) {
         Some(args) => launch_script(None, &args),
         None => launch_script(working_directory, argv),
     };
@@ -389,7 +500,7 @@ pub fn pty_command(target: &Target, agent: Agent) -> CommandBuilder {
         "-c".to_string(),
         remote_pty_script(target.working_directory.as_deref(), agent, target.skip_permissions),
     ];
-    match connector(target, true, &remote_command) {
+    match connector(target, true, op_bridge_socket_dir().as_deref(), &remote_command) {
         Some(args) => {
             // ssh / kubectl も対話ログインシェルの PATH で探す。端末に繋がっているので、rc の出力はそのまま見せる
             command.args(["-lic", "exec \"$@\"", "sh"]);
@@ -443,6 +554,7 @@ mod tests {
             skip_permissions: false,
             forward_agent: None,
             avatar: None,
+            op_bridge: None,
         }
     }
 
@@ -461,6 +573,7 @@ mod tests {
             skip_permissions: false,
             forward_agent: false,
             avatar: None,
+            op_bridge: None,
         }
     }
 
@@ -721,6 +834,7 @@ mod tests {
             skip_permissions: false,
             forward_agent: false,
             avatar: None,
+            op_bridge: None,
         };
         let argument = "it's \"a\" $HOME `id` ; b";
         let command = pipe_command(&target, Some(home.to_str().unwrap()), &strings(&["report", argument]));
@@ -747,11 +861,12 @@ mod tests {
             skip_permissions: false,
             forward_agent: false,
             avatar: None,
+            op_bridge: None,
         };
         let remote_command = strings(&["sh", "-c", "echo 'a b'"]);
 
         // Act
-        let args = connector(&target, false, &remote_command).unwrap();
+        let args = connector(&target, false, None, &remote_command).unwrap();
 
         // Assert: 相手のシェルが解釈すると元の 3 引数に戻る
         assert_eq!(
@@ -763,6 +878,91 @@ mod tests {
     }
 
     #[test]
+    fn op_bridge_is_validated_and_only_for_ssh() {
+        // Arrange
+        let op = |home: &str, host: Option<&str>| {
+            Some(OpBridgeConfig { remote_home: home.to_string(), host: host.map(str::to_string) })
+        };
+        let with = |op_bridge| TargetConfig { op_bridge, ..ssh_config("amedeo", "user@host") };
+
+        // Act
+        let defaulted = build_targets(&[with(op("/home/ytyng/", None))]).unwrap();
+        let named = build_targets(&[with(op("/home/ytyng", Some("amedeo-2")))]).unwrap();
+
+        // Assert
+        assert_eq!(defaulted[0].op_bridge, Some(OpBridge { host: "amedeo".into(), remote_home: "/home/ytyng".into() }));
+        assert_eq!(named[0].op_bridge.as_ref().unwrap().host, "amedeo-2");
+        for bad in [op("home/ytyng", None), op("/home/a:b", None), op("/home/a b", None), op("/home/a\\b", None), op("/home/a", Some("../x"))] {
+            assert!(build_targets(&[with(bad)]).unwrap_err().contains("opBridge"));
+        }
+        let kubernetes = TargetConfig {
+            ssh: None,
+            kubernetes: Some(KubernetesConfig {
+                kubeconfig: None,
+                context: None,
+                namespace: None,
+                deployment: "dep".to_string(),
+                container: None,
+            }),
+            op_bridge: op("/home/a", None),
+            ..ssh_config("k", "unused")
+        };
+        assert!(build_targets(&[kubernetes]).unwrap_err().contains("opBridge"));
+    }
+
+    #[test]
+    fn op_bridge_forward_needs_the_mac_socket_and_names_each_session_uniquely() {
+        // Arrange
+        let dir = std::env::temp_dir().join(format!("beckwell-op-bridge-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let op = OpBridge { host: "amedeo".into(), remote_home: "/home/ytyng".into() };
+        let without_daemon = op_bridge_forward(&op, &dir);
+        let socket = dir.join("amedeo.sock");
+        let _listener = std::os::unix::net::UnixListener::bind(&socket).unwrap();
+
+        // Act
+        let a = op_bridge_forward(&op, &dir).unwrap();
+        let b = op_bridge_forward(&op, &dir).unwrap();
+
+        // Assert
+        assert_eq!(without_daemon, None);
+        assert_eq!(a[..3], ["-o", "ControlPath=none", "-R"]);
+        let (remote, local) = a[3].split_once(':').unwrap();
+        assert!(remote.starts_with("/home/ytyng/.op-bridge/beckwell-") && remote.ends_with(".sock"), "{}", remote);
+        assert_eq!(local, socket.to_string_lossy());
+        assert_ne!(a[3], b[3]);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn op_bridge_forward_goes_only_on_connections_given_the_socket_dir() {
+        // Arrange
+        let dir = std::env::temp_dir().join(format!("beckwell-op-bridge-connector-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let _listener = std::os::unix::net::UnixListener::bind(dir.join("amedeo.sock")).unwrap();
+        let config = TargetConfig {
+            op_bridge: Some(OpBridgeConfig { remote_home: "/home/ytyng".into(), host: None }),
+            ..ssh_config("amedeo", "user@host")
+        };
+        let target = build_targets(&[config]).unwrap().remove(0);
+        let without = build_targets(&[ssh_config("plain", "user@host")]).unwrap().remove(0);
+        let remote_command = strings(&["true"]);
+
+        // Act
+        let long_lived = connector(&target, false, Some(&dir), &remote_command).unwrap();
+        let short_lived = connector(&target, false, None, &remote_command).unwrap();
+        let not_configured = connector(&without, true, Some(&dir), &remote_command).unwrap();
+
+        // Assert: -R は宛先 (--) より前に入る
+        let r = long_lived.iter().position(|a| a == "-R").expect("long-lived ssh gets -R");
+        assert_eq!(long_lived[r - 2..r], strings(&["-o", "ControlPath=none"])[..]);
+        assert!(r < long_lived.iter().position(|a| a == "--").unwrap());
+        assert!(!short_lived.iter().any(|a| a == "-R"));
+        assert!(!not_configured.iter().any(|a| a == "-R"));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
     fn forward_agent_switches_the_ssh_option_and_is_only_for_ssh() {
         // Arrange
         let on = TargetConfig { forward_agent: Some(true), ..ssh_config("a", "user@host") };
@@ -770,9 +970,9 @@ mod tests {
         let remote_command = strings(&["sh", "-c", "true"]);
 
         // Act
-        let on_chat = connector(&targets[0], false, &remote_command).unwrap();
-        let on_terminal = connector(&targets[0], true, &remote_command).unwrap();
-        let off_terminal = connector(&targets[1], true, &remote_command).unwrap();
+        let on_chat = connector(&targets[0], false, None, &remote_command).unwrap();
+        let on_terminal = connector(&targets[0], true, None, &remote_command).unwrap();
+        let off_terminal = connector(&targets[1], true, None, &remote_command).unwrap();
 
         // Assert: 既定は -a を明示して無効にする。Kubernetes には false でも書けない
         assert_eq!(&on_chat[..4], &strings(&["ssh", "-T", "-o", "BatchMode=yes"])[..]);
@@ -805,8 +1005,8 @@ mod tests {
         let remote_command = strings(&["sh", "-c", "echo hi"]);
 
         // Act
-        let chat = connector(&target, false, &remote_command).unwrap();
-        let terminal = connector(&target, true, &remote_command).unwrap();
+        let chat = connector(&target, false, None, &remote_command).unwrap();
+        let terminal = connector(&target, true, None, &remote_command).unwrap();
 
         // Assert
         assert_eq!(
