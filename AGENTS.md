@@ -105,6 +105,9 @@ targets:
     ssh: ytyng@amedeo.example.com      # ssh に渡す接続先
     workingDirectory: ~/workspace      # 任意
     forwardAgent: true                 # 任意。ssh のエージェントフォワーディング (ssh だけ。既定は false で -a を渡す)
+    opBridge:                          # 任意。op-bridge の逆トンネル (ssh だけ)
+      remoteHome: /home/ytyng          # 接続先のホームディレクトリ (絶対パス)
+      host: amedeo                     # 任意。Mac 側のソケット名 (省略時は name)
   - name: york
     kubernetes:
       kubeconfig: ~/.kube/config-klimt # 任意
@@ -122,6 +125,7 @@ targets:
 - `agents` に無いエージェントは、新規タブの画面で選べない (`get_targets` が接続先ごとの `agents` を返し、`tab-spec.ts` の `agentChoices` が判定する)。`start_shell` / `agent_start` も `Target::check_agent` で断る。素のシェルは常に開ける
 - `skipPermissions: true` の接続先では、エージェントを権限確認なしで起動する。足す引数は `target.rs` の `Agent` が持つ: Claude は `--dangerously-skip-permissions` (チャットもターミナルも)、Codex はターミナルが `--dangerously-bypass-approvals-and-sandbox`、チャットの `codex app-server` にはそのフラグが無いので `-c approval_policy="never" -c sandbox_mode="danger-full-access"` (`thread/start` の既定になる。codex 0.162 で確認)。チャットは `agent_argv`、ターミナルは `remote_pty_script` / `pty_initial_input` で足す。フロントの `codex.ts` は変えていない (承認方針を渡さない設計のまま)。`get_targets` が `skipPermissions` を返し、新規タブの画面は Claude / Codex のボタンの右上に `Yolo` の印を出す。ローカルは `targets` に書けないので対象外。Claude の `--dangerously-skip-permissions` でも `AskUserQuestion` は `can_use_tool` で届く (2.1.305 で確認)。手元の `~/.claude/settings.json` に `permissions.defaultMode: auto` があると、init イベントの `permissionMode` は `auto` のままになる (フラグが無い時は `default`、素の設定にフラグを付けると `bypassPermissions`)。Claude Code は root では `--dangerously-skip-permissions` を拒否する (`IS_SANDBOX=1` で通る)
 - `forwardAgent: true` の ssh の接続先は `ssh -A`、それ以外の ssh は `ssh -a` (`connector`)。無効の時も `-a` を明示して、`~/.ssh/config` の `ForwardAgent yes` を効かせない。Kubernetes の接続先に書くと `build_targets` が拒否する
+- `opBridge` の ssh の接続先は、タブが開いている間続く ssh (ターミナルタブの `pty_command`、チャットタブのエージェントの `agent_pipe_command`) にだけ `-o ControlPath=none -R <remoteHome>/.op-bridge/beckwell-<pid>-<時刻>-<連番>.sock:~/.op-bridge/<host>.sock` を足す (`connector` の `op_bridge_dir`、`op_bridge_forward`)。`ControlPath=none` は、接続共有の親接続に転送を載せないため (載るとタブを閉じても転送が残る)。記録の読み書きや一覧の取得などの短い ssh (`pipe_command`) には足さない。sshd は切断時にソケットのファイルを消さないので、短い ssh に付けると終わるたびに使えないソケットが接続先に残る。転送先の名前を ssh ごとに変えるのも同じ理由 (同じ名前だと、サーバーが `StreamLocalBindUnlink yes` でない限り次の接続が bind に失敗する)。接続先の op-bridge は繋がらないソケットを消して、生きているものを探す。Mac 側のソケットが無い (daemon が動いていない) 時は何も足さない。`:` と `\` (ssh が `-R` の解釈でエスケープとして消費する) と空白を含むパスは `build_targets` が断る。Kubernetes の接続先に書くと拒否する
 - `avatar` (CYBERNEURA-DEV-1146、`avatar.rs`) は http(s) の URL か、手元の画像ファイルの絶対パス (`~/` 可。png / jpg / gif / webp。SVG はスクリプトを含められるので断る)。`build_targets` が解釈し、それ以外の値は設定の誤りにする。フロントは `target_avatar(target)` に接続先の名前だけを渡し、Rust が config.yaml に書かれたファイルを 2MB まで読んで data URL で返す (URL はそのまま返す)。WebView から任意のパスを読める口を作らないため、asset プロトコルは使わず、パスも受け取らない。ページはタブを開くたびに読み直して `avatars` に持ち、タブバー (`tab-bar.ts` の `tabLabel` が先頭の `<接続先>: ` を落とし、`tabHoverTitle` がホバーの説明に名前を残す) とチャットタブの会話の先頭 (`ChatTab` の `avatar`) に出す。img の読み込みに失敗した src は `brokenAvatars` に入れて名前の表示に戻す。URL の画像は WebView が直接読む (CSP は設定していない。`referrerpolicy="no-referrer"`)
 - パイプで繋ぐ ssh (チャットタブ、記録の読み書き) には `ServerAliveInterval=15` / `ServerAliveCountMax=4` を付ける。回線が黙って切れた時に、1 分ほどで ssh が終わって `agent_exit` が届く (永続セッションの Reconnect が出る)
 - 設定を読めない時、新規タブの画面は理由を表示し、接続先はローカルだけになる。ローカルは既定値で使える

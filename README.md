@@ -291,6 +291,9 @@ targets:
     skipPermissions: true             # 任意。権限確認を飛ばして起動する
     forwardAgent: true                # 任意。ssh のエージェントフォワーディング (既定は無効)
     avatar: ~/Pictures/my-server.png  # 任意。タブと会話の先頭に出すアイコン (http(s) の URL も可)
+    opBridge:                         # 任意。op-bridge の逆トンネル (接続先から Mac の 1Password を読む)
+      remoteHome: /home/user          # 接続先のホームディレクトリ (絶対パス)
+      host: my-server                 # 任意。Mac 側のソケット名。省略時は name
 
   # Kubernetes の deployment (pod は kubectl が選ぶ)
   - name: my-pod
@@ -316,6 +319,7 @@ targets:
   - `agents`: その接続先で使えるエージェント (オプション)。`claude` と `codex` のうち使えるものを並べます。未指定なら両方。ここに無いものは、新規タブの画面で選べません (Terminal の Shell は、この設定にかかわらず選べます)
   - `skipPermissions`: `true` にすると、その接続先ではエージェントが権限確認なしで動きます (オプション。既定は `false`)。Claude は `--dangerously-skip-permissions`、Codex は承認なし・サンドボックスなし (Terminal は `--dangerously-bypass-approvals-and-sandbox`、Chat は `approval_policy=never` と `sandbox_mode=danger-full-access`) で起動します。新規タブの画面では、Agent のボタンに `Yolo` の印が付きます。Chat の Claude では、利用者への質問 (AskUserQuestion) は引き続き画面に出ます。Claude Code は root では `--dangerously-skip-permissions` を拒否するので、root で動くコンテナでは環境変数 `IS_SANDBOX=1` を設定してください
   - `forwardAgent`: `true` にすると、ssh にエージェントフォワーディング (`-A`) をさせます (オプション。`ssh` の接続先だけ)。既定は `false` で、`-a` を渡して無効にします (`~/.ssh/config` の `ForwardAgent yes` も効きません)
+  - `opBridge`: [op-bridge](https://github.com/ytyng/1password-bridge) の逆トンネルを張ります (オプション。`ssh` の接続先だけ)。ターミナルタブとチャットタブのエージェントの ssh に `-o ControlPath=none -R <remoteHome>/.op-bridge/beckwell-<一意な名前>.sock:~/.op-bridge/<host>.sock` を足し、接続先の `op read` / `op run` が Mac の 1Password に読み取りを頼めるようにします。Mac で `op-bridge daemon` が動いていない (`~/.op-bridge/<host>.sock` が無い) 時は足しません。`remoteHome` は接続先のホームディレクトリの絶対パス (`:` `\` 空白は使えません)、`host` は Mac 側のソケット名と承認ダイアログに出る名前 (省略時は `name`)。接続先では先に `op-bridge setup-remote` を実行して `~/.op-bridge` を作っておきます
   - `avatar`: その接続先のアバター (オプション)。`http://` / `https://` の URL か、手元の画像ファイルのパス (絶対パスか `~/`。png / jpg / gif / webp、2MB まで)。指定すると、タブでは接続先の名前の代わりにアバターを出し (名前はマウスを乗せると出ます)、チャットタブでは会話の先頭にも出します。読み込めない時は名前の表示に戻ります。URL の画像は、タブを開くたびにその URL から読み込みます
 
 設定ファイルに誤りがある時は、新規タブの画面に理由が表示され、接続先は `local` だけになります。設定ファイルは新規タブの画面を開くたびに読み直します。

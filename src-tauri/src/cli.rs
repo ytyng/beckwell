@@ -436,6 +436,7 @@ mod tests {
             skip_permissions: false,
             forward_agent: false,
             avatar: None,
+            op_bridge: None,
         }
     }
 

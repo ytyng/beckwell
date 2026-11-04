@@ -230,7 +230,7 @@ pub async fn agent_start(
 
         // リモートの接続先では、子プロセスは ssh / kubectl になる。それを止めると相手のエージェントは
         // stdin の EOF を受け取り、実行中のツールを止めてから自分で終了する (永続セッションでは中継だけが終わる)
-        let mut child = crate::target::pipe_command(&target, cwd.as_deref(), &argv)
+        let mut child = crate::target::agent_pipe_command(&target, cwd.as_deref(), &argv)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
