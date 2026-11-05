@@ -45,3 +45,11 @@ export function tabHoverTitle(title: string, target: string, hasAvatar: boolean)
   if (!hasAvatar || title === target || title.startsWith(`${target}: `)) return title;
   return `${target}: ${title}`;
 }
+
+// タブ名と要約 (CYBERNEURA-DEV-1198)。要約をホバーで出す設定 (tabSummary.display: tooltip) の時は、
+// ホバーの説明の 2 行目以降に要約を足す
+
+/** ホバーの説明。要約があれば空行を挟んで足す */
+export function tabSummaryTitle(title: string, summary: string | undefined): string {
+  return summary ? `${title}\n\n${summary}` : title;
+}

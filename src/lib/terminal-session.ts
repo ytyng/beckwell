@@ -49,6 +49,8 @@ export type FindResults = { resultIndex: number; resultCount: number };
 
 export type TerminalSessionOptions = {
   onTitleChange: (title: string) => void;
+  // 出力を画面に反映した時 (タブ名と要約の生成を予約するのに使う。tab-summary.ts)
+  onOutput?: () => void;
 };
 
 // タブ 1 つぶんのターミナル (xterm.js + Rust 側の PTY)
@@ -131,6 +133,7 @@ export class TerminalSession {
     terminal.loadAddon(search);
     search.onDidChangeResults((results) => this.onFindResults?.(results));
     this.search = search;
+    if (options.onOutput) terminal.onWriteParsed(options.onOutput);
 
     // WebGL アドオンを読み込み (高速レンダリング)
     try {
@@ -272,6 +275,18 @@ export class TerminalSession {
 
   getSelection(): string {
     return this.terminal?.getSelection() ?? '';
+  }
+
+  // 通常バッファの末尾 lines 行の文字 (タブ名と要約に使う)。vim などの全画面のアプリの表示中でも、
+  // その前にシェルで打った内容の方がタブの用途をよく表すので、代替バッファは読まない
+  recentText(lines: number): string {
+    const buffer = this.terminal?.buffer.normal;
+    if (!buffer) return '';
+    const out: string[] = [];
+    for (let y = Math.max(0, buffer.length - lines); y < buffer.length; y++) {
+      out.push(buffer.getLine(y)?.translateToString(true) ?? '');
+    }
+    return out.join('\n').trim();
   }
 
   setActive(active: boolean) {

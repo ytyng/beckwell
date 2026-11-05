@@ -80,6 +80,7 @@ pgrep -P "$(pgrep -f target/debug/beckwell | head -1)"  # アプリの子プロ�
 - `src-tauri/src/persistent_session.rs`: チャットタブの永続セッション。接続先で切り離して動かすエージェントの起動・中継・再生・一覧・終了の sh スクリプト
 - `src-tauri/src/attachments.rs`: チャットタブに貼り付け / ドロップされた画像を tmp に置く (`save_attachment` は raw body、`import_attachment` はパスの複製。丸ごと読まずに `io::copy` で流す)
 - `src-tauri/src/target.rs`: 接続先 (ローカル / SSH / Kubernetes) の設定の検証と、接続先ごとのコマンドの組み立て
+- `src/lib/tab-summary.ts` / `src-tauri/src/tab_summary.rs`: タブ名と要約の自動生成 (いつ送るか / provider の起動と応答の整形。config.yaml の `tabSummary`、既定は無効)
 - `src-tauri/src/avatar.rs`: 接続先のアバター (`targets[].avatar`) の解釈と、手元の画像ファイルの読み込み
 - 設定ファイル: `~/.config/beckwell/config.yaml` (`startupCommand`、`workingDirectory`、`targets`、`startupTab`)。環境変数 `BECKWELL_CONFIG` で別のパスを読ませられる
 
@@ -94,6 +95,21 @@ pgrep -P "$(pgrep -f target/debug/beckwell | head -1)"  # アプリの子プロ�
 - チャットタブが権限確認か質問 (`permission` / `question` の項目で `decision` が無いもの) の返事を待っている間は、タブの文字が琥珀色になり、タイトルの右に `!` のバッヂが出る (裏のタブなら背景も変える)。判定は `chat/waiting.ts` の `isWaitingForInput` (`ChatTab` の「working…」を消す判定と同じ) で、`ChatTab` が `onWaitingChange` でページに知らせ、ページは `TabInfo.waiting` に持つ。見た目のクラスは `tab-bar.ts` (ページは Tauri に依存していて vitest で mount できないので、クラスの組み立てだけを関数にしてテストしている)。ターミナルタブは対象外 (claude の状態を読めない)
 - 非アクティブタブは `visibility: hidden`。`display: none` だとサイズ 0 で、ターミナルの cols / rows が最小値まで縮む
 - ターミナルと入力エリアは常に同じ大きさで置いたままにし、チャットタブと新規タブの画面はその上に重ねる。前面のタブの種類で入力エリアを出し入れすると、裏にあるターミナルの cols / rows が変わるため。重ねる側には z-index が要る (ACE のガターが z-index: 4 で上に出る)
+
+### タブ名と要約 (CYBERNEURA-DEV-1198)
+
+cyberneura/astragal の同じ機能 (CYBERNEURA-DEV-1197) と同じ設計。
+
+- **既定は無効** (`tabSummary.enabled`)。画面の中身を外へ送るので README に送る範囲を書いてある。フロントには `get_tab_summary_config` が `enabled` / `display` / `intervalSeconds` だけを返す (`FrontendTabSummary`。`Config` の Serialize もこれを通すので、API キーは書き出されない)。フロントは起動時に 1 回読み、`tab_summary_generate` は毎回 config.yaml を読み直す
+- **CLI の provider はツールを全部切って起動する。** ターミナルの出力もエージェントの会話も任意の文字列を含む。Claude Code は `--tools "" --strict-mcp-config --setting-sources "" --no-session-persistence`、Codex は `--disable shell_tool / unified_exec / code_mode_host / view_image / image_generation / apps / plugins / remote_plugin / browser_use / in_app_browser / computer_use / multi_agent`、`-c web_search=disabled`、`--ignore-user-config` (`~/.codex/config.toml` の `mcp_servers` は `--disable` では消えない)。read-only の sandbox でもファイルは読めるので sandbox だけに頼らない。2026-11-05 に codex 0.156 で、これを全部切ると `/etc/hostname` を読めないこと (`view_image` は画像パスのファイルを読み、`code_mode_host` は `functions.exec` の JS) を確かめた。知らない feature 名を渡すと codex は `Unknown feature flag` で起動を断る (要約が失敗するだけで、緩む方には倒れない)。モデルの「使えるツール」の自己申告は当てにならないので、確かめる時は実際にファイルを読ませる
+- CLI は常に手元で、`target::pipe_command(&Target::local(None), 空の一時ディレクトリ, argv)` + `claude_sessions::run_with` で起動する (対話ログインシェル経由、rc の出力は捨てる。チャットタブのエージェントと同じ経路)。テキストは全部標準入力で渡す。Codex の応答は `-o` のファイルから読む。CLI の起動は `CLI_LOCK` で 1 本にする
+- OpenAI / Anthropic の API は reqwest 0.12 (tauri が引いている版) に `native-tls` を足して使う (TLS は macOS の Security.framework)
+- 名前の幅 (全角 10 / 半角 20) と重複は Rust (`clean_title` / `make_unique`) で揃える。幅は East Asian Wide の主な範囲で近似している (`char_width`)
+- いつ送るかは `TabSummarizer` (Tauri にも DOM にも依存しない。vitest でタイマーを差し替えてテストしている): `touch` から 5 秒動きが無ければ、タブごとに `intervalSeconds` に 1 回、全体で同時に 1 本。待ち行列に入った後に `touch` されたら列から外して待ち直す。前回と同じ文字は送らない (失敗した時は覚えず、次の `touch` の後に送り直す)。チャットタブは応答の途中 (`ChatTab.isBusy`) は送らない (ストリーミングは項目の数が変わらないので `touch` されず、5 秒で静かに見える)
+- `touch` はターミナルタブが `onWriteParsed` (`TerminalSessionOptions.onOutput`)、チャットタブが項目の数と `busy` の変化 (`ChatTab` の `onActivity`。ストリーミングの差分では呼ばない) で呼ぶ。中身はターミナルが `TerminalSession.recentText` (通常バッファの末尾 120 行)、チャットが `ChatTab.summaryText` (`chatSummaryText`: 利用者とアシスタントの文とツール名。思考と注記は入れない)
+- 名前は `TabInfo.autoTitle` に持ち、あれば `title` の代わりにタブバーに出す (元の `title` はホバーの説明に残る)。要約は `TabInfo.summary`。`display: tooltip` はホバーの説明の下に足し (`tab-bar.ts` の `tabSummaryTitle`)、`bar` はタブバーの下に常に 1 行置く (要約の有無で高さを変えると、ターミナルの rows が動く)
+- 失敗したら名前は変えず、要約の場所に理由を出す
+- **実機確認は未実施。** Rust は抜き出したクレートで単体テストと、このホストの claude / codex を `pipe_command` 経由で実際に呼ぶ結合確認をした。fm と API の provider は呼んでいない
 
 ### 接続先
 

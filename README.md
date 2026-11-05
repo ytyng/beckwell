@@ -156,6 +156,8 @@ beckwell/
 
 最後のタブを閉じてもアプリは終了せず、タブが無い画面になります。終了は ⌘Q です。
 
+設定の `tabSummary` を有効にすると、タブの中身から LLM がタブ名 (全角 10 / 半角 20 文字まで。開いている他のタブと重ならない名前) と 1〜2 文の要約を付けます。要約はタブにマウスを乗せた時の説明か、タブバーの下の 1 行に出ます (「タブ名と要約」の節)。
+
 ### チャットタブ
 
 Claude Code (`claude` コマンドの stream-json モード) か Codex (`codex app-server`) を起動し、応答・思考・ツール実行をブロックごとに表示します。
@@ -305,6 +307,16 @@ targets:
       container: main                         # 任意
     workingDirectory: /workspace              # 任意
     agents: [claude]                          # 任意。codex が入っていない接続先では claude だけにする
+
+# タブ名と要約の自動生成 (既定は無効)
+tabSummary:
+  enabled: true
+  provider: claude-code   # claude-code / codex / fm / openai / anthropic
+  display: tooltip        # tooltip (タブにマウスを乗せた時) / bar (タブバーの下の 1 行)
+  model: ""               # 空なら provider ごとの既定
+  command: ""             # claude-code / codex / fm で起動するコマンド。空なら claude / codex / fm
+  apiKey: ""              # openai / anthropic の API キー。空なら OPENAI_API_KEY / ANTHROPIC_API_KEY
+  intervalSeconds: 120    # 同じタブを作り直す最短の間隔 (15 秒以上)
 ```
 
 ### 利用可能な設定項目
@@ -321,6 +333,26 @@ targets:
   - `forwardAgent`: `true` にすると、ssh にエージェントフォワーディング (`-A`) をさせます (オプション。`ssh` の接続先だけ)。既定は `false` で、`-a` を渡して無効にします (`~/.ssh/config` の `ForwardAgent yes` も効きません)
   - `opBridge`: [op-bridge](https://github.com/ytyng/1password-bridge) の逆トンネルを張ります (オプション。`ssh` の接続先だけ)。ターミナルタブとチャットタブのエージェントの ssh に `-o ControlPath=none -R <remoteHome>/.op-bridge/beckwell-<一意な名前>.sock:~/.op-bridge/<host>.sock` を足し、接続先の `op read` / `op run` が Mac の 1Password に読み取りを頼めるようにします。Mac で `op-bridge daemon` が動いていない (`~/.op-bridge/<host>.sock` が無い) 時は足しません。`remoteHome` は接続先のホームディレクトリの絶対パス (`:` `\` 空白は使えません)、`host` は Mac 側のソケット名と承認ダイアログに出る名前 (省略時は `name`)。接続先では先に `op-bridge setup-remote` を実行して `~/.op-bridge` を作っておきます
   - `avatar`: その接続先のアバター (オプション)。`http://` / `https://` の URL か、手元の画像ファイルのパス (絶対パスか `~/`。png / jpg / gif / webp、2MB まで)。指定すると、タブでは接続先の名前の代わりにアバターを出し (名前はマウスを乗せると出ます)、チャットタブでは会話の先頭にも出します。読み込めない時は名前の表示に戻ります。URL の画像は、タブを開くたびにその URL から読み込みます
+
+- `tabSummary`: タブ名と要約の自動生成 (オプション。既定は無効)。下の「タブ名と要約」を参照
+
+### タブ名と要約
+
+`tabSummary.enabled: true` にすると、中身の変わったタブの最近の部分を LLM に渡し、タブ名と要約を付けます。画面の中身を外へ送る機能なので、既定は無効です。
+
+| `provider` | 使うもの | 既定のモデル |
+|---|---|---|
+| `claude-code` | Claude Code の CLI (`claude -p`)。Claude のサブスクリプションで動きます | `haiku` |
+| `codex` | Codex の CLI (`codex exec`)。ChatGPT のサブスクリプションで動きます | CLI の既定 |
+| `fm` | `fm respond` (macOS のオンデバイスの Foundation Models)。Mac の外へは送りません | — |
+| `openai` | OpenAI の API (`apiKey` か環境変数 `OPENAI_API_KEY`) | `gpt-6-luna` |
+| `anthropic` | Anthropic の API (`apiKey` か環境変数 `ANTHROPIC_API_KEY`) | `claude-haiku-5-5` |
+
+- **送るもの**: ターミナルタブは画面 (通常のバッファ) の末尾 120 行、チャットタブは会話 (利用者とエージェントの文、使ったツールの名前) の末尾 8,000 文字 (`fm` は 2,000 文字)、それと他のタブの名前。vim などの全画面のアプリの表示と、思考は送りません
+- **いつ送るか**: 中身が変わってから 5 秒動きが無くなった時。同じタブは `intervalSeconds` (既定 120 秒) に 1 回まで、全体で同時に 1 つ。前回と同じ中身は送りません
+- **CLI はツールを使えない状態で起動します**: タブの中身には指示のような文も混ざりうるので、`claude` は `--tools ""` で MCP と設定ファイルも読まずに、`codex` はコマンドの実行・画像の読み込み・ブラウザ・アプリ連携・サブエージェントを切り `~/.codex/config.toml` も読まずに、空の一時ディレクトリで起動します。CLI は常に手元で、チャットタブのエージェントと同じく対話ログインシェル経由で起動します (リモートの接続先のタブでも、要約は手元の CLI が作ります)
+- 失敗した時 (CLI が無い、ログインしていない、API キーが無い等) は、名前はそのままで、要約の場所に理由が出ます
+- 設定はアプリの起動時に読みます (有効 / 無効と表示の場所)。`provider` などは生成のたびに読み直します
 
 設定ファイルに誤りがある時は、新規タブの画面に理由が表示され、接続先は `local` だけになります。設定ファイルは新規タブの画面を開くたびに読み直します。
 

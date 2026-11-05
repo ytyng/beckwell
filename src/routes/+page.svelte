@@ -12,7 +12,8 @@
   import { quotePath } from '$lib/chat/attachments';
   import NewTab from '$lib/NewTab.svelte';
   import { DEFAULT_TAB_SPEC, LOCAL_TARGET, normalizeTabSpec, type Agent, type TabSpec, type TargetInfo } from '$lib/tab-spec';
-  import { tabClasses, tabHoverTitle, tabLabel, tabTitle, WAITING_BADGE } from '$lib/tab-bar';
+  import { tabClasses, tabHoverTitle, tabLabel, tabSummaryTitle, tabTitle, WAITING_BADGE } from '$lib/tab-bar';
+  import { CONTENT_LINES, TabSummarizer, type TabSummaryConfig } from '$lib/tab-summary';
   import type { ChatAgent } from '$lib/chat';
   import type { TransferNote } from '$lib/chat/transfer';
 
@@ -24,7 +25,8 @@
   // resume / notes は別の接続先から移してきたチャットタブが、続きから始めるセッションの ID と最初に出す注記
   // side はタブの右に開いたサブターミナル (shellId は start_shell の ID、width は区画の幅)。開いているかはタブごと
   type SideInfo = { shellId: number; generation: number; cwd: string | null; width: number };
-  type TabInfo = { id: number; title: string; kind: TabKind; target: string; agent: ChatAgent; presetMessage?: string; cwd?: string; waiting?: boolean; resume?: string; notes?: TransferNote[]; model?: string; persistent?: boolean; side?: SideInfo };
+  // autoTitle / summary は LLM が付けたタブ名と要約 (config.yaml の tabSummary。tab-summary.ts)。名前があれば title の代わりに出す
+  type TabInfo = { id: number; title: string; kind: TabKind; target: string; agent: ChatAgent; presetMessage?: string; cwd?: string; waiting?: boolean; resume?: string; notes?: TransferNote[]; model?: string; persistent?: boolean; side?: SideInfo; autoTitle?: string; summary?: string };
   // コマンドラインから開くよう求められたタブ (Rust の cli::TabRequest)
   type CliTabRequest = TabSpec & { message: string | null; cwd: string | null };
   // startPromise: start_shell が登録を終える前に close_shell を送ると空振りして孤児 PTY が残るため、閉じる時に待つ
@@ -60,6 +62,9 @@
   // チャットタブのコンポーネント (ファイルのドロップを渡す先)
   const chatTabs: Record<number, ChatTab | undefined> = {};
   const unlisteners: UnlistenFn[] = [];
+  // タブ名と要約の自動生成。設定で有効な時だけ作る (起動時に 1 回読む)
+  let summaryConfig = $state<TabSummaryConfig | null>(null);
+  let summarizer: TabSummarizer | null = null;
 
   // 購読完了を待つ間に破棄されていたら、その場で解除する
   async function subscribe(listening: Promise<UnlistenFn>) {
@@ -94,6 +99,7 @@
     const index = replaceId === undefined ? -1 : tabs.findIndex((t) => t.id === replaceId);
     if (index === -1) tabs.push(tab);
     else tabs.splice(index, 1, tab);
+    if (replaceId !== undefined) summarizer?.untrack(replaceId);
     // 入れ替えたタブ (Move… の元のタブ) のサブターミナルは破棄されるので、それで広げたウィンドウを戻す
     if (replaceId !== undefined) void restoreWidening(replaceId);
     activateTab(tab.id);
@@ -117,6 +123,7 @@
     if (!ready) return;
     const id = nextTabId++;
     addTab({ id, title: target === LOCAL_TARGET ? `Chat ${id}` : target, kind: 'chat', target, agent, presetMessage, cwd, resume, notes, model, persistent }, replaceId);
+    summarizer?.track(id, () => chatTabs[id]?.summaryText() ?? '', () => !(chatTabs[id]?.isBusy() ?? false));
   }
 
   async function createTerminalTab(target: string = LOCAL_TARGET, agent: Agent = 'shell', replaceId?: number, presetMessage = '', cwd?: string) {
@@ -135,10 +142,12 @@
     // ID は単調増加なので、閉じたタブの番号が再利用されず表示名が重複しない
     // cwd はサブターミナルを開く時に使う (シェルが今いるディレクトリを読めない時)
     addTab({ id, title: target === LOCAL_TARGET ? `Tab ${id}` : target, kind: 'terminal', target, agent: 'claude', cwd }, replaceId);
+    summarizer?.track(id, () => terminal.recentText(CONTENT_LINES));
 
     try {
       await terminal.open({
         onTitleChange: (title) => setTabTitle(id, title),
+        onOutput: () => summarizer?.touch(id),
       });
       if (destroyed) {
         // 破棄後なので UI は無い。起動したシェルだけ片付ける
@@ -293,6 +302,29 @@
     if (tab) tab.title = title;
   }
 
+  // タブバーに出している名前 (他のタブと重ならない名前を作らせるために渡す)
+  function shownTitle(id: number): string {
+    const tab = tabs.find((t) => t.id === id);
+    return tab ? (tab.autoTitle ?? tab.title) : '';
+  }
+
+  function setupSummarizer(config: TabSummaryConfig) {
+    summaryConfig = config;
+    if (!config.enabled) return;
+    summarizer = new TabSummarizer({
+      intervalMs: config.intervalSeconds * 1000,
+      generate: (content, otherTitles) => invoke<{ title: string; summary: string }>('tab_summary_generate', { content, otherTitles }),
+      title: shownTitle,
+      apply: (id, result) => {
+        const tab = tabs.find((t) => t.id === id);
+        if (!tab) return;
+        if (result.title) tab.autoTitle = result.title;
+        tab.summary = result.summary;
+      },
+      onError: (error) => console.warn('tab summary:', error),
+    });
+  }
+
   function setTabWaiting(id: number, waiting: boolean) {
     const tab = tabs.find((t) => t.id === id);
     if (tab && (tab.waiting ?? false) !== waiting) tab.waiting = waiting;
@@ -331,6 +363,7 @@
     if (index === -1) return;
 
     tabs.splice(index, 1);
+    summarizer?.untrack(id);
     void restoreWidening(id);
     const resources = terminalResources.get(id);
     terminalResources.delete(id);
@@ -500,7 +533,10 @@
       : { targets: [] as TargetInfo[] };
     // コマンドラインでタブを指定して起動した時は、起動時のタブの代わりにそのタブを開く
     const cliRequests = await invoke<CliTabRequest[]>('take_cli_requests');
+    // タブを開く前に読む (開いたタブから追跡する)。読めなければ無効のまま
+    const tabSummary = await invoke<TabSummaryConfig>('get_tab_summary_config').catch(() => null);
     if (destroyed) return;
+    if (tabSummary) setupSummarizer(tabSummary);
     ready = true;
     if (cliRequests.length > 0) cliRequests.forEach(openCliRequest);
     else openTab(startupTab ? normalizeTabSpec(startupTab, targetList.targets) : DEFAULT_TAB_SPEC);
@@ -546,6 +582,7 @@
     ready = false;
     window.removeEventListener('keydown', handleTabShortcut, true);
     unlisteners.forEach((unlisten) => unlisten());
+    summarizer?.dispose();
     terminalResources.forEach(({ terminal, editorSession }) => {
       terminal.dispose();
       editorSession.destroy();
@@ -569,7 +606,10 @@
         <div
           class="group flex items-center min-w-0 max-w-[200px] border-r border-[#333] cursor-default {tabClasses(tab.id === activeTabId, tab.waiting ?? false)}"
           style={tab.id === activeTabId ? `background-color: ${TERMINAL_BG_COLOR};` : ''}
-          title={tabTitle(tabHoverTitle(tab.title, tab.target, avatar !== undefined), tab.waiting ?? false)}
+          title={tabSummaryTitle(
+            tabTitle(tabHoverTitle(tab.title, tab.target, avatar !== undefined), tab.waiting ?? false),
+            summaryConfig?.display === 'tooltip' ? tab.summary : undefined,
+          )}
         >
           <button
             type="button"
@@ -593,7 +633,9 @@
                 onerror={() => (brokenAvatars[avatar] = true)}
               />
             {/if}
-            {#if tabLabel(tab.title, tab.target, avatar !== undefined)}
+            {#if tab.autoTitle}
+              <span class="truncate">{tab.autoTitle}</span>
+            {:else if tabLabel(tab.title, tab.target, avatar !== undefined)}
               <span class="truncate">{tabLabel(tab.title, tab.target, avatar !== undefined)}</span>
             {/if}
             {#if tab.waiting}
@@ -623,6 +665,14 @@
       onclick={createLauncherTab}
     >+</button>
   </div>
+  {#if summaryConfig?.enabled && summaryConfig.display === 'bar'}
+    <!-- 前面のタブの要約。要約の有無で高さを変えない (ターミナルの rows が動くため)。1 行に収まらない分はホバーで読む -->
+    <div
+      class="h-6 shrink-0 px-3 leading-6 truncate text-[11px] bg-[#141414] border-b border-[#333] select-text {activeTab?.summary ? 'text-[#9a9a9a]' : 'text-[#555]'}"
+      title={activeTab?.summary ?? ''}
+      aria-live="polite"
+    >{activeTab?.summary || 'No summary yet'}</div>
+  {/if}
   <!-- ターミナルと入力エリアは常に同じ大きさで置いたままにし、チャットタブと新規タブの画面はその上に重ねる。
        前面のタブの種類で入力エリアを出し入れすると、裏にあるターミナルの cols / rows が変わってしまう。
        重ねる側に z-index が要るのは、ACE のガター (z-index: 4) が上に透けて出るため -->
@@ -662,6 +712,7 @@
             allocateProcessId={() => nextAgentProcessId++}
             onTitleChange={(title) => setTabTitle(tab.id, title)}
             onWaitingChange={(waiting) => setTabWaiting(tab.id, waiting)}
+            onActivity={() => summarizer?.touch(tab.id)}
             onMoveSession={(move) => createChatTab(move.target, 'claude', tab.id, move.message, move.cwd || undefined, move.resume, move.notes, move.model)}
             terminalOpen={tab.side !== undefined}
             onToggleTerminal={(cwd) => (tab.side ? closeSideTerminal(tab.id) : openSideTerminal(tab.id, cwd))}
