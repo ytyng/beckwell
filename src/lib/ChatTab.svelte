@@ -1,6 +1,7 @@
 <script lang="ts">
   import { isWaitingForInput } from '$lib/chat/waiting';
   import { isNearBottom } from '$lib/chat/scroll';
+  import { chatSummaryText } from '$lib/tab-summary';
   import { onMount, onDestroy, tick, untrack } from 'svelte';
   import { invoke } from '@tauri-apps/api/core';
   import { listen, type UnlistenFn } from '@tauri-apps/api/event';
@@ -53,8 +54,10 @@
     // 永続セッション (ssh の接続先の Claude だけ)。エージェントを接続先で切り離して動かし、
     // タブを閉じても回線が切れても動かし続ける。繋ぎ直すと、それまでの出力を再生してから続ける
     persistent?: boolean;
+    // 会話が増えた時・応答が終わった時に呼ぶ (タブ名と要約の生成を予約する。tab-summary.ts)
+    onActivity?: () => void;
   };
-  let { active, target, avatar, agent, presetMessage, initialCwd, initialResume, initialNotes, initialModel, persistent = false, generation, allocateProcessId, onTitleChange, onWaitingChange, onMoveSession, terminalOpen = false, onToggleTerminal }: Props = $props();
+  let { active, target, avatar, agent, presetMessage, initialCwd, initialResume, initialNotes, initialModel, persistent = false, generation, allocateProcessId, onTitleChange, onWaitingChange, onMoveSession, terminalOpen = false, onToggleTerminal, onActivity }: Props = $props();
   const remote = target !== LOCAL_TARGET;
   const agentLabel = AGENT_LABELS[agent];
   // 起動するとエージェントが報告した一覧に置き換わる (Claude)
@@ -129,6 +132,13 @@
   const showActivity = $derived(busy && !waitingForInput);
   $effect(() => {
     onWaitingChange?.(waitingForInput);
+  });
+  // ストリーミングの差分のたびには呼ばない (項目の数と応答待ちの切り替わりだけを見る)。
+  // 送るのは静かになってからなので、応答の終わりで busy が下りた時に最後の状態が送られる
+  $effect(() => {
+    void items.length;
+    void busy;
+    untrack(() => onActivity?.());
   });
   const activityText = $derived(stopping ? 'Stopping…' : `${agentLabel} is working…`);
   const showPastSessions = $derived(
@@ -856,6 +866,16 @@
       if (active) editor.focus();
     };
     attachmentQueue = attachmentQueue.then(batch, batch);
+  }
+
+  // タブ名と要約に渡す、会話の最近の部分
+  export function summaryText(): string {
+    return chatSummaryText(items);
+  }
+
+  // 応答の途中か (タブ名と要約は応答が終わってから作る)
+  export function isBusy(): boolean {
+    return busy;
   }
 
   // ウィンドウにドロップされたファイル。ドロップされた順にカーソル位置へ入れる。画像は tmp に複製して印に、

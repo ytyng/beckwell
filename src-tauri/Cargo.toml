@@ -1,6 +1,6 @@
 [package]
 name = "beckwell"
-version = "0.34.0"
+version = "0.35.0"
 description = "A Tauri App"
 authors = ["you"]
 edition = "2021"
@@ -29,6 +29,8 @@ tokio = { version = "1", features = ["full"] }
 tauri-plugin-single-instance = "2.3.5"
 tauri-plugin-dialog = "2"
 base64 = "0.22"
+# タブ名と要約 (tab_summary.rs) の OpenAI / Anthropic の API。tauri が既に引いている版に合わせ、TLS は OS のもの (macOS は Security.framework) を使う
+reqwest = { version = "0.12", default-features = false, features = ["json", "native-tls"] }
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"

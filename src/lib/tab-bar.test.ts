@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { tabClasses, tabHoverTitle, tabLabel, tabTitle, WAITING_BADGE, WAITING_TITLE_SUFFIX } from './tab-bar';
+import { tabClasses, tabHoverTitle, tabLabel, tabSummaryTitle, tabTitle, WAITING_BADGE, WAITING_TITLE_SUFFIX } from './tab-bar';
 
 describe('tabClasses', () => {
   it('keeps the plain colours when nothing is waiting', () => {
@@ -42,5 +42,13 @@ describe('tabLabel / tabHoverTitle (avatar)', () => {
     expect(tabHoverTitle('york', 'york', true)).toBe('york');
     expect(tabHoverTitle('user@host: ~', 'york', true)).toBe('york: user@host: ~');
     expect(tabHoverTitle('user@host: ~', 'york', false)).toBe('user@host: ~');
+  });
+});
+
+describe('tabSummaryTitle', () => {
+  it('adds the summary under the hover text only when there is one', () => {
+    expect(tabSummaryTitle('Chat 1', undefined)).toBe('Chat 1');
+    expect(tabSummaryTitle('Chat 1', '')).toBe('Chat 1');
+    expect(tabSummaryTitle('Chat 1', 'Fixing the build.')).toBe('Chat 1\n\nFixing the build.');
   });
 });

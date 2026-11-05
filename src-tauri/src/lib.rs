@@ -15,6 +15,7 @@ mod claude_sandbox;
 mod claude_sessions;
 mod claude_transfer;
 mod persistent_session;
+mod tab_summary;
 mod target;
 
 // タブ 1 つぶんの PTY
@@ -82,6 +83,9 @@ struct Config {
     // 起動時に開くタブ。無ければローカルの Claude のチャット
     #[serde(rename = "startupTab")]
     startup_tab: Option<StartupTab>,
+    // タブ名と要約の自動生成 (tab_summary.rs)。既定は無効
+    #[serde(rename = "tabSummary", default)]
+    tab_summary: tab_summary::TabSummaryConfig,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -638,6 +642,21 @@ async fn get_startup_tab() -> Option<StartupTab> {
     load_config().ok().and_then(|config| config.startup_tab)
 }
 
+// タブ名と要約の自動生成の設定のうち、フロントが使うもの (有効か・要約の出し方・間隔)。
+// 設定を読めない時は無効として扱う (新規タブの画面がその理由を出している)
+#[tauri::command]
+async fn get_tab_summary_config() -> tab_summary::FrontendTabSummary {
+    (&load_config().unwrap_or_default().tab_summary).into()
+}
+
+// タブ名と要約を作る。content はフロントが切り出したタブの最近の中身、other_titles は他のタブの今の名前。
+// 設定は毎回読み直す (provider を書き換えたら、アプリを起動し直さずに次の生成から効く)
+#[tauri::command]
+async fn tab_summary_generate(content: String, other_titles: Vec<String>) -> Result<tab_summary::TabSummary, String> {
+    let config = load_config()?;
+    tab_summary::generate(&config.tab_summary, &content, &other_titles).await
+}
+
 // 新規タブの画面に出す接続先の一覧。ローカルは常に先頭にある
 #[tauri::command]
 async fn get_targets() -> TargetList {
@@ -738,6 +757,8 @@ pub fn run() {
             get_targets,
             target_avatar,
             get_startup_tab,
+            get_tab_summary_config,
+            tab_summary_generate,
             cli::take_cli_requests,
             reset_shells,
             agent_process::agent_reset,
