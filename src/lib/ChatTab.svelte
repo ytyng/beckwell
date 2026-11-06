@@ -1,6 +1,6 @@
 <script lang="ts">
   import { isWaitingForInput } from '$lib/chat/waiting';
-  import { isNearBottom } from '$lib/chat/scroll';
+  import { shouldFollowBottom, type ScrollMetrics } from '$lib/chat/scroll';
   import { chatSummaryText } from '$lib/tab-summary';
   import { onMount, onDestroy, tick, untrack } from 'svelte';
   import { invoke } from '@tauri-apps/api/core';
@@ -183,11 +183,18 @@
 
   // 過去の会話を並べる時は項目を続けて数百個足すので、画面の更新 1 回につき 1 度だけスクロールする
   let scrollScheduled = false;
-  // 会話の末尾を読んでいるか。項目が増える前の位置で決めたいので、スクロールのたびに記録しておく
-  // (足した後に測ると、増えた分だけ末尾から離れて見える)
+  // 会話の末尾を読んでいるか。利用者が上へ動かしたら止め、下端まで戻ったら再開する (scroll.ts)。
+  // 項目が増える前の位置で決めたいので、スクロールのたびに記録しておく (足した後に測ると、増えた分だけ末尾から離れて見える)
   let followBottom = true;
+  let lastScroll: ScrollMetrics = { scrollTop: 0, scrollHeight: 0, clientHeight: 0 };
+  function readScroll(): ScrollMetrics {
+    const { scrollTop, scrollHeight, clientHeight } = logElement;
+    return { scrollTop, scrollHeight, clientHeight };
+  }
   function handleLogScroll() {
-    followBottom = isNearBottom(logElement);
+    const metrics = readScroll();
+    followBottom = shouldFollowBottom(followBottom, lastScroll, metrics);
+    lastScroll = metrics;
   }
 
   // 末尾を読んでいる時だけ末尾へ送る。履歴の途中を読んでいる時は動かさない。
@@ -200,7 +207,11 @@
     await tick();
     scrollScheduled = false;
     // 待つ間に利用者が上へ戻っていたら送らない
-    if (followBottom) logElement?.scrollTo({ top: logElement.scrollHeight });
+    if (!followBottom || !logElement) return;
+    logElement.scrollTo({ top: logElement.scrollHeight });
+    // scroll イベントは画面の更新ごとにまとめて届くので、ここで送った直後に利用者が上へ動かすと、
+    // イベントには動かした後の位置だけが入る。送った位置を控えておき、そこからの減りを拾う
+    lastScroll = readScroll();
   }
 
   function setTitle(cwd: string | null) {
