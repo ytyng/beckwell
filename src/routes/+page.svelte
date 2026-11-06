@@ -66,6 +66,10 @@
   const unlisteners: UnlistenFn[] = [];
   // タブ名と要約の自動生成。設定で有効な時だけ作る (起動時に 1 回読む)
   let summaryConfig = $state<TabSummaryConfig | null>(null);
+  // 要約をタブバーの下の 1 行に出しているか。起動時は config.yaml の tabSummary.display で決まり、
+  // チャットタブの ⋮ メニューでこの起動の間だけ切り替えられる (config.yaml は書き換えない)。
+  // 隠している間は、要約はタブのホバーの説明に出す
+  let summaryBar = $state(false);
   let summarizer: TabSummarizer | null = null;
   // 開き直すためのタブの状態 (tab-state.ts)。変わるたびに間引いて書く。保存したタブを開き直している途中は書かない
   const saver = new SaveScheduler(saveTabState);
@@ -332,6 +336,7 @@
 
   function setupSummarizer(config: TabSummaryConfig) {
     summaryConfig = config;
+    summaryBar = config.display === 'bar';
     if (!config.enabled) return;
     summarizer = new TabSummarizer({
       intervalMs: config.intervalSeconds * 1000,
@@ -719,7 +724,7 @@
           style={tab.id === activeTabId ? `background-color: ${TERMINAL_BG_COLOR};` : ''}
           title={tabSummaryTitle(
             tabTitle(tabHoverTitle(tab.title, tab.target, avatar !== undefined), tab.waiting ?? false),
-            summaryConfig?.display === 'tooltip' ? tab.summary : undefined,
+            summaryBar ? undefined : tab.summary,
           )}
         >
           <button
@@ -776,7 +781,7 @@
       onclick={createLauncherTab}
     >+</button>
   </div>
-  {#if summaryConfig?.enabled && summaryConfig.display === 'bar'}
+  {#if summaryConfig?.enabled && summaryBar}
     <!-- 前面のタブの要約。要約の有無で高さを変えない (ターミナルの rows が動くため)。1 行に収まらない分はホバーで読む -->
     <div
       class="h-6 shrink-0 px-3 leading-6 truncate text-[11px] bg-[#141414] border-b border-[#333] select-text {activeTab?.summary ? 'text-[#9a9a9a]' : 'text-[#555]'}"
@@ -829,6 +834,9 @@
             onMoveSession={(move) => createChatTab(move.target, 'claude', tab.id, move.message, move.cwd || undefined, move.resume, move.notes, move.model)}
             terminalOpen={tab.side !== undefined}
             onToggleTerminal={(cwd) => (tab.side ? closeSideTerminal(tab.id) : openSideTerminal(tab.id, cwd))}
+            {summaryBar}
+            summaryAvailable={summaryConfig?.enabled ?? false}
+            onToggleSummaryBar={() => (summaryBar = !summaryBar)}
           />
         {/if}
       {/each}

@@ -67,7 +67,7 @@ pgrep -P "$(pgrep -f target/debug/beckwell | head -1)"  # アプリの子プロ�
 - `src/lib/NewTab.svelte`: 新規タブの画面。接続先・画面・起動するものを選ぶ (矢印キーと Enter で操作できる)
 - `src/lib/tab-spec.ts`: 新規タブで選ぶ内容 (`TabSpec`) の型、選べる組み合わせ、前回の選択の保存
 - `src/lib/ChatTab.svelte`: チャットタブ 1 つぶんの画面。自分の入力欄とエージェントのプロセスを持つ。通信の解釈は `src/lib/chat/` に任せる
-- `src/lib/chat/`: エージェントごとの通信の解釈。`types.ts` (画面に並べる `Item`、`ChatHost`、`ChatProtocol`)、`claude.ts` (stream-json)、`claude-sessions.ts` (Claude Code がディスクに残したセッションの記録の解釈)、`slash-commands.ts` (入力欄のスラッシュコマンドの補完)、`questions.ts` (AskUserQuestion の質問の解釈と答えの組み立て)、`attachments.ts` (画像の貼り付け / ドロップの判定と入力欄に入れる印)、`QuestionCard.svelte` (その表示。選んでいる途中の答えはこの中に持つ)、`codex.ts` (app-server の JSON-RPC)、`index.ts` (エージェントからの選択)、`markdown.ts` (会話の Markdown を HTML にする)、`Markdown.svelte` (その表示)、`find.ts` (会話の中の検索)、`transfer.ts` (セッションを移した後の注記と下書き)、`persistent.ts` (永続セッションの一覧の解釈)、`queue.ts` / `MessageQueue.svelte` (応答待ちの間に溜めた指示の列)
+- `src/lib/chat/`: エージェントごとの通信の解釈。`ChatMenu.svelte` (ヘッダー右端の ⋮ メニュー: 要約バーの表示、モデルの切り替え、Restart。ヘッダーに並べていたモデルの選択欄と Restart のボタンはここへ移した)、`types.ts` (画面に並べる `Item`、`ChatHost`、`ChatProtocol`)、`claude.ts` (stream-json)、`claude-sessions.ts` (Claude Code がディスクに残したセッションの記録の解釈)、`slash-commands.ts` (入力欄のスラッシュコマンドの補完)、`questions.ts` (AskUserQuestion の質問の解釈と答えの組み立て)、`attachments.ts` (画像の貼り付け / ドロップの判定と入力欄に入れる印)、`QuestionCard.svelte` (その表示。選んでいる途中の答えはこの中に持つ)、`codex.ts` (app-server の JSON-RPC)、`index.ts` (エージェントからの選択)、`markdown.ts` (会話の Markdown を HTML にする)、`Markdown.svelte` (その表示)、`find.ts` (会話の中の検索)、`transfer.ts` (セッションを移した後の注記と下書き)、`persistent.ts` (永続セッションの一覧の解釈)、`queue.ts` / `MessageQueue.svelte` (応答待ちの間に溜めた指示の列)
 - `src/lib/terminal-session.ts`: ターミナルタブ 1 つぶんの xterm (アダプティブレンダリング、リサイズ、スクロールポーリング、リンク、入力キュー)
 - `src/lib/SideTerminal.svelte`: タブの右に開くサブターミナル。`terminal-find.ts` はその検索のキーの判定と件数の表示。`side-terminal.ts` がウィンドウの広げ方・戻し方と区画の幅を計算する。`TerminalIcon.svelte` はそのアイコン
 - `src/lib/show-window.ts`: 初回描画後にウィンドウを表示する処理
@@ -109,6 +109,7 @@ cyberneura/astragal の同じ機能 (CYBERNEURA-DEV-1197) と同じ設計。
 - いつ送るかは `TabSummarizer` (Tauri にも DOM にも依存しない。vitest でタイマーを差し替えてテストしている): `touch` から 5 秒動きが無ければ、タブごとに `intervalSeconds` に 1 回、全体で同時に 1 本。待ち行列に入った後に `touch` されたら列から外して待ち直す。前回と同じ文字は送らない (失敗した時は覚えず、次の `touch` の後に送り直す)。チャットタブは応答の途中 (`ChatTab.isBusy`) は送らない (ストリーミングは項目の数が変わらないので `touch` されず、5 秒で静かに見える)
 - `touch` はターミナルタブが `onWriteParsed` (`TerminalSessionOptions.onOutput`)、チャットタブが項目の数と `busy` の変化 (`ChatTab` の `onActivity`。ストリーミングの差分では呼ばない) で呼ぶ。中身はターミナルが `TerminalSession.recentText` (通常バッファの末尾 120 行)、チャットが `ChatTab.summaryText` (`chatSummaryText`: 利用者とアシスタントの文とツール名。思考と注記は入れない)
 - 名前は `TabInfo.autoTitle` に持ち、あれば `title` の代わりにタブバーに出す (元の `title` はホバーの説明に残る)。要約は `TabInfo.summary`。`display: tooltip` はホバーの説明の下に足し (`tab-bar.ts` の `tabSummaryTitle`)、`bar` はタブバーの下に常に 1 行置く (要約の有無で高さを変えると、ターミナルの rows が動く)
+- バーを出しているかはページの `summaryBar` (起動時に `display` から決める) で、チャットタブの ⋮ メニュー (`chat/ChatMenu.svelte`。CYBERNEURA-DEV-1205) の Show summary bar で起動中だけ切り替えられる (config.yaml は書き換えない)。バーを隠している間はホバーの説明に出す (`display` の値ではなく `summaryBar` で分ける)。`tabSummary` が無効なら項目は押せない。ターミナルタブにはヘッダーが無いので、切り替えはチャットタブからだけ
 - 失敗したら名前は変えず、要約の場所に理由を出す
 - **実機確認は未実施。** Rust は抜き出したクレートで単体テストと、このホストの claude / codex を `pipe_command` 経由で実際に呼ぶ結合確認をした。fm と API の provider は呼んでいない
 

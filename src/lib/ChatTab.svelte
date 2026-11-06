@@ -13,6 +13,7 @@
   import TerminalIcon from '$lib/TerminalIcon.svelte';
   import QuestionCard from '$lib/chat/QuestionCard.svelte';
   import MessageQueue from '$lib/chat/MessageQueue.svelte';
+  import ChatMenu from '$lib/chat/ChatMenu.svelte';
   import { canDispatch, createQueued, mergeUp, takeNext, type QueuedMessage } from '$lib/chat/queue';
   import { isExternalLink, LINK_ATTRIBUTE } from '$lib/chat/markdown';
   import { COPY_BUTTON_CLASS, handleCopyClick } from '$lib/chat/copy';
@@ -60,8 +61,13 @@
     onActivity?: () => void;
     // 開き直すために保存する状態 (snapshot) が変わった時に呼ぶ (tab-state.ts)
     onStateChange?: () => void;
+    // 要約バー (タブバーの下の 1 行) を出しているか / 切り替えられるか (config.yaml の tabSummary が有効か)。
+    // ⋮ メニューの項目になる。状態はページが持つ
+    summaryBar?: boolean;
+    summaryAvailable?: boolean;
+    onToggleSummaryBar?: () => void;
   };
-  let { active, target, avatar, agent, presetMessage, initialCwd, initialResume, initialAttach, initialNotes, initialModel, persistent = false, generation, allocateProcessId, onTitleChange, onWaitingChange, onMoveSession, terminalOpen = false, onToggleTerminal, onActivity, onStateChange }: Props = $props();
+  let { active, target, avatar, agent, presetMessage, initialCwd, initialResume, initialAttach, initialNotes, initialModel, persistent = false, generation, allocateProcessId, onTitleChange, onWaitingChange, onMoveSession, terminalOpen = false, onToggleTerminal, onActivity, onStateChange, summaryBar = false, summaryAvailable = false, onToggleSummaryBar }: Props = $props();
   const remote = target !== LOCAL_TARGET;
   const agentLabel = AGENT_LABELS[agent];
   // 起動するとエージェントが報告した一覧に置き換わる (Claude)
@@ -641,16 +647,18 @@
     scrollToBottom(true);
   }
 
-  // モデルの選択欄を変えた時。起動中に切り替えられるエージェントでは、その場で切り替える
+  // ⋮ メニューでモデルを選んだ時。起動中に切り替えられるエージェントでは、その場で切り替える
   // (切り替えられないエージェントと起動前は、次の起動で使う)。
   // ready を待たない。書き込みは直列なので、過去の会話を並べている間に変えても、次のメッセージより先に届く
   // 送っている途中のモデルの切り替えの要求。Move は書き込みを待ってから記録を写す。
   // 結果が記録に入るのを待てるとは限らないので、選んだモデルは移した先のタブにも渡し、--model で起動させる
   let modelChange: Promise<void> = Promise.resolve();
 
-  function changeModel() {
-    // 記録を移している間に切り替えると、その結果が写した記録に入らない (選択欄も閉じている)
-    if (running && !moving) modelChange = protocol?.setModel?.(model).catch(() => {}) ?? Promise.resolve();
+  function changeModel(value: string) {
+    // 記録を移している間に切り替えると、その結果が写した記録に入らない (メニューの項目も押せない)
+    if (moving) return;
+    model = value;
+    if (running) modelChange = protocol?.setModel?.(model).catch(() => {}) ?? Promise.resolve();
   }
 
   async function send() {
@@ -1250,14 +1258,6 @@
         />
       </label>
     </div>
-    {#if models.length > 0}
-      <select class="bg-[#1e1e1e] border border-[#333] rounded px-2 py-1 text-[#ddd]" bind:value={model} onchange={changeModel} disabled={moving}>
-        <option value="">default model</option>
-        {#each models as choice (choice.value)}
-          <option value={choice.value}>{choice.label}</option>
-        {/each}
-      </select>
-    {/if}
     {#if onToggleTerminal}
       <button
         type="button"
@@ -1301,16 +1301,22 @@
         data-annotate="end-persistent"
       >End</button>
     {/if}
-    <!-- 切れている間は Start を出さない (押すと、繋ぎ直せる永続セッションを終わらせて新しく始めてしまう) -->
-    {#if !canReconnect}
-      <button
-        type="button"
-        class="px-3 py-1 rounded bg-[#333] hover:bg-[#444] text-[#eee] disabled:opacity-40"
-        title={persistent && persistentId && !persistentEnded ? 'End this persistent session and start a new one' : undefined}
-        disabled={starting || moving}
-        onclick={() => startSession(null, null, true)}
-      >{running ? 'Restart' : 'Start'}</button>
-    {/if}
+    <!-- ⋮ メニュー (要約バーの表示、モデルの切り替え、Restart)。
+         切れている間は Start を出さない (押すと、繋ぎ直せる永続セッションを終わらせて新しく始めてしまう) -->
+    <ChatMenu
+      {models}
+      {model}
+      onModelChange={changeModel}
+      modelDisabled={moving}
+      {summaryBar}
+      summaryAvailable={summaryAvailable && onToggleSummaryBar !== undefined}
+      onToggleSummaryBar={() => onToggleSummaryBar?.()}
+      showRestart={!canReconnect}
+      restartLabel={running ? 'Restart' : 'Start'}
+      restartTitle={persistent && persistentId && !persistentEnded ? 'End this persistent session and start a new one' : undefined}
+      restartDisabled={starting || moving}
+      onRestart={() => startSession(null, null, true)}
+    />
     <span class="shrink-0 w-2 h-2 rounded-full {busy || (running && !ready) ? 'bg-amber-400 animate-pulse' : running ? 'bg-emerald-500' : 'bg-[#555]'}"></span>
   </header>
 
