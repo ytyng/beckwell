@@ -1,0 +1,184 @@
+import { describe, expect, it, vi } from 'vitest';
+import { parseSavedState, restorableTabs, SaveScheduler, serializeState, TAB_STATE_VERSION, type SavedState } from './tab-state';
+import type { TargetInfo } from './tab-spec';
+
+const targets: TargetInfo[] = [
+  { name: 'local', kind: 'local', agents: ['claude', 'codex'], skipPermissions: false },
+  { name: 'amedeo', kind: 'ssh', agents: ['claude', 'codex'], skipPermissions: true },
+  { name: 'york', kind: 'kubernetes', agents: ['claude'], skipPermissions: true },
+];
+
+describe('parseSavedState', () => {
+  it('round-trips a state through serializeState', () => {
+    // Arrange
+    const state: SavedState = {
+      version: TAB_STATE_VERSION,
+      active: 1,
+      tabs: [
+        { kind: 'launcher' },
+        { kind: 'chat', target: 'amedeo', agent: 'claude', cwd: '~/workspace', resume: 'abc', persistent: true, attach: 'p-1', model: 'opus', draft: 'hi', autoTitle: 'Fix', summary: 'Fixing', side: { cwd: '/tmp' } },
+        { kind: 'terminal', target: 'local', agent: 'shell', cwd: '/Users/me', draft: 'ls', autoTitle: 'Build', summary: 'Building', side: { cwd: null } },
+      ],
+    };
+
+    // Act
+    const parsed = parseSavedState(serializeState(state));
+
+    // Assert
+    expect(parsed).toEqual(state);
+  });
+
+  it('returns null for missing, broken or unknown versions', () => {
+    expect(parseSavedState(null)).toBeNull();
+    expect(parseSavedState('')).toBeNull();
+    expect(parseSavedState('{')).toBeNull();
+    expect(parseSavedState('[]')).toBeNull();
+    expect(parseSavedState(JSON.stringify({ version: 99, active: 0, tabs: [] }))).toBeNull();
+    expect(parseSavedState(JSON.stringify({ version: TAB_STATE_VERSION, tabs: 'no' }))).toBeNull();
+  });
+
+  it('skips tabs it cannot read and moves the active index with them', () => {
+    // Arrange: 2 番目は種類が無く、3 番目は接続先が無い
+    const text = JSON.stringify({
+      version: TAB_STATE_VERSION,
+      active: 3,
+      tabs: [{ kind: 'launcher' }, { target: 'local' }, { kind: 'chat', agent: 'claude' }, { kind: 'chat', target: 'local', agent: 'claude', persistent: 'yes', cwd: '' }],
+    });
+
+    // Act
+    const parsed = parseSavedState(text);
+
+    // Assert: 読めない persistent と空の cwd は落ちる
+    expect(parsed).toEqual({ version: TAB_STATE_VERSION, active: 1, tabs: [{ kind: 'launcher' }, { kind: 'chat', target: 'local', agent: 'claude' }] });
+  });
+
+  it('drops the active index when the active tab could not be read', () => {
+    const text = JSON.stringify({ version: TAB_STATE_VERSION, active: 0, tabs: [{ kind: 'nope' }, { kind: 'launcher' }] });
+    expect(parseSavedState(text)?.active).toBeNull();
+  });
+});
+
+describe('restorableTabs', () => {
+  it('drops tabs whose target or agent is no longer available and keeps the active index on the same tab', () => {
+    // Arrange
+    const state: SavedState = {
+      version: TAB_STATE_VERSION,
+      active: 2,
+      tabs: [
+        { kind: 'chat', target: 'gone', agent: 'claude' },
+        { kind: 'chat', target: 'york', agent: 'codex' },
+        { kind: 'terminal', target: 'york', agent: 'shell' },
+        { kind: 'launcher' },
+      ],
+    };
+
+    // Act
+    const result = restorableTabs(state, targets);
+
+    // Assert
+    expect(result.tabs).toEqual([{ kind: 'terminal', target: 'york', agent: 'shell' }, { kind: 'launcher' }]);
+    expect(result.active).toBe(0);
+    expect(result.dropped).toHaveLength(2);
+  });
+
+  it('turns a persistent tab into a normal one when the target is not ssh any more', () => {
+    // Arrange
+    const state: SavedState = { version: TAB_STATE_VERSION, active: 0, tabs: [{ kind: 'chat', target: 'york', agent: 'claude', persistent: true, attach: 'p-1', resume: 'r-1' }] };
+
+    // Act
+    const result = restorableTabs(state, targets);
+
+    // Assert
+    expect(result.tabs).toEqual([{ kind: 'chat', target: 'york', agent: 'claude', persistent: undefined, attach: undefined, resume: 'r-1' }]);
+  });
+
+  it('keeps a persistent tab on an ssh target', () => {
+    const state: SavedState = { version: TAB_STATE_VERSION, active: null, tabs: [{ kind: 'chat', target: 'amedeo', agent: 'claude', persistent: true, attach: 'p-1' }] };
+    expect(restorableTabs(state, targets).tabs).toEqual(state.tabs);
+  });
+});
+
+describe('SaveScheduler', () => {
+  function setup(save: () => Promise<void> | void = () => {}) {
+    vi.useFakeTimers();
+    const scheduler = new SaveScheduler(save, { delayMs: 1000, maxWaitMs: 5000, now: () => Date.now() });
+    return scheduler;
+  }
+
+  it('saves once after the changes settle', async () => {
+    // Arrange
+    const save = vi.fn();
+    const scheduler = setup(save);
+
+    // Act
+    scheduler.schedule();
+    await vi.advanceTimersByTimeAsync(500);
+    scheduler.schedule();
+    await vi.advanceTimersByTimeAsync(999);
+
+    // Assert: 2 回目から 1 秒たつまで書かない
+    expect(save).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(save).toHaveBeenCalledTimes(1);
+    vi.useRealTimers();
+  });
+
+  it('saves at least once every max wait while changes keep coming', async () => {
+    // Arrange
+    const save = vi.fn();
+    const scheduler = setup(save);
+
+    // Act: 0.5 秒ごとに変わり続ける
+    for (let i = 0; i < 12; i++) {
+      scheduler.schedule();
+      await vi.advanceTimersByTimeAsync(500);
+    }
+
+    // Assert: 6 秒のうち、5 秒の時点で 1 回書いている
+    expect(save).toHaveBeenCalledTimes(1);
+    vi.useRealTimers();
+  });
+
+  it('runs saves one after another and keeps going after a failure', async () => {
+    // Arrange
+    const order: string[] = [];
+    let release!: () => void;
+    const pending = new Promise<void>((resolve) => (release = resolve));
+    const save = vi
+      .fn()
+      .mockImplementationOnce(() => pending.then(() => { order.push('first'); }))
+      .mockImplementationOnce(() => { order.push('second'); throw new Error('disk full'); })
+      .mockImplementationOnce(() => { order.push('third'); });
+    const scheduler = setup(save);
+
+    // Act
+    const first = scheduler.flush();
+    const second = scheduler.flush();
+    expect(order).toEqual([]);
+    release();
+    await first;
+    await second;
+    await scheduler.flush();
+
+    // Assert
+    expect(order).toEqual(['first', 'second', 'third']);
+    vi.useRealTimers();
+  });
+
+  it('does nothing after dispose', async () => {
+    // Arrange
+    const save = vi.fn();
+    const scheduler = setup(save);
+    scheduler.schedule();
+
+    // Act
+    scheduler.dispose();
+    await vi.advanceTimersByTimeAsync(10_000);
+    scheduler.schedule();
+    await scheduler.flush();
+
+    // Assert
+    expect(save).not.toHaveBeenCalled();
+    vi.useRealTimers();
+  });
+});

@@ -15,6 +15,7 @@ mod claude_sandbox;
 mod claude_sessions;
 mod claude_transfer;
 mod persistent_session;
+mod tab_state;
 mod tab_summary;
 mod target;
 
@@ -86,6 +87,9 @@ struct Config {
     // タブ名と要約の自動生成 (tab_summary.rs)。既定は無効
     #[serde(rename = "tabSummary", default)]
     tab_summary: tab_summary::TabSummaryConfig,
+    // 終了した時のタブを次の起動で開き直す (tab_state.rs)。省略時は有効
+    #[serde(rename = "restoreTabs")]
+    restore_tabs: Option<bool>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -598,13 +602,17 @@ fn show_window_after_timeout(window: tauri::WebviewWindow) {
     });
 }
 
-// 設定ファイルを読み込む。ファイルが無い・空の時は既定値。
-// 環境変数 BECKWELL_CONFIG があれば、そのパスを読む (普段の設定を書き換えずに試すため)
-pub(crate) fn load_config() -> Result<Config, String> {
-    let path = std::env::var_os("BECKWELL_CONFIG")
+// 設定ファイルの場所。環境変数 BECKWELL_CONFIG があればそのパス (普段の設定を書き換えずに試すため)。
+// ホームディレクトリが分からなければ None
+pub(crate) fn config_path() -> Option<std::path::PathBuf> {
+    std::env::var_os("BECKWELL_CONFIG")
         .map(std::path::PathBuf::from)
-        .or_else(|| dirs::home_dir().map(|home| home.join(".config").join("beckwell").join("config.yaml")));
-    let Some(path) = path else {
+        .or_else(|| dirs::home_dir().map(|home| home.join(".config").join("beckwell").join("config.yaml")))
+}
+
+// 設定ファイルを読み込む。ファイルが無い・空の時は既定値
+pub(crate) fn load_config() -> Result<Config, String> {
+    let Some(path) = config_path() else {
         return Ok(Config::default());
     };
     if !path.exists() {
@@ -636,10 +644,20 @@ fn resolve_target(name: Option<&str>) -> Result<(target::Target, Config), String
     Ok((found, config))
 }
 
-// 起動時に開くタブの設定。設定が無い・読めない時は None (フロントが既定のタブを開く)
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct StartupSettings {
+    // 起動時に開くタブ。設定が無い・読めない時は None (フロントが既定のタブを開く)
+    tab: Option<StartupTab>,
+    // 終了した時のタブを開き直すか
+    restore_tabs: bool,
+}
+
+// 起動時にフロントが読む設定。設定を読めない時は既定値
 #[tauri::command]
-async fn get_startup_tab() -> Option<StartupTab> {
-    load_config().ok().and_then(|config| config.startup_tab)
+async fn get_startup_settings() -> StartupSettings {
+    let config = load_config().unwrap_or_default();
+    StartupSettings { tab: config.startup_tab, restore_tabs: config.restore_tabs.unwrap_or(true) }
 }
 
 // タブ名と要約の自動生成の設定のうち、フロントが使うもの (有効か・要約の出し方・間隔)。
@@ -756,7 +774,9 @@ pub fn run() {
             hide_app,
             get_targets,
             target_avatar,
-            get_startup_tab,
+            get_startup_settings,
+            tab_state::tab_state_load,
+            tab_state::tab_state_save,
             get_tab_summary_config,
             tab_summary_generate,
             cli::take_cli_requests,

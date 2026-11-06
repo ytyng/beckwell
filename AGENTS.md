@@ -35,7 +35,7 @@ macOS 27.0 では DMG の作成が `hdiutil: create failed - Resource busy` で�
 
 ## 実機での確認
 
-`BECKWELL_CONFIG=<パス> pnpm tauri dev` で、普段の設定を書き換えずに別の `config.yaml` を試せる。起動する前に `pgrep -f beckwell` とポート 1420 を見て、ユーザーが既に起動していないことを確かめる (シングルインスタンスなので、起動済みならそのインスタンスを操作してしまう)。シングルインスタンスは identifier ごとなので、`pnpm tauri dev --config '{"identifier":"com.ytyng.beckwell.<名前>"}'` にすれば、利用者のアプリと並べて別のインスタンスとして起動できる (ポート 1420 は空いている必要がある)。
+`BECKWELL_CONFIG=<パス> pnpm tauri dev` で、普段の設定を書き換えずに別の `config.yaml` を試せる。タブの状態 (`tabs.json`) も設定ファイルと同じディレクトリに書くので、識別子を変えて並べて起動する時も `BECKWELL_CONFIG` を付ける (付けないと利用者の `tabs.json` を上書きする)。起動する前に `pgrep -f beckwell` とポート 1420 を見て、ユーザーが既に起動していないことを確かめる (シングルインスタンスなので、起動済みならそのインスタンスを操作してしまう)。シングルインスタンスは identifier ごとなので、`pnpm tauri dev --config '{"identifier":"com.ytyng.beckwell.<名前>"}'` にすれば、利用者のアプリと並べて別のインスタンスとして起動できる (ポート 1420 は空いている必要がある)。
 
 エージェントの実行環境に macOS のアクセシビリティ / 画面収録の権限が無いと、下の osascript と screencapture は失敗する (`osascript is not allowed assistive access`、`could not create image from window`)。その時、リモートの経路は、Rust の `pipe_command` が組み立てる argv をテストから取り出し、手元のスクリプトで stdin / stdout を繋いで確かめる。
 
@@ -81,8 +81,9 @@ pgrep -P "$(pgrep -f target/debug/beckwell | head -1)"  # アプリの子プロ�
 - `src-tauri/src/attachments.rs`: チャットタブに貼り付け / ドロップされた画像を tmp に置く (`save_attachment` は raw body、`import_attachment` はパスの複製。丸ごと読まずに `io::copy` で流す)
 - `src-tauri/src/target.rs`: 接続先 (ローカル / SSH / Kubernetes) の設定の検証と、接続先ごとのコマンドの組み立て
 - `src/lib/tab-summary.ts` / `src-tauri/src/tab_summary.rs`: タブ名と要約の自動生成 (いつ送るか / provider の起動と応答の整形。config.yaml の `tabSummary`、既定は無効)
+- `src/lib/tab-state.ts` / `src-tauri/src/tab_state.rs`: 終了時のタブを次の起動で開き直す (保存する形と間引き / `tabs.json` の読み書き。config.yaml の `restoreTabs`、既定は有効)
 - `src-tauri/src/avatar.rs`: 接続先のアバター (`targets[].avatar`) の解釈と、手元の画像ファイルの読み込み
-- 設定ファイル: `~/.config/beckwell/config.yaml` (`startupCommand`、`workingDirectory`、`targets`、`startupTab`)。環境変数 `BECKWELL_CONFIG` で別のパスを読ませられる
+- 設定ファイル: `~/.config/beckwell/config.yaml` (`startupCommand`、`workingDirectory`、`targets`、`startupTab`、`restoreTabs`、`tabSummary`)。環境変数 `BECKWELL_CONFIG` で別のパスを読ませられる。タブの状態 (`tabs.json`) は設定ファイルと同じディレクトリに置く
 
 ## 設計上の要点
 
@@ -110,6 +111,15 @@ cyberneura/astragal の同じ機能 (CYBERNEURA-DEV-1197) と同じ設計。
 - 名前は `TabInfo.autoTitle` に持ち、あれば `title` の代わりにタブバーに出す (元の `title` はホバーの説明に残る)。要約は `TabInfo.summary`。`display: tooltip` はホバーの説明の下に足し (`tab-bar.ts` の `tabSummaryTitle`)、`bar` はタブバーの下に常に 1 行置く (要約の有無で高さを変えると、ターミナルの rows が動く)
 - 失敗したら名前は変えず、要約の場所に理由を出す
 - **実機確認は未実施。** Rust は抜き出したクレートで単体テストと、このホストの claude / codex を `pipe_command` 経由で実際に呼ぶ結合確認をした。fm と API の provider は呼んでいない
+
+### タブの復元
+
+- 開いているタブの状態を `tabs.json` (設定ファイルと同じディレクトリ。`tab_state.rs` の `tab_state_load` / `tab_state_save`。Rust は中身を解釈しない。別名に書いてから rename) に書き、起動時に開き直す。形は `tab-state.ts` (`SavedState`、`version: 1`)。設定の `restoreTabs: false` で無効 (`get_startup_settings` が `startupTab` と一緒に返す。無効なら読まないだけでなく書きもしない (`restoreEnabled`)。ファイルは自分だけが読める 0600 で作る (下書きが入る))
+- **終了時ではなく、変わるたびに書く。** Cmd+Q の `RunEvent::Exit` ではフロントは動けない (WebView が先に壊れる)。ページの `saver` (`SaveScheduler`) が 1 秒の間引きで `saveTabState` を呼び、変わり続けていても 5 秒に 1 回は書く。前回と同じ文字列なら書かない。きっかけは、タブの並び・前面・cwd・タブ名と要約・サブターミナルの有無 (`$effect`)、チャットタブの `onStateChange` (`snapshot` に入るものの変化)、ターミナルの出力 (シェルの中の `cd` を拾うため。保存する時に `shell_cwd` で読む)、ターミナルの入力エリアの変化。終了の直前 1 秒ほどの変化は失われる
+- チャットタブの `snapshot()` が返す `resume` は、記録がディスクにあると分かるセッションだけ: この起動で利用者のメッセージを送っていれば (`items` に `user`) 今の `session.sessionId`、そうでなければ `processResume`。Claude Code は最初のメッセージまで記録を書かず、`claude -p --resume <無い ID>` は `No conversation found with session ID` で終了する (2.1 系で確認)。永続セッションは `attach` (persistentId) で繋ぎ直す (`ChatTab` の `initialAttach`。`startSession(resume, attach)`)。`cwd` は cwd 欄 (Restart と同じ起動になる)
+- 開き直すのは `restorableTabs` が通したものだけ: 設定から消えた接続先と、その接続先で使えないエージェントのタブは落とす (ローカルに寄せると、別の接続先のセッションをローカルで続けてしまう)。永続セッションは ssh の Claude 以外では普通のタブにする。設定を読めない時 (`get_targets` の `error`) は落とさずそのまま開く (消えたのか読めないだけなのか分からず、落とすと次の保存でリモートのタブが消える)。保存したタブが 1 つ以上あればそれを開き、無ければ `startupTab` (CLI の要求は、開き直したタブの後ろに足す)
+- 開き直している間 (`restoring`) は書かない (途中の状態で上書きしない)。サブターミナルはタブを全部開いてから順に `openSideTerminal` で開く (幅は計算し直し。ウィンドウを広げるのは 1 つ目だけ)。LLM のタブ名と要約は `TabInfo` に戻す
+- ターミナルタブは新しいシェルを開くだけ (画面の中身は戻らない)。`TabInfo.terminalAgent` に起動したものを持つ (`agent` はチャット用で、ターミナルタブでは `claude` の固定値が入っている)
 
 ### 接続先
 
@@ -388,6 +398,7 @@ macOS の WKWebView は初回描画まで白く、wry は `backgroundColor` を 
 - 添付した画像の一時ファイルは消さない。リモートの接続先には画像を添付できない
 - リモートの接続先の Codex で応答を中止した時、実行中だったコマンドが残ることがある (起動し直しで止まるのは手元の `ssh` / `kubectl` で、相手の codex がコマンドを終わらせるかは確かめていない)
 - ターミナルタブごとに WebGL コンテキストを使うので、16 枚程度を超えると古いタブの描画が消えることがある
+- タブの復元は、終了の直前 1 秒ほどの変化を取りこぼすことがある。ターミナルタブの中身と、サブターミナルの幅は戻らない。Claude / Codex を起動するターミナルタブは新しい対話セッションになる
 
 ## 参考プロジェクト
 

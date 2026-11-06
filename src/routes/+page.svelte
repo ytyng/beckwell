@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { onMount, onDestroy } from 'svelte';
+  import { onMount, onDestroy, untrack } from 'svelte';
   import { invoke } from '@tauri-apps/api/core';
   import { listen, type UnlistenFn } from '@tauri-apps/api/event';
   import { currentMonitor, getCurrentWindow, PhysicalPosition, PhysicalSize } from '@tauri-apps/api/window';
@@ -14,6 +14,7 @@
   import { DEFAULT_TAB_SPEC, LOCAL_TARGET, normalizeTabSpec, type Agent, type TabSpec, type TargetInfo } from '$lib/tab-spec';
   import { tabClasses, tabHoverTitle, tabLabel, tabSummaryTitle, tabTitle, WAITING_BADGE } from '$lib/tab-bar';
   import { CONTENT_LINES, TabSummarizer, type TabSummaryConfig } from '$lib/tab-summary';
+  import { parseSavedState, restorableTabs, SaveScheduler, serializeState, TAB_STATE_VERSION, type SavedSide, type SavedTab } from '$lib/tab-state';
   import type { ChatAgent } from '$lib/chat';
   import type { TransferNote } from '$lib/chat/transfer';
 
@@ -26,7 +27,8 @@
   // side はタブの右に開いたサブターミナル (shellId は start_shell の ID、width は区画の幅)。開いているかはタブごと
   type SideInfo = { shellId: number; generation: number; cwd: string | null; width: number };
   // autoTitle / summary は LLM が付けたタブ名と要約 (config.yaml の tabSummary。tab-summary.ts)。名前があれば title の代わりに出す
-  type TabInfo = { id: number; title: string; kind: TabKind; target: string; agent: ChatAgent; presetMessage?: string; cwd?: string; waiting?: boolean; resume?: string; notes?: TransferNote[]; model?: string; persistent?: boolean; side?: SideInfo; autoTitle?: string; summary?: string };
+  // attach は開き直したチャットタブが最初に繋ぐ永続セッションの ID。terminalAgent はターミナルタブが起動したもの (開き直す時に使う)
+  type TabInfo = { id: number; title: string; kind: TabKind; target: string; agent: ChatAgent; presetMessage?: string; cwd?: string; waiting?: boolean; resume?: string; attach?: string; notes?: TransferNote[]; model?: string; persistent?: boolean; side?: SideInfo; autoTitle?: string; summary?: string; terminalAgent?: Agent };
   // コマンドラインから開くよう求められたタブ (Rust の cli::TabRequest)
   type CliTabRequest = TabSpec & { message: string | null; cwd: string | null };
   // startPromise: start_shell が登録を終える前に close_shell を送ると空振りして孤児 PTY が残るため、閉じる時に待つ
@@ -65,6 +67,14 @@
   // タブ名と要約の自動生成。設定で有効な時だけ作る (起動時に 1 回読む)
   let summaryConfig = $state<TabSummaryConfig | null>(null);
   let summarizer: TabSummarizer | null = null;
+  // 開き直すためのタブの状態 (tab-state.ts)。変わるたびに間引いて書く。保存したタブを開き直している途中は書かない
+  const saver = new SaveScheduler(saveTabState);
+  // 設定の restoreTabs。無効なら読まないだけでなく書きもしない (前に書いた tabs.json を残す)
+  let restoreEnabled = true;
+  let restoring = false;
+  let lastSavedState = '';
+  // 設定を読めない時の接続先 (ローカルは常に使える)
+  const LOCAL_ONLY: TargetInfo[] = [{ name: LOCAL_TARGET, kind: 'local', agents: ['claude', 'codex'], skipPermissions: false }];
 
   // 購読完了を待つ間に破棄されていたら、その場で解除する
   async function subscribe(listening: Promise<UnlistenFn>) {
@@ -105,10 +115,11 @@
     activateTab(tab.id);
   }
 
-  function createLauncherTab() {
+  function createLauncherTab(): number | undefined {
     if (!ready) return;
     const id = nextTabId++;
     addTab({ id, title: 'New Tab', kind: 'launcher', target: LOCAL_TARGET, agent: 'claude' });
+    return id;
   }
 
   function openTab(spec: TabSpec, replaceId?: number, message?: string, cwd?: string) {
@@ -119,14 +130,15 @@
     else createTerminalTab(spec.target, spec.agent, replaceId, message, cwd);
   }
 
-  function createChatTab(target: string, agent: ChatAgent, replaceId?: number, presetMessage?: string, cwd?: string, resume?: string, notes?: TransferNote[], model?: string, persistent?: boolean) {
+  function createChatTab(target: string, agent: ChatAgent, replaceId?: number, presetMessage?: string, cwd?: string, resume?: string, notes?: TransferNote[], model?: string, persistent?: boolean, attach?: string): number | undefined {
     if (!ready) return;
     const id = nextTabId++;
-    addTab({ id, title: target === LOCAL_TARGET ? `Chat ${id}` : target, kind: 'chat', target, agent, presetMessage, cwd, resume, notes, model, persistent }, replaceId);
+    addTab({ id, title: target === LOCAL_TARGET ? `Chat ${id}` : target, kind: 'chat', target, agent, presetMessage, cwd, resume, attach, notes, model, persistent }, replaceId);
     summarizer?.track(id, () => chatTabs[id]?.summaryText() ?? '', () => !(chatTabs[id]?.isBusy() ?? false));
+    return id;
   }
 
-  async function createTerminalTab(target: string = LOCAL_TARGET, agent: Agent = 'shell', replaceId?: number, presetMessage = '', cwd?: string) {
+  function createTerminalTab(target: string = LOCAL_TARGET, agent: Agent = 'shell', replaceId?: number, presetMessage = '', cwd?: string): number | undefined {
     if (!ready) return;
     const id = nextTabId++;
     const terminal = new TerminalSession(id, terminalHost);
@@ -134,6 +146,8 @@
     // 入力エリアの下書きと undo 履歴をタブごとに分ける
     const editorSession = ace.createEditSession(presetMessage, 'ace/mode/markdown');
     editorSession.setUseWrapMode(true);
+    // 下書きも開き直した時に戻すので、変わったら保存を予約する
+    editorSession.on('change', () => saver.schedule());
 
     // xterm の open (モジュール読み込み) を待たずに Rust へ起動を投げる。
     // open 前に届いた出力は TerminalSession が溜めておく
@@ -141,13 +155,21 @@
     terminalResources.set(id, { terminal, editorSession, startPromise });
     // ID は単調増加なので、閉じたタブの番号が再利用されず表示名が重複しない
     // cwd はサブターミナルを開く時に使う (シェルが今いるディレクトリを読めない時)
-    addTab({ id, title: target === LOCAL_TARGET ? `Tab ${id}` : target, kind: 'terminal', target, agent: 'claude', cwd }, replaceId);
+    addTab({ id, title: target === LOCAL_TARGET ? `Tab ${id}` : target, kind: 'terminal', target, agent: 'claude', cwd, terminalAgent: agent }, replaceId);
     summarizer?.track(id, () => terminal.recentText(CONTENT_LINES));
+    void openTerminal(id, terminal, startPromise);
+    return id;
+  }
 
+  async function openTerminal(id: number, terminal: TerminalSession, startPromise: Promise<void>) {
     try {
       await terminal.open({
         onTitleChange: (title) => setTabTitle(id, title),
-        onOutput: () => summarizer?.touch(id),
+        // 出力のたびに保存を予約するのは、シェルの中の cd を拾うため (保存する時に今のディレクトリを読む)
+        onOutput: () => {
+          summarizer?.touch(id);
+          saver.schedule();
+        },
       });
       if (destroyed) {
         // 破棄後なので UI は無い。起動したシェルだけ片付ける
@@ -328,6 +350,87 @@
   function setTabWaiting(id: number, waiting: boolean) {
     const tab = tabs.find((t) => t.id === id);
     if (tab && (tab.waiting ?? false) !== waiting) tab.waiting = waiting;
+  }
+
+  // タブの並びや前面のタブ、開き直す時に使う項目が変わったら保存を予約する (返事待ちの印などは保存しない)
+  $effect(() => {
+    void tabs.map((t) => [t.id, t.kind, t.target, t.cwd, t.autoTitle, t.summary, t.side?.cwd]);
+    void activeTabId;
+    untrack(() => saver.schedule());
+  });
+
+  // 開き直すために保存するタブ 1 つぶんの状態。まだ画面ができていないチャットタブは、開く時に渡した値をそのまま書く
+  async function snapshotTab(tab: TabInfo): Promise<SavedTab> {
+    const side: SavedSide | undefined = tab.side ? { cwd: tab.side.cwd } : undefined;
+    if (tab.kind === 'launcher') return { kind: 'launcher' };
+    if (tab.kind === 'terminal') {
+      // ローカルはシェルが今いるディレクトリ (cd した先)。読めない時とリモートは開いた時の指定
+      const current = tab.target === LOCAL_TARGET ? await invoke<string | null>('shell_cwd', { id: tab.id }).catch(() => null) : null;
+      const draft = terminalResources.get(tab.id)?.editorSession.getValue() || undefined;
+      return { kind: 'terminal', target: tab.target, agent: tab.terminalAgent ?? 'shell', cwd: current ?? tab.cwd, draft, autoTitle: tab.autoTitle, summary: tab.summary, side };
+    }
+    const snapshot = chatTabs[tab.id]?.snapshot();
+    return {
+      kind: 'chat',
+      target: tab.target,
+      agent: tab.agent,
+      cwd: snapshot ? snapshot.cwd || undefined : tab.cwd,
+      resume: snapshot ? snapshot.resume ?? undefined : tab.resume,
+      persistent: tab.persistent || undefined,
+      attach: snapshot ? snapshot.attach ?? undefined : tab.attach,
+      model: snapshot ? snapshot.model || undefined : tab.model,
+      draft: snapshot ? snapshot.draft || undefined : tab.presetMessage,
+      autoTitle: tab.autoTitle,
+      summary: tab.summary,
+      side,
+    };
+  }
+
+  // 開いているタブと前面のタブを書く (tab_state.rs)。前回と同じなら書かない。
+  // 並びは始めに写しておき、読んでいる間にタブが増減しても、前面の位置と食い違わないようにする (変われば次の保存で直る)
+  async function saveTabState() {
+    if (!ready || !restoreEnabled || restoring || destroyed) return;
+    const current = [...tabs];
+    const saved: SavedTab[] = [];
+    for (const tab of current) saved.push(await snapshotTab(tab));
+    if (destroyed) return;
+    const activeIndex = current.findIndex((t) => t.id === activeTabId);
+    const state = serializeState({ version: TAB_STATE_VERSION, active: activeIndex === -1 ? null : activeIndex, tabs: saved });
+    if (state === lastSavedState) return;
+    try {
+      await invoke('tab_state_save', { state });
+      lastSavedState = state;
+    } catch (e) {
+      console.warn('tab state:', e);
+    }
+  }
+
+  // 前回の終了時のタブを開き直す。全部開き終えるまで保存しない (途中の状態で上書きしないため)。
+  // サブターミナルは、タブを全部開いてから順に開く (ウィンドウを広げるのは 1 つのタブぶんだけ)
+  async function restoreTabs(saved: SavedTab[], active: number | null) {
+    restoring = true;
+    try {
+      const opened: { id: number | undefined; side?: SavedSide }[] = saved.map((tab) => {
+        if (tab.kind === 'launcher') return { id: createLauncherTab() };
+        const id = tab.kind === 'terminal'
+          ? createTerminalTab(tab.target, tab.agent, undefined, tab.draft, tab.cwd)
+          : createChatTab(tab.target, tab.agent, undefined, tab.draft, tab.cwd, tab.resume, undefined, tab.model, tab.persistent, tab.attach);
+        const info = tabs.find((t) => t.id === id);
+        if (info) {
+          info.autoTitle = tab.autoTitle;
+          info.summary = tab.summary;
+        }
+        return { id, side: tab.side };
+      });
+      const activeId = active === null ? undefined : opened[active]?.id;
+      if (activeId !== undefined) activateTab(activeId);
+      for (const { id, side } of opened) {
+        if (id !== undefined && side && !destroyed) await openSideTerminal(id, side.cwd);
+      }
+    } finally {
+      restoring = false;
+    }
+    saver.schedule();
   }
 
   function activateTab(id: number | null) {
@@ -526,20 +629,27 @@
     shellGeneration = reset.generation;
     nextAgentProcessId = agentReset.highestId + 1;
     agentGeneration = agentReset.generation;
-    // 設定の startupTab。設定に無い接続先や、チャットで Shell のような開けない組み合わせは、開けるものに寄せる
-    const startupTab = await invoke<TabSpec | null>('get_startup_tab').catch(() => null);
-    const targetList = startupTab
-      ? await invoke<{ targets: TargetInfo[] }>('get_targets').catch(() => ({ targets: [] as TargetInfo[] }))
-      : { targets: [] as TargetInfo[] };
-    // コマンドラインでタブを指定して起動した時は、起動時のタブの代わりにそのタブを開く
+    // 設定の startupTab と、前回の終了時のタブを開き直すか。設定に無い接続先や、チャットで Shell のような
+    // 開けない組み合わせは、開けるものに寄せる (開き直す時は、開けないタブは落とす)
+    const settings = await invoke<{ tab: TabSpec | null; restoreTabs: boolean }>('get_startup_settings').catch(() => ({ tab: null, restoreTabs: true }));
+    restoreEnabled = settings.restoreTabs;
+    const targetList = await invoke<{ targets: TargetInfo[]; error: string | null }>('get_targets').catch((e) => ({ targets: LOCAL_ONLY, error: String(e) }));
+    const savedState = restoreEnabled ? parseSavedState(await invoke<string | null>('tab_state_load').catch((e) => (console.warn('tab state:', e), null))) : null;
+    // 設定を読めない時は、接続先が消えたのか読めないだけなのか分からないので、タブを落とさずそのまま開く
+    // (落とすと、次の保存でリモートのタブが保存から消える。開けないタブは起動の失敗を出して残る)
+    const restorable = savedState ? (targetList.error ? { tabs: savedState.tabs, active: savedState.active, dropped: [] } : restorableTabs(savedState, targetList.targets)) : null;
+    restorable?.dropped.forEach((tab) => console.warn('tab state: not restoring', tab));
+    // コマンドラインでタブを指定して起動した時は、起動時のタブの代わりにそのタブを開く (開き直したタブの後ろに足す)
     const cliRequests = await invoke<CliTabRequest[]>('take_cli_requests');
     // タブを開く前に読む (開いたタブから追跡する)。読めなければ無効のまま
     const tabSummary = await invoke<TabSummaryConfig>('get_tab_summary_config').catch(() => null);
     if (destroyed) return;
     if (tabSummary) setupSummarizer(tabSummary);
     ready = true;
-    if (cliRequests.length > 0) cliRequests.forEach(openCliRequest);
-    else openTab(startupTab ? normalizeTabSpec(startupTab, targetList.targets) : DEFAULT_TAB_SPEC);
+    if (restorable && restorable.tabs.length > 0) await restoreTabs(restorable.tabs, restorable.active);
+    else if (cliRequests.length === 0) openTab(settings.tab ? normalizeTabSpec(settings.tab, targetList.targets) : DEFAULT_TAB_SPEC);
+    if (destroyed) return;
+    cliRequests.forEach(openCliRequest);
     // 取り出してから ready にするまでの間に届いた要求
     openPendingCliRequests();
 
@@ -583,6 +693,7 @@
     window.removeEventListener('keydown', handleTabShortcut, true);
     unlisteners.forEach((unlisten) => unlisten());
     summarizer?.dispose();
+    saver.dispose();
     terminalResources.forEach(({ terminal, editorSession }) => {
       terminal.dispose();
       editorSession.destroy();
@@ -705,6 +816,7 @@
             presetMessage={tab.presetMessage}
             initialCwd={tab.cwd}
             initialResume={tab.resume}
+            initialAttach={tab.attach}
             initialNotes={tab.notes}
             initialModel={tab.model}
             persistent={tab.persistent ?? false}
@@ -713,6 +825,7 @@
             onTitleChange={(title) => setTabTitle(tab.id, title)}
             onWaitingChange={(waiting) => setTabWaiting(tab.id, waiting)}
             onActivity={() => summarizer?.touch(tab.id)}
+            onStateChange={() => saver.schedule()}
             onMoveSession={(move) => createChatTab(move.target, 'claude', tab.id, move.message, move.cwd || undefined, move.resume, move.notes, move.model)}
             terminalOpen={tab.side !== undefined}
             onToggleTerminal={(cwd) => (tab.side ? closeSideTerminal(tab.id) : openSideTerminal(tab.id, cwd))}
