@@ -107,7 +107,7 @@ cyberneura/astragal の同じ機能 (CYBERNEURA-DEV-1197) と同じ設計。
 - 名前の幅 (全角 10 / 半角 20) と重複は Rust (`clean_title` / `make_unique`) で揃える。幅は East Asian Wide の主な範囲で近似している (`char_width`)
 - いつ送るかは `TabSummarizer` (Tauri にも DOM にも依存しない。vitest でタイマーを差し替えてテストしている): `touch` から 5 秒動きが無ければ、タブごとに `intervalSeconds` に 1 回、全体で同時に 1 本。待ち行列に入った後に `touch` されたら列から外して待ち直す。前回と同じ文字は送らない (失敗した時は覚えず、次の `touch` の後に送り直す)。チャットタブは応答の途中 (`ChatTab.isBusy`) は送らない (ストリーミングは項目の数が変わらないので `touch` されず、5 秒で静かに見える)
 - `touch` はターミナルタブが `onWriteParsed` (`TerminalSessionOptions.onOutput`)、チャットタブが項目の数と `busy` の変化 (`ChatTab` の `onActivity`。ストリーミングの差分では呼ばない) で呼ぶ。中身はターミナルが `TerminalSession.recentText` (通常バッファの末尾 120 行)、チャットが `ChatTab.summaryText` (`chatSummaryText`: 利用者とアシスタントの文とツール名。思考と注記は入れない)
-- 名前は `TabInfo.autoTitle` に持ち、あれば `title` の代わりにタブバーに出す (元の `title` はホバーの説明に残る)。要約は `TabInfo.summary`。`display: tooltip` はホバーの説明の下に足し (`tab-bar.ts` の `tabSummaryTitle`)、`bar` はタブバーの下に常に 1 行置く (要約の有無で高さを変えると、ターミナルの rows が動く)
+- 名前は `TabInfo.autoTitle` に持ち、あれば `title` の代わりにタブバーに出す (元の `title` はホバーの説明に残る)。要約は `TabInfo.summary`。`display: tooltip` はホバーの説明の下に足し (`tab-bar.ts` の `tabSummaryTitle`)、`bar` はタブバーの下に常に 3 行分の高さの欄を置き、収まらない分は省略記号にする (要約の長さで高さを変えると、ターミナルの rows が動く)
 - バーを出しているかはページの `summaryBar` (起動時に `display` から決める) で、チャットタブの ⋮ メニュー (`chat/ChatMenu.svelte`。CYBERNEURA-DEV-1205) の Show summary bar で起動中だけ切り替えられる (config.yaml は書き換えない)。バーを隠している間はホバーの説明に出す (`display` の値ではなく `summaryBar` で分ける)。`tabSummary` が無効なら項目は押せない。ターミナルタブにはヘッダーが無いので、切り替えはチャットタブからだけ
 - 失敗したら名前は変えず、要約の場所に理由を出す
 - **実機確認は未実施。** Rust は抜き出したクレートで単体テストと、このホストの claude / codex を `pipe_command` 経由で実際に呼ぶ結合確認をした。fm と API の provider は呼んでいない

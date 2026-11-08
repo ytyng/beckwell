@@ -12,7 +12,7 @@
     model: string;
     onModelChange: (model: string) => void;
     modelDisabled?: boolean;
-    // 要約バー (タブバーの下の 1 行) を出しているか。summaryAvailable が false (config.yaml の tabSummary が無効) なら
+    // 要約バー (タブバーの下の欄) を出しているか。summaryAvailable が false (config.yaml の tabSummary が無効) なら
     // 項目は出すが押せない (何を有効にすれば使えるかが分かるように)
     summaryBar: boolean;
     summaryAvailable: boolean;
