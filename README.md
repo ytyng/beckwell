@@ -156,7 +156,7 @@ beckwell/
 
 最後のタブを閉じてもアプリは終了せず、タブが無い画面になります。終了は ⌘Q です。
 
-設定の `tabSummary` を有効にすると、タブの中身から LLM がタブ名 (全角 10 / 半角 20 文字まで。開いている他のタブと重ならない名前) と 1〜2 文の要約を付けます。要約はタブにマウスを乗せた時の説明か、タブバーの下の 1 行に出ます (「タブ名と要約」の節)。
+設定の `tabSummary` を有効にすると、タブの中身から LLM がタブ名 (全角 10 / 半角 20 文字まで。開いている他のタブと重ならない名前) と 1〜2 文の要約を付けます。要約はタブにマウスを乗せた時の説明か、タブバーの下の欄 (3 行まで。収まらない分は省略記号) に出ます (「タブ名と要約」の節)。
 
 ### チャットタブ
 
@@ -312,7 +312,7 @@ targets:
 tabSummary:
   enabled: true
   provider: claude-code   # claude-code / codex / fm / openai / anthropic
-  display: tooltip        # tooltip (タブにマウスを乗せた時) / bar (タブバーの下の 1 行)
+  display: tooltip        # tooltip (タブにマウスを乗せた時) / bar (タブバーの下の欄。3 行まで)
   model: ""               # 空なら provider ごとの既定
   command: ""             # claude-code / codex / fm で起動するコマンド。空なら claude / codex / fm
   apiKey: ""              # openai / anthropic の API キー。空なら OPENAI_API_KEY / ANTHROPIC_API_KEY

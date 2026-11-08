@@ -1,7 +1,7 @@
 // タブ名と要約の自動生成 (config.yaml の tabSummary。CYBERNEURA-DEV-1198)。
 //
 // 中身の変わったタブの最近の文字を Rust (tab_summary.rs) に渡し、LLM に名前と要約を作らせる。
-// 名前はタブバーに、要約はホバーの説明かタブバーの下の 1 行に出す (tabSummary.display)。
+// 名前はタブバーに、要約はホバーの説明かタブバーの下の欄に出す (tabSummary.display)。
 // cyberneura/astragal の tab-summary.ts (CYBERNEURA-DEV-1197) と同じ方針で、いつ送るかだけをここで決める。
 //
 // - 送るのは、中身が変わってから IDLE_MS 動きが無いタブだけ。出力やストリーミングの最中に送っても

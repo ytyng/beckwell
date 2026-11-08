@@ -57,7 +57,7 @@
     persistent?: boolean;
     // 会話が増えた時・応答が終わった時に呼ぶ (タブ名と要約の生成を予約する。tab-summary.ts)
     onActivity?: () => void;
-    // 要約バー (タブバーの下の 1 行) を出しているか / 切り替えられるか (config.yaml の tabSummary が有効か)。
+    // 要約バー (タブバーの下の欄) を出しているか / 切り替えられるか (config.yaml の tabSummary が有効か)。
     // ⋮ メニューの項目になる。状態はページが持つ
     summaryBar?: boolean;
     summaryAvailable?: boolean;

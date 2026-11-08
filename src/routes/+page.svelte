@@ -64,7 +64,7 @@
   const unlisteners: UnlistenFn[] = [];
   // タブ名と要約の自動生成。設定で有効な時だけ作る (起動時に 1 回読む)
   let summaryConfig = $state<TabSummaryConfig | null>(null);
-  // 要約をタブバーの下の 1 行に出しているか。起動時は config.yaml の tabSummary.display で決まり、
+  // 要約をタブバーの下の欄に出しているか。起動時は config.yaml の tabSummary.display で決まり、
   // チャットタブの ⋮ メニューでこの起動の間だけ切り替えられる (config.yaml は書き換えない)。
   // 隠している間は、要約はタブのホバーの説明に出す
   let summaryBar = $state(false);
@@ -671,12 +671,15 @@
     >+</button>
   </div>
   {#if summaryConfig?.enabled && summaryBar}
-    <!-- 前面のタブの要約。要約の有無で高さを変えない (ターミナルの rows が動くため)。1 行に収まらない分はホバーで読む -->
+    <!-- 前面のタブの要約。3 行分の高さに固定し、要約の長さで高さを変えない (ターミナルの rows が動くため)。
+         3 行に収まらない分は省略記号にして、ホバーで読む -->
     <div
-      class="h-6 shrink-0 px-3 leading-6 truncate text-[11px] bg-[#141414] border-b border-[#333] select-text {activeTab?.summary ? 'text-[#9a9a9a]' : 'text-[#555]'}"
+      class="h-14 shrink-0 px-3 py-1 text-[11px] bg-[#141414] border-b border-[#333] select-text {activeTab?.summary ? 'text-[#9a9a9a]' : 'text-[#555]'}"
       title={activeTab?.summary ?? ''}
       aria-live="polite"
-    >{activeTab?.summary || 'No summary yet'}</div>
+    >
+      <div class="line-clamp-3 leading-4 wrap-anywhere">{activeTab?.summary || 'No summary yet'}</div>
+    </div>
   {/if}
   <!-- ターミナルと入力エリアは常に同じ大きさで置いたままにし、チャットタブと新規タブの画面はその上に重ねる。
        前面のタブの種類で入力エリアを出し入れすると、裏にあるターミナルの cols / rows が変わってしまう。
