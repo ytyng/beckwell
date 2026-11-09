@@ -198,6 +198,9 @@ jobs:
       - name: Check versions match
         run: node scripts/check-versions.mjs
 
+      - name: Verify macOS icon rendering
+        run: swift scripts/macos-icon.swift
+
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
 

@@ -67,6 +67,31 @@ pgrep -P "$(pgrep -f target/debug/beckwell | head -1)"  # アプリの子プロ�
 
 ## 構成
 
+### macOS アプリアイコン
+
+`src-tauri/icons/Assets.car` にサイズ別画像を登録し、`src-tauri/Info.plist` の
+`CFBundleIconName: Beckwell` で参照する。Tauri のリソースマッピングで `Assets.car` を
+`Contents/Resources` の直下へ配置する。ICNS だけの登録では macOS 27 の小さい一覧で
+白っぽい枠が付き、余白や透過の調整だけでは消えない。アセットカタログ登録で解消する。
+`swift scripts/macos-icon.swift --catalog` で ICNS と小サイズ原画像から Assets.car を再生成できる。
+`--repair` は ICNS と Assets.car の両方を更新する。検証は ICNS のデコードに加え、
+一時アプリを NSWorkspace で描画し、小サイズの全面表示と大サイズの ICNS / カタログの描画一致を確かめる。
+
+`src-tauri/icons/icon.icns` の 16px / 32px は `ic04` / `ic05` の ARGB にする。
+`icp4` / `icp5` の PNG は ImageIO では正常でも、システム設定などの IconServices で色化けする。
+修復は `swift scripts/macos-icon.swift --repair`、描画検証は `swift scripts/macos-icon.swift`。
+検証は macOS の CI でも実行する。原画像と詳細は `resources/app-icons/` にある。
+16px は省略しても縮小表示されるが、小さい一覧で図柄を大きくするため、通常解像度の
+`ic04` / `ic05` は背景を広げた専用画像を使う。図柄は中央に幅 80% で置き、左右約 10% の
+余白を背景色で確保する (外側の透明な余白は増やさない)。同じ 32px でも Retina 用の `ic11` は
+別の画像。Retina 用と 128px 以上は背景の外側の透明な余白を四辺約 10% にする。
+`--generate` は固定した `resources/app-icons/mac-source.png` と `small-background-*.png` から
+全サイズを再生成する。既存の ICNS や小サイズ生成画像には依存しない。
+1Password 向けに先頭は 1024px のままにする。外部の `build_icns.py` や `tauri icon` で
+作り直した場合も、この描画検証を通す (PNG の寸法・有無の確認だけでは不十分)。
+
+### ファイル
+
 - `src/routes/+page.svelte`: タブバー、タブ状態 (チャット / ターミナル)、ターミナル用の ACE 入力エリア、Rust からのイベントの振り分け
 - `src/lib/NewTab.svelte`: 新規タブの画面。接続先・画面・起動するものを選ぶ (矢印キーと Enter で操作できる)
 - `src/lib/tab-spec.ts`: 新規タブで選ぶ内容 (`TabSpec`) の型、選べる組み合わせ、前回の選択の保存
