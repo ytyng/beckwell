@@ -14,7 +14,7 @@
   import { DEFAULT_TAB_SPEC, LOCAL_TARGET, normalizeTabSpec, type Agent, type TabSpec, type TargetInfo } from '$lib/tab-spec';
   import { tabClasses, tabHoverTitle, tabLabel, tabSummaryTitle, tabTitle, WAITING_BADGE } from '$lib/tab-bar';
   import { CONTENT_LINES, TabSummarizer, type TabSummaryConfig } from '$lib/tab-summary';
-  import { parseSavedState, restorableTabs, SaveScheduler, serializeState, TAB_STATE_VERSION, type SavedSide, type SavedTab } from '$lib/tab-state';
+  import { needsTargetConfig, parseSavedState, restorableTabs, SaveScheduler, serializeState, TAB_STATE_VERSION, type SavedSide, type SavedTab } from '$lib/tab-state';
   import type { ChatAgent } from '$lib/chat';
   import type { TransferNote } from '$lib/chat/transfer';
 
@@ -66,7 +66,7 @@
   const unlisteners: UnlistenFn[] = [];
   // タブ名と要約の自動生成。設定で有効な時だけ作る (起動時に 1 回読む)
   let summaryConfig = $state<TabSummaryConfig | null>(null);
-  // 要約をタブバーの下の 1 行に出しているか。起動時は config.yaml の tabSummary.display で決まり、
+  // 要約をタブバーの下の欄に出しているか。起動時は config.yaml の tabSummary.display で決まり、
   // チャットタブの ⋮ メニューでこの起動の間だけ切り替えられる (config.yaml は書き換えない)。
   // 隠している間は、要約はタブのホバーの説明に出す
   let summaryBar = $state(false);
@@ -75,6 +75,9 @@
   const saver = new SaveScheduler(saveTabState);
   // 設定の restoreTabs。無効なら読まないだけでなく書きもしない (前に書いた tabs.json を残す)
   let restoreEnabled = true;
+  // 設定を読めなかった起動で、保存したタブに接続先の設定が要るものがあった。この起動では書かない
+  // (リモートのタブは開けずに消えるので、書くと tabs.json から落ちる。設定を直して起動し直せば前の状態から開き直せる)
+  let saveSuspended = false;
   let restoring = false;
   let lastSavedState = '';
   // 設定を読めない時の接続先 (ローカルは常に使える)
@@ -394,7 +397,7 @@
   // 開いているタブと前面のタブを書く (tab_state.rs)。前回と同じなら書かない。
   // 並びは始めに写しておき、読んでいる間にタブが増減しても、前面の位置と食い違わないようにする (変われば次の保存で直る)
   async function saveTabState() {
-    if (!ready || !restoreEnabled || restoring || destroyed) return;
+    if (!ready || !restoreEnabled || saveSuspended || restoring || destroyed) return;
     const current = [...tabs];
     const saved: SavedTab[] = [];
     for (const tab of current) saved.push(await snapshotTab(tab));
@@ -641,7 +644,9 @@
     const targetList = await invoke<{ targets: TargetInfo[]; error: string | null }>('get_targets').catch((e) => ({ targets: LOCAL_ONLY, error: String(e) }));
     const savedState = restoreEnabled ? parseSavedState(await invoke<string | null>('tab_state_load').catch((e) => (console.warn('tab state:', e), null))) : null;
     // 設定を読めない時は、接続先が消えたのか読めないだけなのか分からないので、タブを落とさずそのまま開く
-    // (落とすと、次の保存でリモートのタブが保存から消える。開けないタブは起動の失敗を出して残る)
+    // (チャットタブは起動の失敗を出して残る。ターミナルタブは起動に失敗すると取り除かれる)
+    saveSuspended = Boolean(targetList.error) && savedState !== null && needsTargetConfig(savedState);
+    if (saveSuspended) console.warn('tab state: not saving in this run because config.yaml could not be read:', targetList.error);
     const restorable = savedState ? (targetList.error ? { tabs: savedState.tabs, active: savedState.active, dropped: [] } : restorableTabs(savedState, targetList.targets)) : null;
     restorable?.dropped.forEach((tab) => console.warn('tab state: not restoring', tab));
     // コマンドラインでタブを指定して起動した時は、起動時のタブの代わりにそのタブを開く (開き直したタブの後ろに足す)
@@ -782,12 +787,15 @@
     >+</button>
   </div>
   {#if summaryConfig?.enabled && summaryBar}
-    <!-- 前面のタブの要約。要約の有無で高さを変えない (ターミナルの rows が動くため)。1 行に収まらない分はホバーで読む -->
+    <!-- 前面のタブの要約。3 行分の高さに固定し、要約の長さで高さを変えない (ターミナルの rows が動くため)。
+         3 行に収まらない分は省略記号にして、ホバーで読む -->
     <div
-      class="h-6 shrink-0 px-3 leading-6 truncate text-[11px] bg-[#141414] border-b border-[#333] select-text {activeTab?.summary ? 'text-[#9a9a9a]' : 'text-[#555]'}"
+      class="h-14 shrink-0 px-3 py-1 text-[11px] bg-[#141414] border-b border-[#333] select-text {activeTab?.summary ? 'text-[#9a9a9a]' : 'text-[#555]'}"
       title={activeTab?.summary ?? ''}
       aria-live="polite"
-    >{activeTab?.summary || 'No summary yet'}</div>
+    >
+      <div class="line-clamp-3 leading-4 wrap-anywhere">{activeTab?.summary || 'No summary yet'}</div>
+    </div>
   {/if}
   <!-- ターミナルと入力エリアは常に同じ大きさで置いたままにし、チャットタブと新規タブの画面はその上に重ねる。
        前面のタブの種類で入力エリアを出し入れすると、裏にあるターミナルの cols / rows が変わってしまう。

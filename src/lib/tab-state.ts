@@ -7,7 +7,7 @@
 // ページ (+page.svelte) は Tauri に依存していて vitest で mount できないので、ここは Tauri にも DOM にも依存させない
 
 import type { ChatAgent } from './chat';
-import { agentChoices, type Agent, type TargetInfo } from './tab-spec';
+import { agentChoices, LOCAL_TARGET, type Agent, type TargetInfo } from './tab-spec';
 
 export const TAB_STATE_VERSION = 1;
 
@@ -147,6 +147,12 @@ function openable(tab: SavedTab, targets: TargetInfo[]): SavedTab | null {
     return { ...tab, persistent: undefined, attach: undefined };
   }
   return tab;
+}
+
+// 接続先の設定 (config.yaml の targets) が無いと開けないタブがあるか。設定を読めない起動では、これらは開けずに
+// 消える (ターミナルタブは起動の失敗で取り除かれる) ので、ページはその間 tabs.json を書かない
+export function needsTargetConfig(state: SavedState): boolean {
+  return state.tabs.some((tab) => tab.kind !== 'launcher' && tab.target !== LOCAL_TARGET);
 }
 
 export type SchedulerOptions = {

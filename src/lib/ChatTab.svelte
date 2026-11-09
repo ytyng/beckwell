@@ -61,7 +61,7 @@
     onActivity?: () => void;
     // 開き直すために保存する状態 (snapshot) が変わった時に呼ぶ (tab-state.ts)
     onStateChange?: () => void;
-    // 要約バー (タブバーの下の 1 行) を出しているか / 切り替えられるか (config.yaml の tabSummary が有効か)。
+    // 要約バー (タブバーの下の欄) を出しているか / 切り替えられるか (config.yaml の tabSummary が有効か)。
     // ⋮ メニューの項目になる。状態はページが持つ
     summaryBar?: boolean;
     summaryAvailable?: boolean;

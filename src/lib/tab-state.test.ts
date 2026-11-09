@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { parseSavedState, restorableTabs, SaveScheduler, serializeState, TAB_STATE_VERSION, type SavedState } from './tab-state';
+import { needsTargetConfig, parseSavedState, restorableTabs, SaveScheduler, serializeState, TAB_STATE_VERSION, type SavedState } from './tab-state';
 import type { TargetInfo } from './tab-spec';
 
 const targets: TargetInfo[] = [
@@ -95,6 +95,19 @@ describe('restorableTabs', () => {
   it('keeps a persistent tab on an ssh target', () => {
     const state: SavedState = { version: TAB_STATE_VERSION, active: null, tabs: [{ kind: 'chat', target: 'amedeo', agent: 'claude', persistent: true, attach: 'p-1' }] };
     expect(restorableTabs(state, targets).tabs).toEqual(state.tabs);
+  });
+});
+
+describe('needsTargetConfig', () => {
+  it('is true only when a saved tab uses a target other than local', () => {
+    // Arrange
+    const localOnly: SavedState = { version: TAB_STATE_VERSION, active: 0, tabs: [{ kind: 'launcher' }, { kind: 'chat', target: 'local', agent: 'claude' }, { kind: 'terminal', target: 'local', agent: 'shell' }] };
+    const withRemote: SavedState = { ...localOnly, tabs: [...localOnly.tabs, { kind: 'terminal', target: 'amedeo', agent: 'shell' }] };
+
+    // Act / Assert
+    expect(needsTargetConfig(localOnly)).toBe(false);
+    expect(needsTargetConfig(withRemote)).toBe(true);
+    expect(needsTargetConfig({ version: TAB_STATE_VERSION, active: null, tabs: [] })).toBe(false);
   });
 });
 
