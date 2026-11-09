@@ -32,8 +32,10 @@
     // 入力欄に最初から入れておく文字
     presetMessage?: string;
     initialCwd?: string;
-    // 最初に起動する時に続きから始めるセッションの ID (別の接続先から移してきたセッション)
+    // 最初に起動する時に続きから始めるセッションの ID (別の接続先から移してきたセッション、開き直したタブ)
     initialResume?: string;
+    // 最初に起動する時に繋ぐ永続セッションの ID (開き直したタブ。persistent の時だけ)
+    initialAttach?: string;
     // 最初に起動した後、続きの会話を並べ終えてから出す注記
     initialNotes?: TransferNote[];
     // agent_reset が返した世代。agent_start に添え、再読み込み前のページが送った起動要求と区別させる
@@ -57,13 +59,15 @@
     persistent?: boolean;
     // 会話が増えた時・応答が終わった時に呼ぶ (タブ名と要約の生成を予約する。tab-summary.ts)
     onActivity?: () => void;
+    // 開き直すために保存する状態 (snapshot) が変わった時に呼ぶ (tab-state.ts)
+    onStateChange?: () => void;
     // 要約バー (タブバーの下の欄) を出しているか / 切り替えられるか (config.yaml の tabSummary が有効か)。
     // ⋮ メニューの項目になる。状態はページが持つ
     summaryBar?: boolean;
     summaryAvailable?: boolean;
     onToggleSummaryBar?: () => void;
   };
-  let { active, target, avatar, agent, presetMessage, initialCwd, initialResume, initialNotes, initialModel, persistent = false, generation, allocateProcessId, onTitleChange, onWaitingChange, onMoveSession, terminalOpen = false, onToggleTerminal, onActivity, summaryBar = false, summaryAvailable = false, onToggleSummaryBar }: Props = $props();
+  let { active, target, avatar, agent, presetMessage, initialCwd, initialResume, initialAttach, initialNotes, initialModel, persistent = false, generation, allocateProcessId, onTitleChange, onWaitingChange, onMoveSession, terminalOpen = false, onToggleTerminal, onActivity, onStateChange, summaryBar = false, summaryAvailable = false, onToggleSummaryBar }: Props = $props();
   const remote = target !== LOCAL_TARGET;
   const agentLabel = AGENT_LABELS[agent];
   // 起動するとエージェントが報告した一覧に置き換わる (Claude)
@@ -897,6 +901,22 @@
     return busy;
   }
 
+  // 次の起動で同じタブを開き直すための状態 (tab-state.ts)。cwd は cwd 欄 (Restart と同じ起動になる)。
+  // resume は、記録がディスクにあると分かるセッションだけ: この起動で利用者のメッセージを送っていれば今のセッション、
+  // そうでなければ続きから起動した時のセッション (Claude Code は最初のメッセージまで記録を書かないので、
+  // 何も送っていないセッションの ID で --resume すると起動に失敗する)。永続セッションは attach で繋ぎ直す
+  export function snapshot(): { cwd: string; resume: string | null; attach: string | null; model: string; draft: string } {
+    const attach = persistent && persistentId && !persistentEnded ? persistentId : null;
+    const resume = attach ? null : (items.some((item) => item.kind === 'user') && session ? session.sessionId : processResume);
+    return { cwd: cwdInput, resume, attach, model, draft: input };
+  }
+
+  // snapshot に入るものが変わったら、ページに保存を予約させる
+  $effect(() => {
+    void [input, cwdInput, model, session, processResume, persistentId, persistentEnded, items.length];
+    untrack(() => onStateChange?.());
+  });
+
   // ウィンドウにドロップされたファイル。ドロップされた順にカーソル位置へ入れる。画像は tmp に複製して印に、
   // それ以外はパスのまま (空白を含めば引用符で囲む)。リモートの接続先は手元の tmp を読めないので、画像もパスのまま
   export function insertPaths(paths: string[]) {
@@ -1171,7 +1191,7 @@
     }
 
     // listen の登録後に起動する (起動直後のプロセスの出力を取りこぼさない順)
-    await startSession(untrack(() => initialResume) ?? null);
+    await startSession(untrack(() => initialResume) ?? null, untrack(() => (persistent ? initialAttach : undefined)) ?? null);
   });
 
   onDestroy(() => {
