@@ -88,6 +88,35 @@ func buildCatalog(_ entries: [Entry], beside path: URL) throws {
     print("Generated \(destination.path)")
 }
 
+// Inspect the PNG metadata independently of AppKit. AppKit-to-AppKit pixel
+// comparisons can miss gAMA=2.2, which other decoders display too brightly.
+func validatePNGColorSpace(_ data: Data, name: String) throws {
+    guard data.prefix(8) == Data([137, 80, 78, 71, 13, 10, 26, 10]) else {
+        throw IconError("Expected PNG: \(name)")
+    }
+    var offset = 8
+    var srgb = false
+    while offset < data.count {
+        guard data.count - offset >= 12 else { throw IconError("Truncated PNG: \(name)") }
+        let length = data[offset..<offset + 4].reduce(0) { ($0 << 8) | Int($1) }
+        guard length <= data.count - offset - 12 else { throw IconError("Truncated PNG chunk: \(name)") }
+        let type = String(decoding: data[offset + 4..<offset + 8], as: UTF8.self)
+        let payload = data.subdata(in: offset + 8..<offset + 8 + length)
+        if type == "sRGB" {
+            guard length == 1, payload[0] <= 3 else { throw IconError("Invalid sRGB chunk: \(name)") }
+            srgb = true
+        } else if type == "gAMA" {
+            guard payload == Data([0, 0, 177, 143]) else {
+                throw IconError("Conflicting PNG gamma; export sRGB (gAMA 45455), not display gamma 2.2: \(name)")
+            }
+        } else if type == "iCCP" {
+            throw IconError("Convert artwork to sRGB before export; do not mix ICC and sRGB tags: \(name)")
+        }
+        offset += length + 12
+    }
+    guard srgb else { throw IconError("Missing explicit sRGB PNG tag: \(name)") }
+}
+
 func reference(_ size: Int) throws -> Data {
     try Data(contentsOf: URL(fileURLWithPath: "resources/app-icons/icon-\(size).png"))
 }
@@ -317,6 +346,10 @@ do {
     let generate = args.first == "--generate"
     let path = URL(fileURLWithPath: args.dropFirst(repair || catalog || generate ? 1 : 0).first ?? "src-tauri/icons/icon.icns")
     var entries = try generate ? generateArtwork() : readEntries(Data(contentsOf: path))
+    for entry in entries where entry.body.prefix(8) == Data([137, 80, 78, 71, 13, 10, 26, 10]) {
+        try validatePNGColorSpace(entry.body, name: entry.type)
+    }
+    for size in [16, 32] { try validatePNGColorSpace(reference(size), name: "icon-\(size).png") }
     if repair || generate {
         entries.removeAll { ["icp4", "icp5", "icp6", "ic04", "ic05"].contains($0.type) }
         entries.append(Entry(type: "ic05", body: try argb(reference(32), size: 32)))
