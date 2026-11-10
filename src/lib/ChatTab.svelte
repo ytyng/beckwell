@@ -47,6 +47,9 @@
     avatar?: string;
     // 権限確認や質問の返事を待ち始めた / 待ち終えた時に呼ぶ (タブバーの印と色のため)
     onWaitingChange?: (waiting: boolean) => void;
+    // エージェントが動き始めた / 止まった時に呼ぶ (起動中と応答中。返事待ちの間は除く)。
+    // タブバーの番号をインジケーターにするため (CYBERNEURA-DEV-1240。以前はヘッダー右端の丸で出していた)
+    onWorkingChange?: (working: boolean) => void;
     // セッションの記録を別の接続先へ移した後に呼ぶ。ページがこのタブを、移した先で続きから始めるタブに入れ替える
     onMoveSession?: (move: { target: string; cwd: string; resume: string; notes: TransferNote[]; message: string; model: string }) => void;
     // 横にターミナルを開いているか。onToggleTerminal は開く (このタブの接続先と cwd で) か閉じる
@@ -67,7 +70,7 @@
     summaryAvailable?: boolean;
     onToggleSummaryBar?: () => void;
   };
-  let { active, target, avatar, agent, presetMessage, initialCwd, initialResume, initialAttach, initialNotes, initialModel, persistent = false, generation, allocateProcessId, onTitleChange, onWaitingChange, onMoveSession, terminalOpen = false, onToggleTerminal, onActivity, onStateChange, summaryBar = false, summaryAvailable = false, onToggleSummaryBar }: Props = $props();
+  let { active, target, avatar, agent, presetMessage, initialCwd, initialResume, initialAttach, initialNotes, initialModel, persistent = false, generation, allocateProcessId, onTitleChange, onWaitingChange, onWorkingChange, onMoveSession, terminalOpen = false, onToggleTerminal, onActivity, onStateChange, summaryBar = false, summaryAvailable = false, onToggleSummaryBar }: Props = $props();
   const remote = target !== LOCAL_TARGET;
   const agentLabel = AGENT_LABELS[agent];
   // 起動するとエージェントが報告した一覧に置き換わる (Claude)
@@ -142,6 +145,11 @@
   const showActivity = $derived(busy && !waitingForInput);
   $effect(() => {
     onWaitingChange?.(waitingForInput);
+  });
+  // 起動中 (running だが ready でない) と応答中。返事待ちの間は `!` のバッヂの方を出すので外す
+  const working = $derived(showActivity || (running && !ready));
+  $effect(() => {
+    onWorkingChange?.(working);
   });
   // ストリーミングの差分のたびには呼ばない (項目の数と応答待ちの切り替わりだけを見る)。
   // 送るのは静かになってからなので、応答の終わりで busy が下りた時に最後の状態が送られる
@@ -1317,7 +1325,6 @@
       restartDisabled={starting || moving}
       onRestart={() => startSession(null, null, true)}
     />
-    <span class="shrink-0 w-2 h-2 rounded-full {busy || (running && !ready) ? 'bg-amber-400 animate-pulse' : running ? 'bg-emerald-500' : 'bg-[#555]'}"></span>
   </header>
 
   {#if moveOpen && movableSessionId}

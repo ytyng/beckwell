@@ -123,6 +123,7 @@ pgrep -P "$(pgrep -f target/debug/beckwell | head -1)"  # アプリの子プロ�
 - 最後のタブを閉じても (最後のシェルが終了しても) アプリは終了せず、タブが 1 つも無い状態になる。その間は新規タブの画面 (`NewTab`) をタブバーに出さずに表示し、そこで Open したタブを末尾に足す。タブが無い時の Cmd+W はアプリを隠す。終了は Cmd+Q だけ
 - タブバーの右端の新規ボタンは `+` (新規タブの画面) だけ。ターミナルタブを直接開くのはメニューと Shift+Cmd+T
 - チャットタブが権限確認か質問 (`permission` / `question` の項目で `decision` が無いもの) の返事を待っている間は、タブの文字が琥珀色になり、タイトルの右に `!` のバッヂが出る (裏のタブなら背景も変える)。判定は `chat/waiting.ts` の `isWaitingForInput` (`ChatTab` の「working…」を消す判定と同じ) で、`ChatTab` が `onWaitingChange` でページに知らせ、ページは `TabInfo.waiting` に持つ。見た目のクラスは `tab-bar.ts` (ページは Tauri に依存していて vitest で mount できないので、クラスの組み立てだけを関数にしてテストしている)。ターミナルタブは対象外 (claude の状態を読めない)
+- タブの番号 (1〜9) は、チャットタブのエージェントが動いている間 (起動中と応答中。返事待ちの間は除く) は黄色の丸に載せる (CYBERNEURA-DEV-1240。番号の無いタブは丸だけ)。以前はチャットタブのヘッダー右端に出していた状態の丸を移したもの (アイドル / 停止の色分けは無くした)。`ChatTab` が `onWorkingChange` でページに知らせ、ページは `TabInfo.working` に持つ (保存しない)。クラスは `tab-bar.ts` の `tabNumberClasses`
 - 非アクティブタブは `visibility: hidden`。`display: none` だとサイズ 0 で、ターミナルの cols / rows が最小値まで縮む
 - ターミナルと入力エリアは常に同じ大きさで置いたままにし、チャットタブと新規タブの画面はその上に重ねる。前面のタブの種類で入力エリアを出し入れすると、裏にあるターミナルの cols / rows が変わるため。重ねる側には z-index が要る (ACE のガターが z-index: 4 で上に出る)
 
