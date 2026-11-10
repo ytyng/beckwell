@@ -1,5 +1,6 @@
 // 実行はリポジトリルートから: swift scripts/macos-icon.swift [--generate | --repair | --catalog] [icon.icns]
 import AppKit
+import ImageIO
 import Carbon
 
 struct IconError: Error, CustomStringConvertible {
@@ -88,27 +89,57 @@ func buildCatalog(_ entries: [Entry], beside path: URL) throws {
     print("Generated \(destination.path)")
 }
 
+// Inspect the PNG metadata independently of AppKit. AppKit-to-AppKit pixel
+// comparisons can miss gAMA=2.2, which other decoders display too brightly.
+func validatePNGColorSpace(_ data: Data, name: String) throws {
+    guard data.prefix(8) == Data([137, 80, 78, 71, 13, 10, 26, 10]) else {
+        throw IconError("Expected PNG: \(name)")
+    }
+    var offset = 8
+    var srgb = false
+    while offset < data.count {
+        guard data.count - offset >= 12 else { throw IconError("Truncated PNG: \(name)") }
+        let length = data[offset..<offset + 4].reduce(0) { ($0 << 8) | Int($1) }
+        guard length <= data.count - offset - 12 else { throw IconError("Truncated PNG chunk: \(name)") }
+        let type = String(decoding: data[offset + 4..<offset + 8], as: UTF8.self)
+        let payload = data.subdata(in: offset + 8..<offset + 8 + length)
+        if type == "sRGB" {
+            guard length == 1, payload[0] <= 3 else { throw IconError("Invalid sRGB chunk: \(name)") }
+            srgb = true
+        } else if type == "gAMA" {
+            guard payload == Data([0, 0, 177, 143]) else {
+                throw IconError("Conflicting PNG gamma; export sRGB (gAMA 45455), not display gamma 2.2: \(name)")
+            }
+        } else if type == "iCCP" {
+            throw IconError("Convert artwork to sRGB before export; do not mix ICC and sRGB tags: \(name)")
+        }
+        offset += length + 12
+    }
+    guard srgb else { throw IconError("Missing explicit sRGB PNG tag: \(name)") }
+}
+
 func reference(_ size: Int) throws -> Data {
     try Data(contentsOf: URL(fileURLWithPath: "resources/app-icons/icon-\(size).png"))
 }
 
 func generateArtwork() throws -> [Entry] {
     // 元画像を固定し、繰り返し実行しても拡大・縮小が累積しないようにする。
-    let source = NSBitmapImageRep(data: try Data(contentsOf: URL(fileURLWithPath: "resources/app-icons/mac-source.png")))!
+    let imageSource = CGImageSourceCreateWithURL(URL(fileURLWithPath: "resources/app-icons/mac-source.png") as CFURL, nil)!
+    let source = NSBitmapImageRep(cgImage: CGImageSourceCreateImageAtIndex(imageSource, 0, nil)!)
     let master = NSImage(cgImage: source.cgImage!, size: NSSize(width: 1024, height: 1024))
     let crop = CGRect(x: 157, y: 263, width: 711, height: 526)
     let glyph = NSImage(cgImage: source.cgImage!.cropping(to: crop)!, size: crop.size)
     func artwork(_ size: Int, small: Bool) throws -> Data {
         let bitmap = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: size, pixelsHigh: size,
             bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false,
-            colorSpaceName: .deviceRGB, bytesPerRow: size * 4, bitsPerPixel: 32)!
+            colorSpaceName: .deviceRGB, bytesPerRow: size * 4, bitsPerPixel: 32)!.retagging(with: .sRGB)!
         bitmap.bitmapData!.initialize(repeating: 0, count: bitmap.bytesPerRow * size)
         if small {
             // 小サイズの外形は維持し、背景色の内側だけで図柄の余白を調整する。
             let outline = NSBitmapImageRep(data: try Data(contentsOf: URL(fileURLWithPath:
                 "resources/app-icons/small-background-\(size).png")))!
             for y in 0..<size { for x in 0..<size {
-                bitmap.setColor(NSColor(deviceRed: 10.0 / 255, green: 10.0 / 255, blue: 10.0 / 255,
+                bitmap.setColor(NSColor(srgbRed: 10.0 / 255, green: 10.0 / 255, blue: 10.0 / 255,
                     alpha: outline.colorAt(x: x, y: y)!.alphaComponent), atX: x, y: y)
             }}
         }
@@ -140,7 +171,7 @@ func argb(_ data: Data, size: Int) throws -> Data {
     var planes = [[UInt8]](repeating: [], count: 4)
     for y in 0..<size {
         for x in 0..<size {
-            let color = bitmap.colorAt(x: x, y: y)!.usingColorSpace(.deviceRGB)!
+            let color = bitmap.colorAt(x: x, y: y)!
             for (index, value) in [color.alphaComponent, color.redComponent,
                                    color.greenComponent, color.blueComponent].enumerated() {
                 planes[index].append(UInt8((value * 255).rounded()))
@@ -164,7 +195,7 @@ func render(_ image: NSImage?, icon: IconRef? = nil, size: Int, scale: Int = 1) 
     let pixels = size * scale
     let bitmap = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: pixels, pixelsHigh: pixels,
         bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false,
-        colorSpaceName: .deviceRGB, bytesPerRow: pixels * 4, bitsPerPixel: 32)!
+        colorSpaceName: .deviceRGB, bytesPerRow: pixels * 4, bitsPerPixel: 32)!.retagging(with: .sRGB)!
     bitmap.bitmapData!.initialize(repeating: 0, count: bitmap.bytesPerRow * pixels)
     bitmap.size = NSSize(width: size, height: size)
     NSGraphicsContext.saveGraphicsState()
@@ -317,6 +348,10 @@ do {
     let generate = args.first == "--generate"
     let path = URL(fileURLWithPath: args.dropFirst(repair || catalog || generate ? 1 : 0).first ?? "src-tauri/icons/icon.icns")
     var entries = try generate ? generateArtwork() : readEntries(Data(contentsOf: path))
+    for entry in entries where entry.body.prefix(8) == Data([137, 80, 78, 71, 13, 10, 26, 10]) {
+        try validatePNGColorSpace(entry.body, name: entry.type)
+    }
+    for size in [16, 32] { try validatePNGColorSpace(reference(size), name: "icon-\(size).png") }
     if repair || generate {
         entries.removeAll { ["icp4", "icp5", "icp6", "ic04", "ic05"].contains($0.type) }
         entries.append(Entry(type: "ic05", body: try argb(reference(32), size: 32)))
