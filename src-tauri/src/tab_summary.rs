@@ -431,7 +431,8 @@ fn cli_invocation(
     let program = match config.provider {
         TabSummaryProvider::ClaudeCode => {
             // ツールは全部切る (`--tools ""`)。MCP も読まず、セッションも残さない。
-            // user / project の設定 (フックを含む) も読まない
+            // user / project の設定 (フックを含む) も読まない。
+            // sandbox を必須にし、利用できない時の続行や sandbox 外での再実行を許さない
             args.extend(
                 [
                     "-p",
@@ -443,6 +444,8 @@ fn cli_invocation(
                     "--no-session-persistence",
                     "--setting-sources",
                     "",
+                    "--settings",
+                    r#"{"sandbox":{"enabled":true,"failIfUnavailable":true,"allowUnsandboxedCommands":false}}"#,
                 ]
                 .map(String::from),
             );
@@ -460,6 +463,8 @@ fn cli_invocation(
                     "--skip-git-repo-check",
                     "--sandbox",
                     "read-only",
+                    "-c",
+                    "approval_policy=never",
                     "--color",
                     "never",
                     // ~/.codex/config.toml を読まない。そこに登録された MCP サーバーは
@@ -874,6 +879,11 @@ mod tests {
             .windows(2)
             .any(|w| w == ["--model", "haiku"]));
         assert!(invocation.args.contains(&"--strict-mcp-config".to_string()));
+        let settings = invocation.args.iter().position(|a| a == "--settings").unwrap();
+        let settings: Value = serde_json::from_str(&invocation.args[settings + 1]).unwrap();
+        assert_eq!(settings["sandbox"]["enabled"], true);
+        assert_eq!(settings["sandbox"]["failIfUnavailable"], true);
+        assert_eq!(settings["sandbox"]["allowUnsandboxedCommands"], false);
         assert_eq!(invocation.workdir, PathBuf::from("/tmp/x"));
         assert_eq!(invocation.output_file, None);
     }
@@ -893,6 +903,14 @@ mod tests {
 
         // Assert
         assert_eq!(invocation.program, "/opt/codex");
+        assert!(invocation
+            .args
+            .windows(2)
+            .any(|w| w == ["--sandbox", "read-only"]));
+        assert!(invocation
+            .args
+            .windows(2)
+            .any(|w| w == ["-c", "approval_policy=never"]));
         for feature in [
             "shell_tool",
             "unified_exec",
