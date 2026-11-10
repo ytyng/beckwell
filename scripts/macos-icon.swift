@@ -1,6 +1,5 @@
 // 実行はリポジトリルートから: swift scripts/macos-icon.swift [--generate | --repair | --catalog] [icon.icns]
 import AppKit
-import ImageIO
 import Carbon
 
 struct IconError: Error, CustomStringConvertible {
@@ -124,22 +123,21 @@ func reference(_ size: Int) throws -> Data {
 
 func generateArtwork() throws -> [Entry] {
     // 元画像を固定し、繰り返し実行しても拡大・縮小が累積しないようにする。
-    let imageSource = CGImageSourceCreateWithURL(URL(fileURLWithPath: "resources/app-icons/mac-source.png") as CFURL, nil)!
-    let source = NSBitmapImageRep(cgImage: CGImageSourceCreateImageAtIndex(imageSource, 0, nil)!)
+    let source = NSBitmapImageRep(data: try Data(contentsOf: URL(fileURLWithPath: "resources/app-icons/mac-source.png")))!
     let master = NSImage(cgImage: source.cgImage!, size: NSSize(width: 1024, height: 1024))
     let crop = CGRect(x: 157, y: 263, width: 711, height: 526)
     let glyph = NSImage(cgImage: source.cgImage!.cropping(to: crop)!, size: crop.size)
     func artwork(_ size: Int, small: Bool) throws -> Data {
         let bitmap = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: size, pixelsHigh: size,
             bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false,
-            colorSpaceName: .deviceRGB, bytesPerRow: size * 4, bitsPerPixel: 32)!.retagging(with: .sRGB)!
+            colorSpaceName: .deviceRGB, bytesPerRow: size * 4, bitsPerPixel: 32)!
         bitmap.bitmapData!.initialize(repeating: 0, count: bitmap.bytesPerRow * size)
         if small {
             // 小サイズの外形は維持し、背景色の内側だけで図柄の余白を調整する。
             let outline = NSBitmapImageRep(data: try Data(contentsOf: URL(fileURLWithPath:
                 "resources/app-icons/small-background-\(size).png")))!
             for y in 0..<size { for x in 0..<size {
-                bitmap.setColor(NSColor(srgbRed: 10.0 / 255, green: 10.0 / 255, blue: 10.0 / 255,
+                bitmap.setColor(NSColor(deviceRed: 10.0 / 255, green: 10.0 / 255, blue: 10.0 / 255,
                     alpha: outline.colorAt(x: x, y: y)!.alphaComponent), atX: x, y: y)
             }}
         }
@@ -171,7 +169,7 @@ func argb(_ data: Data, size: Int) throws -> Data {
     var planes = [[UInt8]](repeating: [], count: 4)
     for y in 0..<size {
         for x in 0..<size {
-            let color = bitmap.colorAt(x: x, y: y)!
+            let color = bitmap.colorAt(x: x, y: y)!.usingColorSpace(.deviceRGB)!
             for (index, value) in [color.alphaComponent, color.redComponent,
                                    color.greenComponent, color.blueComponent].enumerated() {
                 planes[index].append(UInt8((value * 255).rounded()))
@@ -195,7 +193,7 @@ func render(_ image: NSImage?, icon: IconRef? = nil, size: Int, scale: Int = 1) 
     let pixels = size * scale
     let bitmap = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: pixels, pixelsHigh: pixels,
         bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false,
-        colorSpaceName: .deviceRGB, bytesPerRow: pixels * 4, bitsPerPixel: 32)!.retagging(with: .sRGB)!
+        colorSpaceName: .deviceRGB, bytesPerRow: pixels * 4, bitsPerPixel: 32)!
     bitmap.bitmapData!.initialize(repeating: 0, count: bitmap.bytesPerRow * pixels)
     bitmap.size = NSSize(width: size, height: size)
     NSGraphicsContext.saveGraphicsState()
