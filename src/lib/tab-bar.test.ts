@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { tabClasses, tabHoverTitle, tabLabel, tabSummaryTitle, tabTitle, WAITING_BADGE, WAITING_TITLE_SUFFIX } from './tab-bar';
+import { TAB_WORKING_DOT_CLASSES, tabClasses, tabHoverTitle, tabLabel, tabNumberClasses, tabSummaryTitle, tabTitle, WAITING_BADGE, WAITING_TITLE_SUFFIX } from './tab-bar';
 
 describe('tabClasses', () => {
   it('keeps the plain colours when nothing is waiting', () => {
@@ -50,5 +50,22 @@ describe('tabSummaryTitle', () => {
     expect(tabSummaryTitle('Chat 1', undefined)).toBe('Chat 1');
     expect(tabSummaryTitle('Chat 1', '')).toBe('Chat 1');
     expect(tabSummaryTitle('Chat 1', 'Fixing the build.')).toBe('Chat 1\n\nFixing the build.');
+  });
+});
+
+describe('tabNumberClasses (working indicator)', () => {
+  it('keeps the plain grey number while idle', () => {
+    expect(tabNumberClasses(false)).toBe('text-[10px] text-[#666]');
+  });
+
+  it('puts the number on a yellow circle while working', () => {
+    const classes = tabNumberClasses(true);
+    expect(classes).toContain('rounded-full');
+    expect(classes).toContain('bg-amber-400');
+    expect(classes).not.toContain('text-[#666]');
+  });
+
+  it('has a dot for tabs without a number', () => {
+    expect(TAB_WORKING_DOT_CLASSES).toContain('bg-amber-400');
   });
 });

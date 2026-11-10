@@ -12,7 +12,7 @@
   import { quotePath } from '$lib/chat/attachments';
   import NewTab from '$lib/NewTab.svelte';
   import { DEFAULT_TAB_SPEC, LOCAL_TARGET, normalizeTabSpec, type Agent, type TabSpec, type TargetInfo } from '$lib/tab-spec';
-  import { tabClasses, tabHoverTitle, tabLabel, tabSummaryTitle, tabTitle, WAITING_BADGE } from '$lib/tab-bar';
+  import { TAB_WORKING_DOT_CLASSES, tabClasses, tabHoverTitle, tabLabel, tabNumberClasses, tabSummaryTitle, tabTitle, WAITING_BADGE } from '$lib/tab-bar';
   import { CONTENT_LINES, TabSummarizer, type TabSummaryConfig } from '$lib/tab-summary';
   import { needsTargetConfig, parseSavedState, restorableTabs, SaveScheduler, serializeState, TAB_STATE_VERSION, type SavedSide, type SavedTab } from '$lib/tab-state';
   import type { ChatAgent } from '$lib/chat';
@@ -28,7 +28,7 @@
   type SideInfo = { shellId: number; generation: number; cwd: string | null; width: number };
   // autoTitle / summary は LLM が付けたタブ名と要約 (config.yaml の tabSummary。tab-summary.ts)。名前があれば title の代わりに出す
   // attach は開き直したチャットタブが最初に繋ぐ永続セッションの ID。terminalAgent はターミナルタブが起動したもの (開き直す時に使う)
-  type TabInfo = { id: number; title: string; kind: TabKind; target: string; agent: ChatAgent; presetMessage?: string; cwd?: string; waiting?: boolean; resume?: string; attach?: string; notes?: TransferNote[]; model?: string; persistent?: boolean; side?: SideInfo; autoTitle?: string; summary?: string; terminalAgent?: Agent };
+  type TabInfo = { id: number; title: string; kind: TabKind; target: string; agent: ChatAgent; presetMessage?: string; cwd?: string; waiting?: boolean; working?: boolean; resume?: string; attach?: string; notes?: TransferNote[]; model?: string; persistent?: boolean; side?: SideInfo; autoTitle?: string; summary?: string; terminalAgent?: Agent };
   // コマンドラインから開くよう求められたタブ (Rust の cli::TabRequest)
   type CliTabRequest = TabSpec & { message: string | null; cwd: string | null };
   // startPromise: start_shell が登録を終える前に close_shell を送ると空振りして孤児 PTY が残るため、閉じる時に待つ
@@ -358,6 +358,11 @@
   function setTabWaiting(id: number, waiting: boolean) {
     const tab = tabs.find((t) => t.id === id);
     if (tab && (tab.waiting ?? false) !== waiting) tab.waiting = waiting;
+  }
+
+  function setTabWorking(id: number, working: boolean) {
+    const tab = tabs.find((t) => t.id === id);
+    if (tab && (tab.working ?? false) !== working) tab.working = working;
   }
 
   // タブの並びや前面のタブ、開き直す時に使う項目が変わったら保存を予約する (返事待ちの印などは保存しない)
@@ -737,8 +742,15 @@
             class="flex items-center gap-1.5 min-w-0 h-full ps-3 pe-1"
             onclick={() => activateTab(tab.id)}
           >
+            <!-- 番号は、チャットタブのエージェントが動いている間 (起動中と応答中) は黄色の丸に載せる
+                 (CYBERNEURA-DEV-1240)。番号の無いタブは丸だけ出す -->
             {#if index < 9}
-              <span class="shrink-0 text-[10px] text-[#666]">{index + 1}</span>
+              <span
+                class="shrink-0 {tabNumberClasses(tab.working ?? false)}"
+                aria-label={tab.working ? `Tab ${index + 1}, working` : undefined}
+              >{index + 1}</span>
+            {:else if tab.working}
+              <span class="shrink-0 {TAB_WORKING_DOT_CLASSES}" aria-label="Working"></span>
             {/if}
             {#if tab.kind === 'terminal'}
               <span class="shrink-0 font-mono text-[10px] text-[#666]">&gt;_</span>
@@ -837,6 +849,7 @@
             allocateProcessId={() => nextAgentProcessId++}
             onTitleChange={(title) => setTabTitle(tab.id, title)}
             onWaitingChange={(waiting) => setTabWaiting(tab.id, waiting)}
+            onWorkingChange={(working) => setTabWorking(tab.id, working)}
             onActivity={() => summarizer?.touch(tab.id)}
             onStateChange={() => saver.schedule()}
             onMoveSession={(move) => createChatTab(move.target, 'claude', tab.id, move.message, move.cwd || undefined, move.resume, move.notes, move.model)}

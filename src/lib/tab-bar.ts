@@ -53,3 +53,20 @@ export function tabHoverTitle(title: string, target: string, hasAvatar: boolean)
 export function tabSummaryTitle(title: string, summary: string | undefined): string {
   return summary ? `${title}\n\n${summary}` : title;
 }
+
+// タブの番号のインジケーター (CYBERNEURA-DEV-1240)。チャットタブのエージェントが動いている間 (起動中と応答中) は、
+// 番号を黄色の丸の上に載せる。以前はチャットタブのヘッダー右端の丸で出していたが、前面のタブの分しか見えず、
+// 場所も目に入りにくかった
+
+/**
+ * タブの番号 (1〜9) のクラス。動いている間は黄色の丸に濃い文字、それ以外は従来の灰色の文字。
+ * 丸の大きさは返事待ちのバッヂ (`w-3.5 h-3.5`) と揃える
+ */
+export function tabNumberClasses(working: boolean): string {
+  return working
+    ? 'inline-flex items-center justify-center w-3.5 h-3.5 rounded-full bg-amber-400 text-[#141414] text-[9px] font-bold leading-none'
+    : 'text-[10px] text-[#666]';
+}
+
+/** 番号の無いタブ (10 番目以降) で、動いている間だけ出す丸のクラス */
+export const TAB_WORKING_DOT_CLASSES = 'w-2 h-2 rounded-full bg-amber-400';
