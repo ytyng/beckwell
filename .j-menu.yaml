@@ -10,4 +10,4 @@ menu:
 
   - title: Local deploy (/Applications)
     shell: pnpm local-deploy
-    help: Build the .app, sign it with the Developer ID certificate, and move it to /Applications.
+    help: Build, sign, notarize and staple the .app, then install it in /Applications.
