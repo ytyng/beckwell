@@ -29,7 +29,7 @@ cd src-tauri && cargo test      # 接続先のコマンド組み立てのテス�
 
 `.j-menu.yaml` に dev / build (`.app` だけ、`.app` + `.dmg`) / local deploy を登録してある。
 
-`pnpm local-deploy` (`scripts/local-deploy.sh`) は `.app` をビルドし、Developer ID 証明書で署名して `/Applications` に移動する。プロジェクト内の `.app` は定期バッチで消されるため、常用するビルドはこれで置く。証明書は `SIGN_IDENTITY`、移動先は `DEST_DIR` で変えられる。 `.app` の場所が変わるので、Install beckwell CLI はやり直す。
+`pnpm local-deploy` (`scripts/local-deploy.sh`) は `.app` をビルドし、Developer ID 署名・Apple 公証・staple の検証後に `/Applications` に移動する。公証には Keychain の `cyberneura-notary` (`NOTARY_PROFILE` で変更可) を使い、失敗時は既存アプリを置き換えない。プロジェクト内の `.app` は定期バッチで消されるため、常用するビルドはこれで置く。証明書は `SIGN_IDENTITY`、移動先は `DEST_DIR` で変えられる。 `.app` の場所が変わるので、Install beckwell CLI はやり直す。
 
 macOS 27.0 では DMG の作成が `hdiutil: create failed - Resource busy` で失敗する (`--verbose` を付けないとこのメッセージは出ない)。`hdiutil create -srcfolder` が一時ボリュームをアンマウントできないためで、このプロジェクトに固有の問題ではない。`.app` は `--bundles app` で作れる。
 
