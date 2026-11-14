@@ -14,6 +14,7 @@ mod cli;
 mod claude_sandbox;
 mod claude_sessions;
 mod claude_transfer;
+mod crash_log;
 mod persistent_session;
 mod tab_state;
 mod tab_summary;
@@ -726,6 +727,7 @@ pub fn run() {
     if cli::invoked_via_symlink() {
         std::process::exit(cli::run_client());
     }
+    crash_log::install();
     // 起動済みのインスタンスがあれば、この引数は single-instance がそちらへ渡し、ここで使われずに終わる
     let initial_request = cli::request_from_args(std::env::args().skip(1).collect(), None);
 

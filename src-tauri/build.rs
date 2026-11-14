@@ -18,6 +18,17 @@ fn main() {
     // 変えたビルドで build.rs が再実行されず、古い日時が残る。存在しないパスを指定して毎回実行させる
     println!("cargo:rerun-if-changed=build-date.always-rerun");
 
+    // `crash_log.rs` が呼ぶ。target は build script の実行環境ではなくビルド対象で判定する
+    // (universal ビルドは aarch64 / x86_64 をそれぞれ作る)
+    if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("macos") {
+        println!("cargo:rerun-if-changed=src/macos/exception_guard.m");
+        cc::Build::new()
+            .file("src/macos/exception_guard.m")
+            .flag("-fobjc-exceptions")
+            .compile("beckwell_exception_guard");
+        println!("cargo:rustc-link-lib=framework=AppKit");
+    }
+
     tauri_build::build()
 }
 

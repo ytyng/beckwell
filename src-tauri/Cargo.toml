@@ -1,6 +1,6 @@
 [package]
 name = "beckwell"
-version = "0.38.1"
+version = "0.38.2"
 description = "A Tauri App"
 authors = ["you"]
 edition = "2021"
@@ -16,6 +16,8 @@ crate-type = ["staticlib", "cdylib", "rlib"]
 
 [build-dependencies]
 tauri-build = { version = "2", features = [] }
+# crash_log.rs の Objective-C (macOS のみビルドする)
+cc = "1"
 
 [dependencies]
 tauri = { version = "2", features = [] }

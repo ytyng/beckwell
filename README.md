@@ -111,6 +111,7 @@ beckwell/
 │   ├── src/
 │   │   ├── lib.rs          # PTY セッション管理・メニュー・設定
 │   │   ├── cli.rs          # コマンドラインの引数の解釈と、CLI のインストール
+│   │   ├── crash_log.rs    # 落ちた理由の記録 (panic と Objective-C の例外)
 │   │   ├── agent_process.rs  # チャットタブのエージェントの子プロセス管理
 │   │   ├── claude_sessions.rs  # Claude Code の過去のセッションの記録の読み出し
 │   │   ├── claude_transfer.rs  # Claude Code のセッションの記録を別の接続先へ移す
@@ -274,6 +275,13 @@ beckwell -p "ls -la" --mode terminal --agent shell
 - 接続先が `targets` に無い時や、その接続先で使えないエージェントを指定した時は、エラーを表示して終了します
 - アプリが起動していなければ、起動時のタブの代わりに指定したタブを開きます
 - メッセージは 1MB 程度までです
+
+### 落ちた時
+
+macOS では、落ちた理由を `~/Library/Logs/Beckwell/` に残す。不具合を報告する時は、クラッシュレポートと一緒に送ってほしい。
+
+- `panic.log`: Rust の panic のメッセージとバックトレース
+- `exceptions.log`: AppKit がイベントの処理中に投げた Objective-C の例外。アプリは落ちずに続くが、記録は残る
 
 ## 設定
 

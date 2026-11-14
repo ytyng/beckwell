@@ -108,6 +108,7 @@ pgrep -P "$(pgrep -f target/debug/beckwell | head -1)"  # アプリの子プロ�
 - `src-tauri/src/claude_sandbox.rs`: Claude Code の sandbox の設定 (`sandbox.enabled`) の読み書き (ローカルの接続先だけ)
 - `src-tauri/src/persistent_session.rs`: チャットタブの永続セッション。接続先で切り離して動かすエージェントの起動・中継・再生・一覧・終了の sh スクリプト
 - `src-tauri/src/attachments.rs`: チャットタブに貼り付け / ドロップされた画像を tmp に置く (`save_attachment` は raw body、`import_attachment` はパスの複製。丸ごと読まずに `io::copy` で流す)
+- `src-tauri/src/crash_log.rs` / `src-tauri/src/macos/exception_guard.m`: 落ちた理由の記録。Rust の panic hook と、AppKit がイベントの処理中に投げた Objective-C 例外を受け止める `-sendEvent:` の差し替え
 - `src-tauri/src/target.rs`: 接続先 (ローカル / SSH / Kubernetes) の設定の検証と、接続先ごとのコマンドの組み立て
 - `src/lib/tab-summary.ts` / `src-tauri/src/tab_summary.rs`: タブ名と要約の自動生成 (いつ送るか / provider の起動と応答の整形。config.yaml の `tabSummary`、既定は無効)
 - `src/lib/tab-state.ts` / `src-tauri/src/tab_state.rs`: 終了時のタブを次の起動で開き直す (保存する形と間引き / `tabs.json` の読み書き。config.yaml の `restoreTabs`、既定は有効)
@@ -392,6 +393,16 @@ Tauri 標準メニューの Cmd+W は「ウィンドウを閉じる」で WebVie
 - 2 つ目のプロセスから要求が届いた時は、隠したアプリも出す (`app.show()` + ウィンドウの `unminimize` / `show` / `set_focus`)
 - 開発中のビルド (`.app` の外) を symlink 経由で実行した時は、`open` の代わりに実行ファイルを直接起動する
 - `pnpm tauri dev` は実行ファイルを直接動かすので、クライアントとしては動かない。試す時は、`target/release/bundle/macos/Beckwell.app/Contents/MacOS/beckwell` への symlink を一時ディレクトリに作って実行する
+
+### 落ちた理由の記録 (`crash_log.rs`)
+
+tao は `-[TaoApp sendEvent:]` と `-[TaoWindow sendEvent:]` を Rust の `extern "C"` 関数で上書きしている。その下で Rust の panic か NSException が起きて巻き戻ってくると、Rust は「panic in a function that cannot unwind」で abort する。クラッシュレポートの最上位は `tao::platform_impl::platform::app::send_event` になり、巻き戻しで下のフレームが消えるので、何が起きたかは読めない (Finder から起動したアプリの stderr は捨てられ、panic のメッセージも残らない)。release は `panic = "unwind"` (既定) なので、objc2 の `define_class!` のメソッド (`extern "C-unwind"`。muda のメニュー項目のアクション、wry の `WryWebView`) から巻き戻ってきた Rust の panic でも同じ形になる。ターミナルで文字を打ちながら Karabiner Elements で日本語入力を切り替えた時に起きたことがあり、何が投げているかはまだ分かっていない。astragal にも同じ仕組みがある
+
+- `crash_log::install` を `run()` の先頭 (CLI のクライアントの処理の後) で呼ぶ。ログは `~/Library/Logs/Beckwell/` で、1MB を超えたら書き直す
+- panic hook: メッセージ・場所・スレッド・バックトレースを `panic.log` に書いてから既定の hook を呼ぶ
+- `exception_guard.m`: NSApplication と NSWindow 自身の `-sendEvent:` (tao の super 呼び出しが着く先) を `@try` 付きの実装に差し替え、受け止めた例外を `exceptions.log` と `NSLog` に書いて続ける。NSWindow も包むのは、`-[TaoWindow sendEvent:]` と、TaoApp が Cmd 付きの keyUp を `[keyWindow sendEvent:]` で直接送る経路が NSApplication の `-sendEvent:` を通らないため。受け止められないのは、tao が `extern "C"` で登録したメソッド (TaoView の `keyDown:` / `insertText:`、デリゲート) を挟んで投げられた例外 (そのフレームで abort する)。objc2 の `define_class!` のメソッド (`extern "C-unwind"`) は、release が `panic = "unwind"` なので例外が通り抜け、ここで受け止められる。`-reportException:` は `NSApplicationCrashOnExceptions` が有効だと落ちるので使わない。ログは POSIX の `open` で追記する (`NSFileManager` の `createFileAtPath:` は一時ファイルを経由して置き換えるので、置けない環境がある)
+- **`objc2::exception::catch` で書き直さないこと。** 閉包を Rust のトランポリン越しに呼ぶので、`panic = "abort"` にするとそこで abort する。Objective-C で書いているのは、どちらの設定でも受け止められるようにするため (astragal は `panic = "abort"`)
+- `.m` は build.rs が macOS ターゲットの時だけ cc でビルドする。例外を受け止めることは Rust のテストでは確かめられない (イベントを流す NSApplication が要る)。確かめる時は、`.m` と一緒に clang でビルドした小さなプログラムで `[NSApp sendEvent:(NSEvent *)[NSObject new]]` と `[window sendEvent:...]` を呼ぶ (unrecognized selector の例外になる)。guard が無ければプロセスが終わり、あれば続いてログに 1 件ずつ残る
 
 ### 起動時の白フラッシュ
 
