@@ -291,6 +291,23 @@ macOS では、落ちた理由を `~/Library/Logs/Beckwell/` に残す。不具�
 ${HOME}/.config/beckwell/config.yaml
 ```
 
+### Settings 画面
+
+アプリのメニューの **Settings…** (Cmd+,) で、このファイルをフォームで編集できます。接続先 (`targets`) の追加・編集、起動時のタブ、タブ名と要約 (`tabSummary`)、`config_override_command` を扱います。
+
+- API キー (`tabSummary.apiKey`) は画面に出ません。「1Password から取得 (推奨)」を選ぶと、1Password に保存する YAML と `config_override_command` に書く `op read "op://<vault>/<item>/<field>"` の例をコピーできます。「直接入力」は config.yaml に平文で書きます
+- `config_override_command` が与える値は「Overridden by 1Password」と出て編集できず、config.yaml に書き戻されることもありません。**Test** はコマンドを実行して、上書きする値の数だけを出します
+- 保存はファイルを書き直すので、コメントは消えます (コメントがあれば保存の前に一度確認し、最初の上書きの前のファイルを `config.yaml.bak` に残します)。コメントを残したい時は **Open config file** でエディタで開いてください
+- 保存の前に設定全体を検証し、接続先の書き間違い等があれば保存しません
+
+### 秘密を config.yaml に書かない (config_override_command)
+
+```yaml
+config_override_command: op read "op://development/beckwell/config-yaml"
+```
+
+コマンドの標準出力 (YAML) を config.yaml に重ねて読みます (取得した側が優先。マッピングは中まで混ぜ、それ以外は丸ごと置き換え)。シェルを介さないので、パイプ・リダイレクト・変数展開は使えません。60 秒でタイムアウトします。結果は config.yaml が変わるまで覚えておくので、1Password の認証は最初の 1 回だけです。取得に失敗した時は config.yaml だけで動きます。
+
 ### 設定例
 
 ```yaml

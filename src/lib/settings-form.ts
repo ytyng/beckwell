@@ -1,0 +1,328 @@
+// Settings 画面 (CYBERNEURA-DEV-1302) のフォームの論理: 読み込んだ値 → フォームの値 → 保存パッチ。
+// Tauri にも DOM にも依存しないので vitest で直接テストする (settings-form.test.ts)。
+// バックエンド (src-tauri/src/settings.rs) は変えてよいキーを `EDITABLE_KEYS` で絞り、保存の前に
+// 設定全体を Config と build_targets で検証し直す。ここの検証は送る前に項目の横へ出すためのもの。
+
+import type { Agent } from './tab-spec';
+
+export const CONFIG_OVERRIDE_COMMAND_KEY = 'config_override_command';
+
+/// 保存要求の 1 項目 (settings.rs の FieldChange)
+export type FieldChange = { key: string; op: 'set'; value: unknown } | { key: string; op: 'unset' };
+
+export interface SettingsView {
+  configPath: string;
+  editable: boolean;
+  readonlyReason: string | null;
+  hasComments: boolean;
+  backupPath: string;
+  backupExists: boolean;
+  /// ローカルの config.yaml の値 (秘密は消してある)
+  local: { values: Record<string, unknown> | null; secretsSet: string[] };
+  /// config_override_command が値を与えるキー
+  overridden: string[];
+  overrideError: string | null;
+  overridePending: boolean;
+}
+
+export type SaveOutcome =
+  | { status: 'saved'; path: string; changed: boolean; backup_created: string | null }
+  | { status: 'needs_comment_confirmation' };
+
+export const PROVIDERS = [
+  { value: '', label: 'Default (Claude Code)' },
+  { value: 'claude-code', label: 'Claude Code (CLI)' },
+  { value: 'codex', label: 'Codex (CLI)' },
+  { value: 'fm', label: 'On-device (fm)' },
+  { value: 'openai', label: 'OpenAI API' },
+  { value: 'anthropic', label: 'Anthropic API' },
+];
+
+export const DISPLAYS = [
+  { value: '', label: 'Default (tooltip)' },
+  { value: 'tooltip', label: 'Tooltip' },
+  { value: 'bar', label: 'Bar under the tabs' },
+];
+
+export const AGENTS: Agent[] = ['claude', 'codex', 'shell'];
+
+/// 接続先の `agents` に書けるもの (`shell` は書けない: build_targets が拒否する。素のシェルは常に開ける)
+export const TARGET_AGENTS: Agent[] = ['claude', 'codex'];
+
+export const OP_COMMAND_EXAMPLE = 'op read "op://<vault>/<item>/<field>"';
+
+/// 1Password のその欄に入れる YAML (config.yaml へマージされる)
+export const OVERRIDE_YAML_TEMPLATE = 'tabSummary:\n  apiKey: sk-...\n';
+
+/// 真偽値の項目: '' = 未設定 (既定) / 'true' / 'false'
+export type Toggle = '' | 'true' | 'false';
+
+/// 接続先 1 つ分のフォーム。フォームで扱わないキー (`opBridge` 等) は `extra` に入れて、そのまま書き戻す
+export interface TargetForm {
+  name: string;
+  kind: 'ssh' | 'kubernetes';
+  ssh: string;
+  kubeconfig: string;
+  context: string;
+  namespace: string;
+  deployment: string;
+  container: string;
+  workingDirectory: string;
+  /// null = 省略 (claude と codex の両方)
+  agents: Agent[] | null;
+  skipPermissions: boolean;
+  forwardAgent: boolean;
+  avatar: string;
+  extra: Record<string, unknown>;
+}
+
+export interface FormValues {
+  startupCommand: string;
+  workingDirectory: string;
+  restoreTabs: Toggle;
+  startupTabEnabled: boolean;
+  startupTabTarget: string;
+  startupTabMode: 'chat' | 'terminal';
+  startupTabAgent: Agent;
+  targets: TargetForm[];
+  summaryEnabled: Toggle;
+  summaryProvider: string;
+  summaryDisplay: string;
+  summaryModel: string;
+  summaryCommand: string;
+  summaryInterval: string;
+  apiKeyMode: 'op' | 'direct';
+  apiKeyInput: string;
+  removeApiKey: boolean;
+  overrideCommand: string;
+  /// Reset を押した: ファイルの config_override_command を消す (値が空・不正で残っている時も)
+  clearOverrideCommand: boolean;
+  /// 読み込んだ時、ファイルに config_override_command のキーがあったか
+  overrideCommandPresent: boolean;
+}
+
+const str = (value: unknown) => (typeof value === 'string' ? value : '');
+const obj = (value: unknown): Record<string, unknown> =>
+  value && typeof value === 'object' && !Array.isArray(value) ? (value as Record<string, unknown>) : {};
+const toggle = (value: unknown): Toggle => (value === true ? 'true' : value === false ? 'false' : '');
+
+const TARGET_KEYS = ['name', 'ssh', 'kubernetes', 'workingDirectory', 'agents', 'skipPermissions', 'forwardAgent', 'avatar'];
+
+export function targetFromConfig(value: unknown): TargetForm {
+  const t = obj(value);
+  const k8s = obj(t.kubernetes);
+  const extra: Record<string, unknown> = {};
+  for (const [key, v] of Object.entries(t)) if (!TARGET_KEYS.includes(key)) extra[key] = v;
+  return {
+    name: str(t.name),
+    kind: t.kubernetes ? 'kubernetes' : 'ssh',
+    ssh: str(t.ssh),
+    kubeconfig: str(k8s.kubeconfig),
+    context: str(k8s.context),
+    namespace: str(k8s.namespace),
+    deployment: str(k8s.deployment),
+    container: str(k8s.container),
+    workingDirectory: str(t.workingDirectory),
+    agents: Array.isArray(t.agents) ? (t.agents.filter((a) => TARGET_AGENTS.includes(a as Agent)) as Agent[]) : null,
+    skipPermissions: t.skipPermissions === true,
+    forwardAgent: t.forwardAgent === true,
+    avatar: str(t.avatar),
+    extra,
+  };
+}
+
+/// config.yaml に書く形。空の項目は書かない (null も書かない)
+export function targetToConfig(t: TargetForm): Record<string, unknown> {
+  const out: Record<string, unknown> = { name: t.name.trim() };
+  const put = (key: string, value: string) => {
+    if (value.trim() !== '') out[key] = value.trim();
+  };
+  if (t.kind === 'ssh') {
+    put('ssh', t.ssh);
+  } else {
+    const k8s: Record<string, unknown> = {};
+    for (const key of ['kubeconfig', 'context', 'namespace', 'deployment', 'container'] as const) {
+      if (t[key].trim() !== '') k8s[key] = t[key].trim();
+    }
+    out.kubernetes = k8s;
+  }
+  put('workingDirectory', t.workingDirectory);
+  if (t.agents !== null) out.agents = [...t.agents];
+  if (t.skipPermissions) out.skipPermissions = true;
+  if (t.kind === 'ssh' && t.forwardAgent) out.forwardAgent = true;
+  put('avatar', t.avatar);
+  // ssh だけのキー (opBridge) は kubernetes に切り替えたら落とす (build_targets が拒否するため)
+  for (const [key, value] of Object.entries(t.extra)) {
+    if (t.kind === 'kubernetes' && key === 'opBridge') continue;
+    out[key] = value;
+  }
+  return out;
+}
+
+export function emptyTarget(): TargetForm {
+  return targetFromConfig({ name: '' });
+}
+
+export function initialValues(view: SettingsView): FormValues {
+  const v = view.local.values ?? {};
+  const startupTab = obj(v.startupTab);
+  const summary = obj(v.tabSummary);
+  const apiKeySet = view.local.secretsSet.includes('tabSummary.apiKey');
+  return {
+    startupCommand: str(v.startupCommand),
+    workingDirectory: str(v.workingDirectory),
+    restoreTabs: toggle(v.restoreTabs),
+    startupTabEnabled: v.startupTab !== undefined && v.startupTab !== null,
+    startupTabTarget: str(startupTab.target) || 'local',
+    startupTabMode: startupTab.mode === 'terminal' ? 'terminal' : 'chat',
+    startupTabAgent: AGENTS.includes(startupTab.agent as Agent) ? (startupTab.agent as Agent) : 'claude',
+    targets: Array.isArray(v.targets) ? v.targets.map(targetFromConfig) : [],
+    summaryEnabled: toggle(summary.enabled),
+    summaryProvider: str(summary.provider),
+    summaryDisplay: str(summary.display),
+    summaryModel: str(summary.model),
+    summaryCommand: str(summary.command),
+    summaryInterval: typeof summary.intervalSeconds === 'number' ? String(summary.intervalSeconds) : '',
+    // ファイルにキーを置いている人にはその状態を見せ、それ以外は 1Password を先に案内する
+    apiKeyMode: apiKeySet ? 'direct' : 'op',
+    apiKeyInput: '',
+    removeApiKey: false,
+    overrideCommand: str(v[CONFIG_OVERRIDE_COMMAND_KEY]),
+    clearOverrideCommand: false,
+    overrideCommandPresent: CONFIG_OVERRIDE_COMMAND_KEY in v,
+  };
+}
+
+/// `field` の値が config_override_command から来るか (settings.rs の is_overridden と同じ規則)。
+/// 子が上書きされていても true (`startupTab` / `targets` は丸ごと書き換えるため)
+export function isOverridden(overridden: string[], field: string): boolean {
+  return overridden.some((key) => key === field || field.startsWith(`${key}.`) || key.startsWith(`${field}.`));
+}
+
+export function validateCommand(text: string): string | null {
+  const value = text.trim();
+  if (value === '') return null;
+  if (/[\r\n\0]/.test(value)) return 'The command must be a single line';
+  let quote: string | null = null;
+  for (let i = 0; i < value.length; i++) {
+    const c = value[i];
+    if (quote === null) {
+      if (c === '\\') i++;
+      else if (c === '"' || c === "'") quote = c;
+    } else if (c === quote) {
+      quote = null;
+    } else if (quote === '"' && c === '\\') {
+      i++;
+    }
+  }
+  return quote === null ? null : 'The command has an unclosed quote';
+}
+
+export function validateTargets(targets: TargetForm[]): string | null {
+  const names = new Set<string>();
+  for (const [i, t] of targets.entries()) {
+    const label = t.name.trim() || `#${i + 1}`;
+    const name = t.name.trim();
+    if (name === '') return `Connection ${label}: enter a name`;
+    if (name === 'local') return `Connection ${label}: "local" is reserved for this Mac`;
+    if (names.has(name)) return `Connection ${label}: the name is used twice`;
+    names.add(name);
+    if (t.kind === 'ssh') {
+      if (t.ssh.trim() === '') return `Connection ${label}: enter the ssh destination (user@host)`;
+      if (t.ssh.trim().startsWith('-')) return `Connection ${label}: the ssh destination cannot start with "-"`;
+    } else if (t.deployment.trim() === '') {
+      return `Connection ${label}: enter the deployment`;
+    }
+    if (t.agents !== null && t.agents.length === 0) return `Connection ${label}: choose at least one agent`;
+    if (t.agents?.includes('shell')) return `Connection ${label}: Shell cannot be listed in agents (it is always available)`;
+  }
+  return null;
+}
+
+/// ユーザーが変えた項目のエラー (override 由来の項目は除く)
+export function validate(values: FormValues, initial: FormValues, overridden: string[]): Record<string, string> {
+  const errors: Record<string, string> = {};
+  const add = (field: string, changed: boolean, message: string | null) => {
+    if (changed && message !== null && !isOverridden(overridden, field)) errors[field] = message;
+  };
+  add(
+    CONFIG_OVERRIDE_COMMAND_KEY,
+    values.overrideCommand.trim() !== initial.overrideCommand.trim(),
+    validateCommand(values.overrideCommand),
+  );
+  const interval = values.summaryInterval.trim();
+  add(
+    'tabSummary.intervalSeconds',
+    interval !== initial.summaryInterval.trim(),
+    interval === '' || /^\d+$/.test(interval) ? null : 'Enter whole seconds (15 or more)',
+  );
+  if (values.apiKeyMode === 'direct' && values.apiKeyInput.trim() !== '' && /\s/.test(values.apiKeyInput.trim())) {
+    add('tabSummary.apiKey', true, 'The API key has no spaces');
+  }
+  const targetsChanged =
+    JSON.stringify(values.targets.map(targetToConfig)) !== JSON.stringify(initial.targets.map(targetToConfig));
+  add('targets', targetsChanged, validateTargets(values.targets));
+  return errors;
+}
+
+function text(key: string, now: string, before: string): FieldChange | null {
+  const a = now.trim();
+  if (a === before.trim()) return null;
+  return a === '' ? { key, op: 'unset' } : { key, op: 'set', value: a };
+}
+
+function flag(key: string, now: Toggle, before: Toggle): FieldChange | null {
+  if (now === before) return null;
+  return now === '' ? { key, op: 'unset' } : { key, op: 'set', value: now === 'true' };
+}
+
+/// 保存パッチ: 読み込んだ時から変わった項目だけ。override 由来の項目は入れない
+export function buildChanges(values: FormValues, initial: FormValues, overridden: string[]): FieldChange[] {
+  const changes: (FieldChange | null)[] = [
+    text('startupCommand', values.startupCommand, initial.startupCommand),
+    text('workingDirectory', values.workingDirectory, initial.workingDirectory),
+    flag('restoreTabs', values.restoreTabs, initial.restoreTabs),
+    flag('tabSummary.enabled', values.summaryEnabled, initial.summaryEnabled),
+    text('tabSummary.provider', values.summaryProvider, initial.summaryProvider),
+    text('tabSummary.display', values.summaryDisplay, initial.summaryDisplay),
+    text('tabSummary.model', values.summaryModel, initial.summaryModel),
+    text('tabSummary.command', values.summaryCommand, initial.summaryCommand),
+  ];
+  const interval = values.summaryInterval.trim();
+  if (interval !== initial.summaryInterval.trim()) {
+    changes.push(
+      interval === ''
+        ? { key: 'tabSummary.intervalSeconds', op: 'unset' }
+        : { key: 'tabSummary.intervalSeconds', op: 'set', value: Number(interval) },
+    );
+  }
+  const tab = (v: FormValues) =>
+    v.startupTabEnabled ? JSON.stringify({ target: v.startupTabTarget, mode: v.startupTabMode, agent: v.startupTabAgent }) : '';
+  if (tab(values) !== tab(initial)) {
+    changes.push(
+      values.startupTabEnabled
+        ? {
+            key: 'startupTab',
+            op: 'set',
+            value: { target: values.startupTabTarget, mode: values.startupTabMode, agent: values.startupTabAgent },
+          }
+        : { key: 'startupTab', op: 'unset' },
+    );
+  }
+  const targets = values.targets.map(targetToConfig);
+  if (JSON.stringify(targets) !== JSON.stringify(initial.targets.map(targetToConfig))) {
+    changes.push(targets.length === 0 ? { key: 'targets', op: 'unset' } : { key: 'targets', op: 'set', value: targets });
+  }
+  if (values.removeApiKey) {
+    changes.push({ key: 'tabSummary.apiKey', op: 'unset' });
+  } else if (values.apiKeyMode === 'direct' && values.apiKeyInput.trim() !== '') {
+    changes.push({ key: 'tabSummary.apiKey', op: 'set', value: values.apiKeyInput.trim() });
+  }
+  const command = values.overrideCommand.trim();
+  if (command === '' && values.clearOverrideCommand) {
+    if (initial.overrideCommandPresent) changes.push({ key: CONFIG_OVERRIDE_COMMAND_KEY, op: 'unset' });
+  } else {
+    changes.push(text(CONFIG_OVERRIDE_COMMAND_KEY, values.overrideCommand, initial.overrideCommand));
+  }
+  return changes.filter((c): c is FieldChange => c !== null && !isOverridden(overridden, c.key));
+}
