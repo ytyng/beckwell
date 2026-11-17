@@ -46,6 +46,9 @@ export const DISPLAYS = [
 
 export const AGENTS: Agent[] = ['claude', 'codex', 'shell'];
 
+/// 接続先の `agents` に書けるもの (`shell` は書けない: build_targets が拒否する。素のシェルは常に開ける)
+export const TARGET_AGENTS: Agent[] = ['claude', 'codex'];
+
 export const OP_COMMAND_EXAMPLE = 'op read "op://<vault>/<item>/<field>"';
 
 /// 1Password のその欄に入れる YAML (config.yaml へマージされる)
@@ -120,7 +123,7 @@ export function targetFromConfig(value: unknown): TargetForm {
     deployment: str(k8s.deployment),
     container: str(k8s.container),
     workingDirectory: str(t.workingDirectory),
-    agents: Array.isArray(t.agents) ? (t.agents.filter((a) => AGENTS.includes(a as Agent)) as Agent[]) : null,
+    agents: Array.isArray(t.agents) ? (t.agents.filter((a) => TARGET_AGENTS.includes(a as Agent)) as Agent[]) : null,
     skipPermissions: t.skipPermissions === true,
     forwardAgent: t.forwardAgent === true,
     avatar: str(t.avatar),
@@ -231,6 +234,7 @@ export function validateTargets(targets: TargetForm[]): string | null {
       return `Connection ${label}: enter the deployment`;
     }
     if (t.agents !== null && t.agents.length === 0) return `Connection ${label}: choose at least one agent`;
+    if (t.agents?.includes('shell')) return `Connection ${label}: Shell cannot be listed in agents (it is always available)`;
   }
   return null;
 }

@@ -7,6 +7,7 @@
   import { invoke } from '@tauri-apps/api/core';
   import {
     AGENTS,
+    TARGET_AGENTS,
     DISPLAYS,
     OP_COMMAND_EXAMPLE,
     OVERRIDE_YAML_TEMPLATE,
@@ -381,12 +382,12 @@
               <input class={input} placeholder="avatar: image path or https URL (optional)" disabled={locked('targets')} value={target.avatar} oninput={(e) => (target.avatar = e.currentTarget.value)} />
               <div class="flex flex-wrap items-center gap-3">
                 <span class={muted}>Agents:</span>
-                {#each AGENTS as agent (agent)}
+                {#each TARGET_AGENTS as agent (agent)}
                   <label class="flex items-center gap-1">
                     <input
                       type="checkbox"
                       disabled={locked('targets')}
-                      checked={target.agents === null ? agent !== 'shell' : target.agents.includes(agent)}
+                      checked={target.agents === null || target.agents.includes(agent)}
                       onchange={(e) => {
                         const current = target.agents ?? ['claude', 'codex'];
                         target.agents = e.currentTarget.checked ? [...current.filter((a) => a !== agent), agent] : current.filter((a) => a !== agent);

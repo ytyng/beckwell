@@ -96,6 +96,7 @@ describe('settings form', () => {
     expect(validateTargets([{ ...targetFromConfig({ name: 'local', ssh: 'h' }) }])).toContain('reserved');
     expect(validateTargets([targetFromConfig({ name: 'a', ssh: '-oProxyCommand=x' })])).toContain('cannot start');
     expect(validateTargets([targetFromConfig({ name: 'a', kubernetes: {} })])).toContain('deployment');
+    expect(validateTargets([{ ...targetFromConfig({ name: 'a', ssh: 'h' }), agents: ['claude', 'shell'] }])).toContain('Shell');
     const initial = initialValues(view({ tabSummary: { intervalSeconds: 'oops' } }));
     expect(validate(structuredClone(initial), initial, [])).toEqual({});
     const values = structuredClone(initial);

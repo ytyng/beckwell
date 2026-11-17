@@ -260,12 +260,15 @@ pub fn run_override_command(command: &str, timeout: Duration) -> Result<String, 
             timeout.as_secs()
         ));
     };
-    let stderr = String::from_utf8_lossy(
-        &stderr_rx
-            .recv_timeout(deadline.saturating_duration_since(Instant::now()))
-            .unwrap_or_default(),
-    )
-    .into_owned();
+    // stderr だけを継いだ孫が残っていると、ここで締め切りを過ぎる。その時もグループごと止める
+    // (stderr はエラーに載せるだけなので、読めなくても結果は stdout と終了コードで決める)
+    let stderr = match stderr_rx.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
+        Ok(bytes) => String::from_utf8_lossy(&bytes).into_owned(),
+        Err(_) => {
+            kill_group(&mut child);
+            String::new()
+        }
+    };
 
     if !status.success() {
         return Err(format!(
@@ -395,6 +398,15 @@ mod tests {
         )
         .unwrap_err();
         assert!(err.contains("while reading its output"), "{err}");
+        assert!(started.elapsed() < Duration::from_secs(5));
+        // stdout は閉じたが stderr を継いだ孫が残る: 締め切りで孫を止め、結果は stdout で決める
+        let started = Instant::now();
+        let out = run_override_command(
+            "/bin/sh -c '(sleep 30 >/dev/null) & echo a: 1'",
+            Duration::from_millis(500),
+        )
+        .unwrap();
+        assert_eq!(out.trim(), "a: 1");
         assert!(started.elapsed() < Duration::from_secs(5));
         let err = run_override_command("/usr/bin/true", Duration::from_secs(10)).unwrap_err();
         assert!(err.contains("no output"), "{err}");
