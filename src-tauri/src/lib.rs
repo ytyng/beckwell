@@ -14,8 +14,10 @@ mod cli;
 mod claude_sandbox;
 mod claude_sessions;
 mod claude_transfer;
+mod config_override;
 mod crash_log;
 mod persistent_session;
+mod settings;
 mod tab_state;
 mod tab_summary;
 mod target;
@@ -522,10 +524,16 @@ fn build_menu(app: &tauri::App) -> tauri::Result<tauri::menu::Menu<tauri::Wry>> 
         .build(app)?;
 
     let install_cli = MenuItemBuilder::with_id("install_cli", "Install beckwell CLI").build(app)?;
+    // 設定のフォーム (CYBERNEURA-DEV-1302)。Cmd+, は macOS の Settings の定番
+    let open_settings = MenuItemBuilder::with_id("open_settings", "Settings…")
+        .accelerator("CmdOrCtrl+,")
+        .build(app)?;
 
     let app_menu = SubmenuBuilder::new(app, "Beckwell")
         // バージョンは .app の Info.plist の既定のまま出し、ビルド日時を credits に足す (credits は macOS だけ表示される)
         .about(Some(AboutMetadataBuilder::new().credits(Some(concat!("Built ", env!("BECKWELL_BUILD_DATE")))).build()))
+        .separator()
+        .item(&open_settings)
         .separator()
         .item(&install_cli)
         .separator()
@@ -574,7 +582,7 @@ fn handle_menu_event(app_handle: &AppHandle, event: tauri::menu::MenuEvent) {
     }
     if matches!(
         action,
-        "new_tab" | "new_terminal_tab" | "close_tab" | "next_tab" | "prev_tab"
+        "new_tab" | "new_terminal_tab" | "close_tab" | "next_tab" | "prev_tab" | "open_settings"
     ) {
         let _ = app_handle.emit("menu_action", action);
     }
@@ -611,7 +619,11 @@ pub(crate) fn config_path() -> Option<std::path::PathBuf> {
         .or_else(|| dirs::home_dir().map(|home| home.join(".config").join("beckwell").join("config.yaml")))
 }
 
-// 設定ファイルを読み込む。ファイルが無い・空の時は既定値
+// 設定ファイルを読み込む。ファイルが無い・空の時は既定値。
+// `config_override_command` があれば、その出力の YAML をマージする (config_override.rs。結果は
+// キャッシュされ、1Password の認証は最初の 1 回だけ)。取得に失敗した時と、マージした結果が
+// 設定として読めない時は、ローカルの config.yaml だけで動く (取得先の 1 つの値のせいで全部の
+// 設定を失わないように。理由は Settings 画面に出る)
 pub(crate) fn load_config() -> Result<Config, String> {
     let Some(path) = config_path() else {
         return Ok(Config::default());
@@ -622,10 +634,257 @@ pub(crate) fn load_config() -> Result<Config, String> {
 
     let content = std::fs::read_to_string(&path)
         .map_err(|e| format!("Failed to read {}: {}", path.display(), e))?;
-    // コメントだけのファイルは YAML としては null になる
-    serde_yaml::from_str::<Option<Config>>(&content)
-        .map(Option::unwrap_or_default)
+    let local = config_override::parse_mapping(&content, &path.display().to_string())?;
+    let command = config_override::override_command(&local)
+        .map_err(|e| format!("{}: {e}", path.display()))?;
+    if let Some(command) = command {
+        match config_override::fetch(&command, &path) {
+            Ok(fetched) => {
+                let mut merged = local.clone();
+                config_override::merge_mapping(&mut merged, &fetched.overrides);
+                match parse_config_doc(merged, &path) {
+                    Ok(config) => return Ok(config),
+                    Err(e) => eprintln!("[config] {e} (ignored the override)"),
+                }
+            }
+            Err(e) => eprintln!("[config] {e} (using config.yaml without the override)"),
+        }
+    }
+    parse_config_doc(local, &path)
+}
+
+fn parse_config_doc(
+    mut doc: serde_yaml::Mapping,
+    path: &std::path::Path,
+) -> Result<Config, String> {
+    // 適用済み (取得 YAML 側にあっても再帰取得はしない)
+    doc.remove(config_override::CONFIG_OVERRIDE_COMMAND_KEY);
+    serde_yaml::from_value::<Config>(serde_yaml::Value::Mapping(doc))
         .map_err(|e| format!("Failed to parse {}: {}", path.display(), e))
+}
+
+/// Settings 画面の保存の前に、変更後のローカルの設定全体を確かめる。
+fn validate_config_doc(doc: &serde_yaml::Mapping) -> Result<(), String> {
+    let mut doc = doc.clone();
+    doc.remove(config_override::CONFIG_OVERRIDE_COMMAND_KEY);
+    let config = serde_yaml::from_value::<Config>(serde_yaml::Value::Mapping(doc))
+        .map_err(|e| format!("The settings are not valid: {e}"))?;
+    target::build_targets(&config.targets).map(|_| ())
+}
+
+/// Settings 画面 (CYBERNEURA-DEV-1302) に出す内容。秘密は含めない。
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct SettingsView {
+    config_path: String,
+    editable: bool,
+    readonly_reason: Option<String>,
+    has_comments: bool,
+    backup_path: String,
+    backup_exists: bool,
+    local: settings::LocalSettings,
+    /// config_override_command が値を与えるキー (フォームでは読み取り専用)
+    overridden: Vec<String>,
+    override_error: Option<String>,
+    /// config_override_command をまだ読み込んでいない (読み込み中) ので、override されうる項目をロック中
+    override_pending: bool,
+}
+
+/// override の状態。`wait` が false ならコマンドを実行も待機もせず、キャッシュだけを見る
+/// (コマンドが認証待ちで止まっていても Settings を開けて、壊れたコマンドを走らせずに直せるように)。
+/// 結果が無ければ、ローカルにコマンドがある時はコマンド以外をロックする。
+fn settings_override_state(
+    local: &serde_yaml::Mapping,
+    path: &std::path::Path,
+    wait: bool,
+) -> (Vec<String>, Option<String>, bool) {
+    let command = match config_override::override_command(local) {
+        Ok(Some(command)) => command,
+        Ok(None) => return (Vec::new(), None, false),
+        Err(e) => {
+            let keys = settings::OVERRIDE_UNKNOWN_KEYS
+                .iter()
+                .map(|k| k.to_string())
+                .collect();
+            return (keys, Some(e), false);
+        }
+    };
+    let result = if wait {
+        Some(config_override::fetch_retrying_failure(&command, path))
+    } else {
+        config_override::cached(&command, path)
+    };
+    match result {
+        Some(Ok(fetched)) => {
+            // load_config と同じく、マージした結果が設定として読めなければ override は使われない
+            // (ローカルだけで動いている)。そのことを画面に出し、どのキーが効くか分からないのでロックする
+            let mut merged = local.clone();
+            config_override::merge_mapping(&mut merged, &fetched.overrides);
+            match parse_config_doc(merged, path) {
+                Ok(_) => (settings::override_keys(&fetched.overrides), None, false),
+                Err(e) => (
+                    settings::OVERRIDE_UNKNOWN_KEYS
+                        .iter()
+                        .map(|k| k.to_string())
+                        .collect(),
+                    Some(format!("{e} (the override is ignored)")),
+                    false,
+                ),
+            }
+        }
+        Some(Err(e)) => (
+            settings::OVERRIDE_UNKNOWN_KEYS
+                .iter()
+                .map(|k| k.to_string())
+                .collect(),
+            Some(e),
+            false,
+        ),
+        None => (
+            settings::OVERRIDE_UNKNOWN_KEYS
+                .iter()
+                .map(|k| k.to_string())
+                .collect(),
+            None,
+            true,
+        ),
+    }
+}
+
+fn read_local_config_text(path: &std::path::Path) -> Result<String, String> {
+    match std::fs::read_to_string(path) {
+        Ok(text) => Ok(text),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(String::new()),
+        Err(e) => Err(format!("Failed to read {}: {}", path.display(), e)),
+    }
+}
+
+// Settings 画面の表示内容。`load_override` が true の時だけ config_override_command を実行して待つ
+#[tauri::command]
+async fn get_settings(load_override: Option<bool>) -> Result<SettingsView, String> {
+    let path = config_path().ok_or("Could not find the home directory")?;
+    let load_override = load_override.unwrap_or(false);
+    tauri::async_runtime::spawn_blocking(move || {
+        let text = read_local_config_text(&path)?;
+        let target = settings::resolve_write_target(&path).unwrap_or_else(|_| path.clone());
+        let backup = settings::backup_path_for(&target);
+        let mut view = SettingsView {
+            config_path: path.display().to_string(),
+            editable: false,
+            readonly_reason: None,
+            has_comments: settings::has_comments(&text),
+            backup_exists: backup.exists(),
+            backup_path: backup.display().to_string(),
+            local: settings::read_local_settings(&serde_yaml::Mapping::new()),
+            overridden: Vec::new(),
+            override_error: None,
+            override_pending: false,
+        };
+        match settings::parse_local(&text) {
+            Ok(doc) => {
+                let (keys, error, pending) = settings_override_state(&doc, &path, load_override);
+                view.overridden = keys;
+                view.override_error = error;
+                view.override_pending = pending;
+                view.local = settings::read_local_settings(&doc);
+                view.editable = true;
+            }
+            Err(e) => view.readonly_reason = Some(e),
+        }
+        Ok(view)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+// Settings 画面の変更をローカルの config.yaml へ保存する。override 由来のキーは拒否する。
+// override の判定から保存までを 1 つの保存として直列化する (片方が config_override_command を
+// 変えた直後に、もう片方が古い判定のまま override 由来のキーを書けないように)
+#[tauri::command]
+async fn save_settings(
+    patch: settings::SettingsPatch,
+    allow_drop_comments: bool,
+) -> Result<settings::SaveOutcome, String> {
+    static SAVE_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let path = config_path().ok_or("Could not find the home directory")?;
+    tauri::async_runtime::spawn_blocking(move || {
+        let _save = SAVE_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+        let local = settings::parse_local(&read_local_config_text(&path)?)?;
+        // コマンドを実行も待機もしない (壊れたコマンドを直す保存で、そのコマンドを走らせない)
+        let (keys, _, _) = settings_override_state(&local, &path, false);
+        let outcome = settings::save_patch(
+            &path,
+            &patch,
+            &keys,
+            allow_drop_comments,
+            validate_config_doc,
+        )?;
+        if matches!(outcome, settings::SaveOutcome::Saved { changed: true, .. }) {
+            config_override::invalidate();
+        }
+        Ok(outcome)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+// config_override_command を試しに実行し、上書きする値の件数だけを返す (値は返さない)
+#[tauri::command]
+async fn test_config_override_command(command: String) -> Result<usize, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        settings::validate_command(&command)?;
+        let command = command.trim();
+        let yaml =
+            config_override::run_override_command(command, std::time::Duration::from_secs(60))?;
+        let overrides = config_override::parse_mapping(
+            &yaml,
+            &format!(
+                "{}: {command}",
+                config_override::CONFIG_OVERRIDE_COMMAND_KEY
+            ),
+        )?;
+        Ok(config_override::leaf_paths(&overrides).len())
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+// 設定ファイルを既定のアプリで開く / Finder で表示する。無ければ空のファイルを 600 で作る
+fn ensure_config_file() -> Result<std::path::PathBuf, String> {
+    let path = config_path().ok_or("Could not find the home directory")?;
+    if !path.exists() {
+        if let Some(dir) = path.parent() {
+            std::fs::create_dir_all(dir)
+                .map_err(|e| format!("Failed to create {}: {e}", dir.display()))?;
+        }
+        let mut options = std::fs::OpenOptions::new();
+        options.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.mode(0o600);
+        }
+        match options.open(&path) {
+            Ok(_) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+            Err(e) => return Err(format!("Failed to create {}: {e}", path.display())),
+        }
+    }
+    Ok(path)
+}
+
+#[tauri::command]
+fn open_config_file() -> Result<(), String> {
+    let path = ensure_config_file()?;
+    tauri_plugin_opener::open_path(&path, None::<&str>)
+        .map_err(|e| format!("Failed to open {}: {e}", path.display()))
+}
+
+#[tauri::command]
+fn reveal_config_file() -> Result<(), String> {
+    let path = ensure_config_file()?;
+    tauri_plugin_opener::reveal_item_in_dir(&path)
+        .map_err(|e| format!("Failed to reveal {}: {e}", path.display()))
 }
 
 // 接続先の名前 (省略時はローカル) から、接続先と設定を引く。
@@ -770,6 +1029,11 @@ pub fn run() {
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
+            get_settings,
+            save_settings,
+            test_config_override_command,
+            open_config_file,
+            reveal_config_file,
             start_shell,
             close_shell,
             shell_cwd,

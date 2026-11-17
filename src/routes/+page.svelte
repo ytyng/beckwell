@@ -11,6 +11,7 @@
   import { clampPaneWidth, planSidePane, restoredWindow, splitPaneWidth, type Rect } from '$lib/side-terminal';
   import { quotePath } from '$lib/chat/attachments';
   import NewTab from '$lib/NewTab.svelte';
+  import SettingsModal from '$lib/SettingsModal.svelte';
   import { DEFAULT_TAB_SPEC, LOCAL_TARGET, normalizeTabSpec, type Agent, type TabSpec, type TargetInfo } from '$lib/tab-spec';
   import { TAB_WORKING_DOT_CLASSES, tabClasses, tabHoverTitle, tabLabel, tabNumberClasses, tabSummaryTitle, tabTitle, WAITING_BADGE } from '$lib/tab-bar';
   import { CONTENT_LINES, TabSummarizer, type TabSummaryConfig } from '$lib/tab-summary';
@@ -44,6 +45,8 @@
   let idleEditorSession: any;
 
   let tabs = $state<TabInfo[]>([]);
+  /// Settings 画面 (アプリのメニューの Settings…、Cmd+,。CYBERNEURA-DEV-1302)
+  let showSettings = $state(false);
   // 接続先ごとのアバター (img の src。URL か data URL)。タブを開くたびに読み直す (config.yaml の変更を拾う)。
   // 読み込みに失敗した src は brokenAvatars に入れ、そのタブは名前の表示に戻す
   let avatars = $state<Record<string, string | null>>({});
@@ -520,6 +523,9 @@
       case 'prev_tab':
         activateRelativeTab(-1);
         break;
+      case 'open_settings':
+        showSettings = true;
+        break;
     }
   }
 
@@ -904,3 +910,7 @@
     </div>
   </div>
 </div>
+
+{#if showSettings}
+  <SettingsModal onClose={() => (showSettings = false)} />
+{/if}

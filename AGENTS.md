@@ -113,7 +113,8 @@ pgrep -P "$(pgrep -f target/debug/beckwell | head -1)"  # アプリの子プロ�
 - `src/lib/tab-summary.ts` / `src-tauri/src/tab_summary.rs`: タブ名と要約の自動生成 (いつ送るか / provider の起動と応答の整形。config.yaml の `tabSummary`、既定は無効)
 - `src/lib/tab-state.ts` / `src-tauri/src/tab_state.rs`: 終了時のタブを次の起動で開き直す (保存する形と間引き / `tabs.json` の読み書き。config.yaml の `restoreTabs`、既定は有効)
 - `src-tauri/src/avatar.rs`: 接続先のアバター (`targets[].avatar`) の解釈と、手元の画像ファイルの読み込み
-- 設定ファイル: `~/.config/beckwell/config.yaml` (`startupCommand`、`workingDirectory`、`targets`、`startupTab`、`restoreTabs`、`tabSummary`)。環境変数 `BECKWELL_CONFIG` で別のパスを読ませられる。タブの状態 (`tabs.json`) は設定ファイルと同じディレクトリに置く
+- `src-tauri/src/config_override.rs` / `src-tauri/src/settings.rs` / `src/lib/SettingsModal.svelte` / `src/lib/settings-form.ts`: `config_override_command` と Settings 画面 (下の「設定の GUI と config_override_command」)
+- 設定ファイル: `~/.config/beckwell/config.yaml` (`startupCommand`、`workingDirectory`、`targets`、`startupTab`、`restoreTabs`、`tabSummary`、`config_override_command`)。環境変数 `BECKWELL_CONFIG` で別のパスを読ませられる。タブの状態 (`tabs.json`) は設定ファイルと同じディレクトリに置く
 
 ## 設計上の要点
 
@@ -127,6 +128,20 @@ pgrep -P "$(pgrep -f target/debug/beckwell | head -1)"  # アプリの子プロ�
 - タブの番号 (1〜9) は、チャットタブのエージェントが動いている間 (起動中と応答中。返事待ちの間は除く) は黄色の丸に載せる (CYBERNEURA-DEV-1240。番号の無いタブは丸だけ)。以前はチャットタブのヘッダー右端に出していた状態の丸を移したもの (アイドル / 停止の色分けは無くした)。`ChatTab` が `onWorkingChange` でページに知らせ、ページは `TabInfo.working` に持つ (保存しない)。クラスは `tab-bar.ts` の `tabNumberClasses`
 - 非アクティブタブは `visibility: hidden`。`display: none` だとサイズ 0 で、ターミナルの cols / rows が最小値まで縮む
 - ターミナルと入力エリアは常に同じ大きさで置いたままにし、チャットタブと新規タブの画面はその上に重ねる。前面のタブの種類で入力エリアを出し入れすると、裏にあるターミナルの cols / rows が変わるため。重ねる側には z-index が要る (ACE のガターが z-index: 4 で上に出る)
+
+### 設定の GUI と config_override_command (CYBERNEURA-DEV-1302)
+
+- **`config_override_command`** (`config_override.rs`): config.yaml のトップレベルに書いたコマンドを実行し、stdout の YAML を再帰マージする (取得側が優先、マッピングは中へ、それ以外は丸ごと置き換え)。Astragal / QuickLLM と同じ挙動: shlex で分解してシェルを介さない、60 秒でタイムアウトして子を kill、PATH に Homebrew を補う、取得 YAML の `config_override_command` は再帰取得しない、stderr はエラーに載せるが stdout (秘密) は載せない。`tabSummary.apiKey` を 1Password に置く用途
+- `load_config` は同期のまま呼ばれる (呼び出し元が多い) ので、取得結果はキャッシュする (`CACHE`、キーはコマンド + config.yaml の mtime + 世代)。失敗は 60 秒だけキャッシュ。**取得に失敗した時とマージ結果が設定として読めない時は、ローカルの config.yaml だけで動く** (eprintln。理由は Settings 画面に出る)。手でファイルを書き換えると mtime で読み直す
+- Settings 画面: アプリのメニューの **Settings…** (Cmd+,、`menu_action` の `open_settings`) で開くモーダル。対象は `startupCommand` / `workingDirectory` / `restoreTabs` / `startupTab` / `targets` (接続先のリストの編集) / `tabSummary` の各項目 / `config_override_command`。フォームの論理は `settings-form.ts` (vitest)、読み書きは `settings.rs` (Tauri 非依存、単体テストあり)。コマンドは `get_settings` / `save_settings` / `test_config_override_command` / `open_config_file` / `reveal_config_file`
+- **ローカルのファイルだけを読み書きする。** 保存はロックの中でファイルを読み直し、変えたキーだけを差し替える (`targets` と `startupTab` は丸ごと)。受け付けるキーは `settings::EDITABLE_KEYS` だけ。保存の前に変更後の設定全体を Config へのデシリアライズと `target::build_targets` に通し (`validate_config_doc`)、通らなければ書かない。override の値はローカルへ書き戻さない (秘密が平文で落ちる)。override が与えるキーはフォームで読み取り専用、バックエンドも拒否する
+- **Settings を開く・保存する時はコマンドを実行も待機もしない** (`config_override::cached`)。結果が無い (未読み込み・読み込み中) か失敗している間は、コマンド以外をロックし (`OVERRIDE_UNKNOWN_KEYS`)、Load / Retry を押した時だけ実行して待つ。保存したら `config_override::invalidate` (世代を進めるだけでロックは取らない。ロックはコマンドの実行中ずっと握られているので、取りに行くと保存が返らなくなる)
+- **秘密はフロントに返さない** (`tabSummary.apiKey` は `secretsSet` に名前だけ)。入力は「1Password から取得 (推奨)」(override に書く YAML と `op read` の例をコピー) か「直接入力」。Test は上書きするキーの件数だけを返す
+- 形式は YAML のまま。保存は構造から書き直すのでコメントが消える: コメントのあるファイルは一度確認し、初回の上書き前に `config.yaml.bak` (600、書き切ってから rename、既にあれば触らない) を残す。一時ファイルは一意な名前を `create_new` で作り、config.yaml が symlink ならリンク先 (多段のリンク切れでも最後) を書く。逃げ道は「Open config file」と「Show in Finder」
+- 接続先のフォームで扱わないキー (`opBridge`) は `TargetForm.extra` に入れてそのまま書き戻す (kubernetes に切り替えたら落とす)
+- モーダルはフォーカスを自分に移す (`ChatTab` の Esc / Cmd+F は、タブの外にフォーカスがあるキーを無視する。フォーカスが body に落ちると Esc で応答を止めてしまう)
+- 反映: 新しいタブ・接続先の一覧は次に読んだ時から。`tabSummary` の `enabled` / `display` / `intervalSeconds` と `startupTab` / `restoreTabs` は起動時に読むので再起動が要る
+- **実機確認は未実施**
 
 ### タブ名と要約 (CYBERNEURA-DEV-1198)
 
