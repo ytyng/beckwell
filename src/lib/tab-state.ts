@@ -34,6 +34,8 @@ export type SavedChatTab = {
   attach?: string;
   model?: string;
   draft?: string;
+  // 下書きの記録 (chat/drafts.ts) の open と対にするための、タブごとの ID
+  draftId?: string;
   autoTitle?: string;
   summary?: string;
   side?: SavedSide;
@@ -87,6 +89,7 @@ function parseTab(value: unknown): SavedTab | null {
       attach: optionalString(tab.attach),
       model: optionalString(tab.model),
       draft: optionalString(tab.draft),
+      draftId: optionalString(tab.draftId),
       autoTitle: optionalString(tab.autoTitle),
       summary: optionalString(tab.summary),
       side: parseSide(tab.side),

@@ -16,7 +16,7 @@ describe('parseSavedState', () => {
       active: 1,
       tabs: [
         { kind: 'launcher' },
-        { kind: 'chat', target: 'amedeo', agent: 'claude', cwd: '~/workspace', resume: 'abc', persistent: true, attach: 'p-1', model: 'opus', draft: 'hi', autoTitle: 'Fix', summary: 'Fixing', side: { cwd: '/tmp' } },
+        { kind: 'chat', target: 'amedeo', agent: 'claude', cwd: '~/workspace', resume: 'abc', persistent: true, attach: 'p-1', model: 'opus', draft: 'hi', draftId: 'd-1', autoTitle: 'Fix', summary: 'Fixing', side: { cwd: '/tmp' } },
         { kind: 'terminal', target: 'local', agent: 'shell', cwd: '/Users/me', draft: 'ls', autoTitle: 'Build', summary: 'Building', side: { cwd: null } },
       ],
     };
