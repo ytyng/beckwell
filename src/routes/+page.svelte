@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { onMount, onDestroy, untrack } from 'svelte';
+  import { onMount, onDestroy, tick, untrack } from 'svelte';
   import { invoke } from '@tauri-apps/api/core';
   import { listen, type UnlistenFn } from '@tauri-apps/api/event';
   import { currentMonitor, getCurrentWindow, PhysicalPosition, PhysicalSize } from '@tauri-apps/api/window';
@@ -12,11 +12,13 @@
   import { quotePath } from '$lib/chat/attachments';
   import NewTab from '$lib/NewTab.svelte';
   import SettingsModal from '$lib/SettingsModal.svelte';
+  import CloseTabConfirm from '$lib/CloseTabConfirm.svelte';
   import { DEFAULT_TAB_SPEC, LOCAL_TARGET, normalizeTabSpec, type Agent, type TabSpec, type TargetInfo } from '$lib/tab-spec';
   import { TAB_WORKING_DOT_CLASSES, tabClasses, tabHoverTitle, tabLabel, tabNumberClasses, tabSummaryTitle, tabTitle, WAITING_BADGE } from '$lib/tab-bar';
   import { CONTENT_LINES, TabSummarizer, type TabSummaryConfig } from '$lib/tab-summary';
-  import { needsTargetConfig, parseSavedState, restorableTabs, SaveScheduler, serializeState, TAB_STATE_VERSION, type SavedSide, type SavedTab } from '$lib/tab-state';
+  import { needsTargetConfig, parseSavedState, restorableTabs, SaveScheduler, serializeState, TAB_STATE_VERSION, type SavedChatTab, type SavedSide, type SavedTab } from '$lib/tab-state';
   import type { ChatAgent } from '$lib/chat';
+  import { draftStorageKey, DRAFT_STORAGE_KEY, emptyDraftStore, hasDraft, loadDraftStore, newDraftId, pushClosedDraft, reconcileDrafts, saveDraftStore, serializeDraftStore, takeClosedDraft, withOpenDrafts, type DraftStore } from '$lib/chat/drafts';
   import type { TransferNote } from '$lib/chat/transfer';
 
   // launcher: 何を開くかを選ぶ画面 / chat: Claude Code と JSON でやりとりするチャット / terminal: xterm のシェル
@@ -28,8 +30,9 @@
   // side はタブの右に開いたサブターミナル (shellId は start_shell の ID、width は区画の幅)。開いているかはタブごと
   type SideInfo = { shellId: number; generation: number; cwd: string | null; width: number };
   // autoTitle / summary は LLM が付けたタブ名と要約 (config.yaml の tabSummary。tab-summary.ts)。名前があれば title の代わりに出す
+  // draftId はチャットタブの下書きの記録 (chat/drafts.ts) の ID。
   // attach は開き直したチャットタブが最初に繋ぐ永続セッションの ID。terminalAgent はターミナルタブが起動したもの (開き直す時に使う)
-  type TabInfo = { id: number; title: string; kind: TabKind; target: string; agent: ChatAgent; presetMessage?: string; cwd?: string; waiting?: boolean; working?: boolean; resume?: string; attach?: string; notes?: TransferNote[]; model?: string; persistent?: boolean; side?: SideInfo; autoTitle?: string; summary?: string; terminalAgent?: Agent };
+  type TabInfo = { id: number; title: string; kind: TabKind; target: string; agent: ChatAgent; presetMessage?: string; cwd?: string; waiting?: boolean; working?: boolean; resume?: string; attach?: string; notes?: TransferNote[]; model?: string; persistent?: boolean; side?: SideInfo; autoTitle?: string; summary?: string; terminalAgent?: Agent; draftId?: string };
   // コマンドラインから開くよう求められたタブ (Rust の cli::TabRequest)
   type CliTabRequest = TabSpec & { message: string | null; cwd: string | null };
   // startPromise: start_shell が登録を終える前に close_shell を送ると空振りして孤児 PTY が残るため、閉じる時に待つ
@@ -47,6 +50,9 @@
   let tabs = $state<TabInfo[]>([]);
   /// Settings 画面 (アプリのメニューの Settings…、Cmd+,。CYBERNEURA-DEV-1302)
   let showSettings = $state(false);
+  // 書きかけの文字が残っているチャットタブを閉じる前の確認 (CYBERNEURA-DEV-1368)。id は閉じようとしているタブ
+  // unsaved は、下書きを記録に書けなかった (localStorage を使えない・容量超過) ので、それを知らせて確かめ直している間
+  let closeConfirm = $state<{ id: number; unsaved?: boolean } | null>(null);
   // 接続先ごとのアバター (img の src。URL か data URL)。タブを開くたびに読み直す (config.yaml の変更を拾う)。
   // 読み込みに失敗した src は brokenAvatars に入れ、そのタブは名前の表示に戻す
   let avatars = $state<Record<string, string | null>>({});
@@ -83,6 +89,12 @@
   let saveSuspended = false;
   let restoring = false;
   let lastSavedState = '';
+  // チャットタブの下書きの記録 (chat/drafts.ts。localStorage)。tabs.json と違って、restoreTabs: false でも書き、
+  // タブを閉じた後も接続先ごとに残す
+  let draftStore: DraftStore = emptyDraftStore();
+  let lastDraftStore = '';
+  // 記録のキー。設定ファイルごとに分ける (起動時に設定ファイルのパスを読んで決める)
+  let draftKey = DRAFT_STORAGE_KEY;
   // 設定を読めない時の接続先 (ローカルは常に使える)
   const LOCAL_ONLY: TargetInfo[] = [{ name: LOCAL_TARGET, kind: 'local', agents: ['claude', 'codex'], skipPermissions: false }];
 
@@ -125,6 +137,48 @@
     activateTab(tab.id);
   }
 
+  function draftStorage(): Storage | undefined {
+    try {
+      return window.localStorage;
+    } catch {
+      return undefined;
+    }
+  }
+
+  // 下書きの記録を差し替えて書く。前回と同じなら書かない (チャットタブの onStateChange はストリーミング中も呼ばれる)
+  // 書けたか (前回と同じで書く必要が無かった時を含む) を返す。書けなくても、この起動の間はメモリに持っている
+  function commitDraftStore(next: DraftStore): boolean {
+    draftStore = next;
+    const text = serializeDraftStore(next);
+    if (text === lastDraftStore) return true;
+    if (!saveDraftStore(draftStorage(), next, draftKey)) return false;
+    lastDraftStore = text;
+    return true;
+  }
+
+  // チャットタブの入力欄の今の文字。まだ画面ができていないタブは、開く時に渡した文字
+  function chatDraft(tab: TabInfo): string | undefined {
+    const chat = chatTabs[tab.id];
+    return chat ? chat.draftText() : tab.presetMessage;
+  }
+
+  // 開いているチャットタブの下書きを記録する。tabs.json のような間引きはせず、変わるたびにすぐ書く
+  // (落ちた時に失う分を減らす。localStorage への書き込みは同期で軽い)
+  function syncOpenDrafts() {
+    if (!ready || destroyed) return;
+    commitDraftStore(withOpenDrafts(draftStore, tabs.filter((t) => t.kind === 'chat').map((t) => ({ id: t.draftId ?? '', target: t.target, text: chatDraft(t) }))));
+  }
+
+  // その接続先で、下書きを残したまま閉じたタブがあれば、その文字を取り出す (新規タブの画面と起動時のタブで使う。
+  // コマンドラインから開くタブには入れない: スクリプトから使った時に結果が変わらないように)。
+  // 取り出した文字は開くタブの presetMessage になり、次の syncOpenDrafts で open の側に書かれる
+  function takeDraftFor(spec: TabSpec): string | undefined {
+    if (!ready || spec.mode !== 'chat') return undefined;
+    const taken = takeClosedDraft(draftStore, spec.target);
+    draftStore = taken.store;
+    return taken.text;
+  }
+
   function createLauncherTab(): number | undefined {
     if (!ready) return;
     const id = nextTabId++;
@@ -140,10 +194,10 @@
     else createTerminalTab(spec.target, spec.agent, replaceId, message, cwd);
   }
 
-  function createChatTab(target: string, agent: ChatAgent, replaceId?: number, presetMessage?: string, cwd?: string, resume?: string, notes?: TransferNote[], model?: string, persistent?: boolean, attach?: string): number | undefined {
+  function createChatTab(target: string, agent: ChatAgent, replaceId?: number, presetMessage?: string, cwd?: string, resume?: string, notes?: TransferNote[], model?: string, persistent?: boolean, attach?: string, draftId: string = newDraftId()): number | undefined {
     if (!ready) return;
     const id = nextTabId++;
-    addTab({ id, title: target === LOCAL_TARGET ? `Chat ${id}` : target, kind: 'chat', target, agent, presetMessage, cwd, resume, attach, notes, model, persistent }, replaceId);
+    addTab({ id, title: target === LOCAL_TARGET ? `Chat ${id}` : target, kind: 'chat', target, agent, presetMessage, cwd, resume, attach, notes, model, persistent, draftId }, replaceId);
     summarizer?.track(id, () => chatTabs[id]?.summaryText() ?? '', () => !(chatTabs[id]?.isBusy() ?? false));
     return id;
   }
@@ -372,7 +426,15 @@
   $effect(() => {
     void tabs.map((t) => [t.id, t.kind, t.target, t.cwd, t.autoTitle, t.summary, t.side?.cwd]);
     void activeTabId;
-    untrack(() => saver.schedule());
+    untrack(() => {
+      saver.schedule();
+      syncOpenDrafts();
+    });
+  });
+
+  // 確認を出している間にタブが切り替わったら (メニューやほかのタブのクリック)、確認を取り下げる
+  $effect(() => {
+    if (closeConfirm && activeTabId !== closeConfirm.id) closeConfirm = null;
   });
 
   // 開き直すために保存するタブ 1 つぶんの状態。まだ画面ができていないチャットタブは、開く時に渡した値をそのまま書く
@@ -396,6 +458,7 @@
       attach: snapshot ? snapshot.attach ?? undefined : tab.attach,
       model: snapshot ? snapshot.model || undefined : tab.model,
       draft: snapshot ? snapshot.draft || undefined : tab.presetMessage,
+      draftId: tab.draftId,
       autoTitle: tab.autoTitle,
       summary: tab.summary,
       side,
@@ -430,7 +493,7 @@
         if (tab.kind === 'launcher') return { id: createLauncherTab() };
         const id = tab.kind === 'terminal'
           ? createTerminalTab(tab.target, tab.agent, undefined, tab.draft, tab.cwd)
-          : createChatTab(tab.target, tab.agent, undefined, tab.draft, tab.cwd, tab.resume, undefined, tab.model, tab.persistent, tab.attach);
+          : createChatTab(tab.target, tab.agent, undefined, tab.draft, tab.cwd, tab.resume, undefined, tab.model, tab.persistent, tab.attach, tab.draftId);
         const info = tabs.find((t) => t.id === id);
         if (info) {
           info.autoTitle = tab.autoTitle;
@@ -466,7 +529,56 @@
     }
   }
 
+  // タブを閉じる操作 (Cmd+W、タブの ×)。チャットタブの入力欄に書きかけの文字があれば、閉じる前に確かめる
+  function requestCloseTab(id: number) {
+    const tab = tabs.find((t) => t.id === id);
+    if (!tab) return;
+    if (tab.kind === 'chat' && hasDraft(chatDraft(tab))) {
+      // 裏のタブの × を押した時も、何を閉じようとしているかが見えるように前面に出す
+      activateTab(id);
+      closeConfirm = { id };
+      return;
+    }
+    closeTab(id);
+  }
+
+  // 確認で「閉じる」を選んだ時。タブを取り除く前に下書きを記録に書き、書けなければ (localStorage を使えない・
+  // 容量超過) 閉じずにそれを知らせる。もう一度選ばれたら閉じる (下書きはこの起動の間だけメモリに残る)
+  function confirmCloseTab() {
+    const pending = closeConfirm;
+    if (!pending) return;
+    const tab = tabs.find((t) => t.id === pending.id);
+    if (tab?.kind === 'chat' && !pending.unsaved) {
+      const draft = chatDraft(tab);
+      const before = draftStore;
+      if (hasDraft(draft) && !commitDraftStore(pushClosedDraft(draftStore, tab.target, draft, tab.draftId))) {
+        // 書けなかった。まだ閉じていないので、メモリの記録も戻す (ここで Cancel された後に開くタブへ、
+        // 開いたままのタブの下書きの写しを出さない)
+        draftStore = before;
+        closeConfirm = { id: pending.id, unsaved: true };
+        return;
+      }
+    }
+    closeConfirm = null;
+    closeTab(pending.id);
+  }
+
+  function cancelCloseTab() {
+    const id = closeConfirm?.id;
+    closeConfirm = null;
+    // 確認に移していたフォーカスを入力欄に戻す (そのまま続きを打てるように)。確認が画面から外れてから行う
+    // (出ている間は、確認が外へ移ったフォーカスを取り戻す)
+    // Settings 画面が出ている時は、その後ろの入力欄へは戻さない
+    if (id !== undefined && !showSettings) void tick().then(() => chatTabs[id]?.focusInput());
+  }
+
   function closeTab(id: number) {
+    // 閉じるチャットタブの書きかけの文字は、接続先ごとの記録に残す (removeTab の syncOpenDrafts がまとめて書く)
+    const closing = tabs.find((t) => t.id === id);
+    if (closing?.kind === 'chat') {
+      const draft = chatDraft(closing);
+      if (hasDraft(draft)) draftStore = pushClosedDraft(draftStore, closing.target, draft, closing.draftId);
+    }
     const resources = terminalResources.get(id);
     removeTab(id);
     // チャットタブの claude は、コンポーネントが破棄される時に自分で止める
@@ -495,6 +607,7 @@
 
     resources?.terminal.dispose();
     resources?.editorSession.destroy();
+    syncOpenDrafts();
   }
 
   function activateRelativeTab(offset: number) {
@@ -514,7 +627,9 @@
         break;
       case 'close_tab':
         // 閉じるタブが無い時は、ウィンドウを閉じる操作と同じくアプリを隠す
-        if (activeTabId !== null) closeTab(activeTabId);
+        // 確認を出している間の Cmd+W では閉じない (押しっぱなしのキーリピートで確認を素通りさせない)
+        if (closeConfirm) break;
+        if (activeTabId !== null) requestCloseTab(activeTabId);
         else invoke('hide_app');
         break;
       case 'next_tab':
@@ -666,9 +781,26 @@
     const tabSummary = await invoke<TabSummaryConfig>('get_tab_summary_config').catch(() => null);
     if (destroyed) return;
     if (tabSummary) setupSummarizer(tabSummary);
+    // 前回の起動で開いていたチャットタブの下書き (chat/drafts.ts の open) を、開き直すタブに戻す。tabs.json より
+    // 新しいことがあるので、同じタブのものはこちらを使う。戻す先の無いもの (restoreTabs: false、開けなかったタブ) は
+    // 接続先ごとの記録へ回り、その接続先で次に開くチャットタブに出る
+    const restoredTabs = restorable && restorable.tabs.length > 0 ? restorable.tabs : [];
+    const restoredChats = restoredTabs.filter((tab): tab is SavedChatTab => tab.kind === 'chat');
+    // この仕組みが入る前の tabs.json のタブには ID が無いので、ここで付ける
+    const restoredDrafts = restoredChats.map((tab) => ({ id: (tab.draftId ??= newDraftId()), target: tab.target, draft: tab.draft }));
+    // 記録は設定ファイルごとに分ける (読めない時は共通のキー)
+    const configPath = await invoke<{ configPath: string }>('get_settings', { loadOverride: false }).then((view) => view?.configPath ?? null, () => null);
+    if (destroyed) return;
+    draftKey = draftStorageKey(configPath);
+    const reconciled = reconcileDrafts(loadDraftStore(draftStorage(), draftKey), restoredDrafts);
+    restoredChats.forEach((tab, index) => (tab.draft = reconciled.drafts[index]));
+    commitDraftStore(reconciled.store);
     ready = true;
-    if (restorable && restorable.tabs.length > 0) await restoreTabs(restorable.tabs, restorable.active);
-    else if (cliRequests.length === 0) openTab(settings.tab ? normalizeTabSpec(settings.tab, targetList.targets) : DEFAULT_TAB_SPEC);
+    if (restorable && restoredTabs.length > 0) await restoreTabs(restoredTabs, restorable.active);
+    else if (cliRequests.length === 0) {
+      const spec = settings.tab ? normalizeTabSpec(settings.tab, targetList.targets) : DEFAULT_TAB_SPEC;
+      openTab(spec, undefined, takeDraftFor(spec));
+    }
     if (destroyed) return;
     cliRequests.forEach(openCliRequest);
     // 取り出してから ready にするまでの間に届いた要求
@@ -790,7 +922,7 @@
             type="button"
             class="shrink-0 w-5 h-5 me-1 rounded text-[#777] hover:bg-[#333] hover:text-[#ddd] {tab.id === activeTabId ? '' : 'opacity-0 group-hover:opacity-100'}"
             aria-label="Close tab"
-            onclick={() => closeTab(tab.id)}
+            onclick={() => requestCloseTab(tab.id)}
           >×</button>
         </div>
       {/each}
@@ -836,7 +968,7 @@
       {/if}
       {#each tabs as tab (tab.id)}
         {#if tab.kind === 'launcher'}
-          <NewTab active={tab.id === activeTabId} onOpen={(spec) => openTab(spec, tab.id)} />
+          <NewTab active={tab.id === activeTabId} onOpen={(spec) => openTab(spec, tab.id, takeDraftFor(spec))} />
         {:else if tab.kind === 'chat'}
           <ChatTab
             bind:this={chatTabs[tab.id]}
@@ -857,7 +989,10 @@
             onWaitingChange={(waiting) => setTabWaiting(tab.id, waiting)}
             onWorkingChange={(working) => setTabWorking(tab.id, working)}
             onActivity={() => summarizer?.touch(tab.id)}
-            onStateChange={() => saver.schedule()}
+            onStateChange={() => {
+              saver.schedule();
+              syncOpenDrafts();
+            }}
             onMoveSession={(move) => createChatTab(move.target, 'claude', tab.id, move.message, move.cwd || undefined, move.resume, move.notes, move.model)}
             terminalOpen={tab.side !== undefined}
             onToggleTerminal={(cwd) => (tab.side ? closeSideTerminal(tab.id) : openSideTerminal(tab.id, cwd))}
@@ -870,7 +1005,7 @@
       {#if ready && tabs.length === 0}
         <!-- タブが 1 つも無い時は、新規タブの画面と同じものを出す (タブバーには何も出さない)。
              ここで Open したタブは末尾に足す -->
-        <NewTab active={true} onOpen={(spec) => openTab(spec)} />
+        <NewTab active={true} onOpen={(spec) => openTab(spec, undefined, takeDraftFor(spec))} />
       {/if}
     </div>
     {#if activeTab?.side}
@@ -913,4 +1048,11 @@
 
 {#if showSettings}
   <SettingsModal onClose={() => (showSettings = false)} />
+{/if}
+
+{#if closeConfirm}
+  {@const closing = tabs.find((t) => t.id === closeConfirm?.id)}
+  {#if closing}
+    <CloseTabConfirm title={closing.autoTitle ?? closing.title} target={closing.target} unsaved={closeConfirm.unsaved ?? false} onConfirm={confirmCloseTab} onCancel={cancelCloseTab} />
+  {/if}
 {/if}

@@ -919,7 +919,18 @@
   export function snapshot(): { cwd: string; resume: string | null; attach: string | null; model: string; draft: string } {
     const attach = persistent && persistentId && !persistentEnded ? persistentId : null;
     const resume = attach ? null : (items.some((item) => item.kind === 'user') && session ? session.sessionId : processResume);
-    return { cwd: cwdInput, resume, attach, model, draft: input };
+    return { cwd: cwdInput, resume, attach, model, draft: draftText() };
+  }
+
+  // 入力欄の今の文字。入力欄 (ACE) ができるまでは、開く時に渡された文字を返す (その間に保存が走っても、
+  // 開き直した下書きや閉じたタブから戻した下書きを「空」として書かないように)
+  export function draftText(): string {
+    return editor ? input : (presetMessage ?? '');
+  }
+
+  // タブを閉じる前の確認 (CloseTabConfirm) を取り消した後に、フォーカスを入力欄へ戻す
+  export function focusInput() {
+    editor?.focus();
   }
 
   // snapshot に入るものが変わったら、ページに保存を予約させる

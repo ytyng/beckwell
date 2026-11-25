@@ -111,6 +111,7 @@ pgrep -P "$(pgrep -f target/debug/beckwell | head -1)"  # アプリの子プロ�
 - `src-tauri/src/crash_log.rs` / `src-tauri/src/macos/exception_guard.m`: 落ちた理由の記録。Rust の panic hook と、AppKit がイベントの処理中に投げた Objective-C 例外を受け止める `-sendEvent:` の差し替え
 - `src-tauri/src/target.rs`: 接続先 (ローカル / SSH / Kubernetes) の設定の検証と、接続先ごとのコマンドの組み立て
 - `src/lib/tab-summary.ts` / `src-tauri/src/tab_summary.rs`: タブ名と要約の自動生成 (いつ送るか / provider の起動と応答の整形。config.yaml の `tabSummary`、既定は無効)
+- `src/lib/chat/drafts.ts` / `src/lib/CloseTabConfirm.svelte`: チャットタブの書きかけの文字 (下書き) の記録と、下書きのあるタブを閉じる前の確認 (下の「下書きを失わない」)
 - `src/lib/tab-state.ts` / `src-tauri/src/tab_state.rs`: 終了時のタブを次の起動で開き直す (保存する形と間引き / `tabs.json` の読み書き。config.yaml の `restoreTabs`、既定は有効)
 - `src-tauri/src/avatar.rs`: 接続先のアバター (`targets[].avatar`) の解釈と、手元の画像ファイルの読み込み
 - `src-tauri/src/config_override.rs` / `src-tauri/src/settings.rs` / `src/lib/SettingsModal.svelte` / `src/lib/settings-form.ts`: `config_override_command` と Settings 画面 (下の「設定の GUI と config_override_command」)
@@ -168,6 +169,27 @@ cyberneura/astragal の同じ機能 (CYBERNEURA-DEV-1197) と同じ設計。
 - 開き直すのは `restorableTabs` が通したものだけ: 設定から消えた接続先と、その接続先で使えないエージェントのタブは落とす (ローカルに寄せると、別の接続先のセッションをローカルで続けてしまう)。永続セッションは ssh の Claude 以外では普通のタブにする。設定を読めない時 (`get_targets` の `error`) は落とさずそのまま開き、保存したタブにローカル以外のもの (`needsTargetConfig`) があればその起動では書かない (`saveSuspended`)。消えたのか読めないだけなのか分からず、リモートのタブは開けない (チャットタブは起動の失敗を出して残るが、ターミナルタブは `openTerminal` が取り除く) ので、書くと `tabs.json` から消える。保存したタブが 1 つ以上あればそれを開き、無ければ `startupTab` (CLI の要求は、開き直したタブの後ろに足す)
 - 開き直している間 (`restoring`) は書かない (途中の状態で上書きしない)。サブターミナルはタブを全部開いてから順に `openSideTerminal` で開く (幅は計算し直し。ウィンドウを広げるのは 1 つ目だけ)。LLM のタブ名と要約は `TabInfo` に戻す
 - ターミナルタブは新しいシェルを開くだけ (画面の中身は戻らない)。`TabInfo.terminalAgent` に起動したものを持つ (`agent` はチャット用で、ターミナルタブでは `claude` の固定値が入っている)
+
+### 下書きを失わない (CYBERNEURA-DEV-1368)
+
+チャットタブの入力欄に書いて、まだ送っていない文字を失わないための 2 つの仕組み。対象はチャットタブだけ。
+
+- **閉じる前の確認** (`CloseTabConfirm.svelte`): Cmd+W とタブの × は `requestCloseTab` を通り、入力欄に空白以外の文字 (`drafts.ts` の `hasDraft`) があれば確認を出す。裏のタブの × なら、先にそのタブを前面に出す。最初のフォーカスは Cancel (誤って押した Cmd+W の続きで打った Enter で閉じない)。確認を出している間の Cmd+W は無視する (メニューのアクセラレータはキーリピートするので、2 回目で閉じると押しっぱなしで素通りする)。タブが切り替わったら確認を取り下げる。Cancel / Esc の後は `ChatTab.focusInput` で入力欄に戻す。フォーカスを確認に移すのは、`ChatTab` の Esc (応答の中止) がタブの外のキーを無視するため (Settings 画面と同じ)。Esc は window の capture で拾って止める
+- **下書きの記録** (`chat/drafts.ts`、localStorage の `beckwell:chat-drafts:<設定ファイルのパス>`): 2 つを持つ
+  - `closed`: 下書きを残したまま閉じたタブの文字 (接続先ごとに新しい 30 件)。確認で「閉じる」を選んだ時にタブを取り除く前に書き、その接続先で次に開くチャットタブの入力欄に戻す (`takeDraftFor`。新しいものから 1 つ)。戻すのは新規タブの画面と起動時のタブだけで、コマンドラインから開くタブ (スクリプトから使った時に結果を変えない)、Move… の入れ替え、開き直すタブには入れない
+  - `open`: 今開いているチャットタブの下書き。タブごとの ID (`TabInfo.draftId`。`tabs.json` にも `draftId` として書く) 付きで、下書きの無いタブも空の文字で載せる。`syncOpenDrafts` が、チャットタブの `onStateChange` とタブの増減のたびに、間引かずにすぐ書く (前回と同じ文字列なら書かない)。`tabs.json` (1〜5 秒の間引き、`restoreTabs: false` なら書かない) より新しい
+- 起動時に `reconcileDrafts` が前回の `open` を片付ける:
+  - 開き直すチャットタブに同じ ID の `open` があれば、その文字を下書きにする (空なら下書きなし。送った後・消した後に落ちた時に、`tabs.json` に残った古い下書きを戻さない)
+  - `closedIds` (下書きを `closed` へ移して閉じたタブの ID。`pushClosedDraft` に ID を渡すと覚える) にあるタブは下書きなし。閉じた直後、`tabs.json` が書き直される前に落ちると、閉じたタブが古い下書きごと `tabs.json` に残っているため (文字は `closed` の側にある)。`closedIds` はここで空にする
+  - どちらでもなければ `tabs.json` の下書き (この仕組みが入る前の `tabs.json`、localStorage を使えなかった起動)
+  - どのタブにも対応しない `open` (`restoreTabs: false`、設定から消えた接続先、`tabs.json` に書かれる前に落ちた新しいタブ) は `closed` へ回る。**文字や接続先で突き合わせて別のタブへ入れない** (別の会話に下書きを出さない)
+- 記録に書けない時 (localStorage を使えない・容量超過): 開いているタブの分は黙って諦める (`tabs.json` は別に書かれる)。閉じる時は、確認を「残せなかった」の文面に変えてもう一度確かめる (`closeConfirm.unsaved`、ボタンは Close Anyway)。閉じた下書きはその起動の間だけメモリに残る。**書き込みが途中から失敗し始めた時は、記録に古い `open` が残り、次の起動で `tabs.json` の新しい下書きより優先される** (版の比較はしていない。localStorage が丸ごと使えない時は記録が空なので `tabs.json` に戻る)
+- キーを設定ファイルのパス (`get_settings` の `configPath`) ごとに分けるのは、接続先の名前が設定ファイルの中でだけ一意なため (`BECKWELL_CONFIG` で別の設定を読ませた起動で、同じ名前の別のサーバーに下書きを出さない)。パスを読めない時は共通のキー。パスは `BECKWELL_CONFIG` に書かれたままの文字 (相対パスなら相対のまま) なので、別のディレクトリから同じ相対パスで起動した 2 つの設定は分かれない
+- `closed` は接続先の名前がキーのオブジェクトで、名前は利用者が付ける。読む時は `closedOf` (`Object.hasOwn`)、書く時は `withClosed` (`Object.fromEntries`) を通す (`constructor` や `__proto__` という名前で壊れない)
+- 確認を出している間、後ろの入力欄がフォーカスを取ることがある (エージェントの起動や画像の取り込みが終わると `ChatTab` が入力欄へフォーカスする)。`CloseTabConfirm` は window の `focusin` を見て取り戻す。Cancel の後に入力欄へ戻すのは、確認が画面から外れてから (`tick`)
+- `tabs.json` に乗せず localStorage に置くのは、`restoreTabs: false` でも記録するためと、Rust を足さずに同期で書けるため。SvelteKit の snapshot は sessionStorage に置くページ遷移用の仕組みで、アプリを起動し直すと残らないので使っていない
+- `ChatTab.draftText()` は、入力欄 (ACE) ができるまでは開く時に渡された文字を返す (`snapshot()` もこれを使う)。その間に保存が走ると、戻したばかりの下書きを空として書いてしまうため
+- ページは vitest で mount できないので、論理は `drafts.ts` (`drafts.test.ts`) と `CloseTabConfirm.svelte` (`close-tab-confirm.svelte.test.ts`) に寄せてある。ページを通した流れ (確認 → 閉じる → 新しいタブに戻る、打った直後・消した直後の再読み込み、`restoreTabs: false`、記録に書けない時) は、`build/` に `__TAURI_INTERNALS__` のモックを差して Chrome で確かめた。**実機確認は未実施** (WKWebView の localStorage がアプリの異常終了の直前の書き込みをどこまでディスクに残すかを含む)
 
 ### 接続先
 
@@ -448,7 +470,7 @@ macOS の WKWebView は初回描画まで白く、wry は `backgroundColor` を 
 
 ## 既知の制限
 
-- タブを閉じる時に確認ダイアログは出ない
+- タブを閉じる時の確認は、チャットタブの入力欄に書きかけの文字がある時だけ (「下書きを失わない」の節)。ターミナルタブの入力エリアの下書きと、チャットタブの送っていない指示の列は、確認なしで閉じる (下書きの記録にも入らない)
 - SIGHUP を無視して端末を握るプロセス (nohup 等) は残り、その場合 PTY の読み書きスレッドが残る
 - ローカルの Shell のターミナルタブを開くたびに `startupCommand` が実行される
 - チャットタブの Codex は、スラッシュコマンド (`/resume` 以外) と、モデルの選択と、コマンド・ファイル変更以外の要求 (権限の追加、利用者への質問、MCP の入力要求) に未対応
