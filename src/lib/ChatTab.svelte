@@ -416,6 +416,9 @@
       // リモートで作業ディレクトリの指定が無い時は null。cwd 欄は空のままにして、Restart でも指定無しで起動させる。
       // 永続セッションに繋いだ時も null (起動した時のディレクトリへは移らない)。cwd 欄は、繋ぐ前に入れたセッションのものを残す
       cwdInput = started.cwd ?? (attach !== null ? cwdInput : '');
+      // 作業ディレクトリが変わったら、sandbox の表示を消して読み直しを待つ。前のディレクトリの状態のまま
+      // Sandbox のボタンを出していると、押した時に新しいディレクトリの側の設定を書き換える
+      if (processCwd !== cwdInput) sandbox = null;
       processCwd = cwdInput;
       setTitle(started.cwd);
       const where = started.cwd ? ` in ${started.cwd}` : '';
@@ -1247,7 +1250,7 @@
         <button
           type="button"
           class="shrink-0 px-1.5 py-0.5 rounded bg-[#3c82dc] hover:bg-[#5a98e6] text-[#111] disabled:opacity-60"
-          title="Sandbox is enabled. Click to disable it for this directory (the session restarts and continues)"
+          title="Sandbox is enabled. Click to disable it (inside a Git repository this applies to the whole repository; the session restarts and continues)"
           disabled={starting || busy || sandboxChanging || moving}
           onclick={disableSandbox}
           data-annotate="sandbox-status"

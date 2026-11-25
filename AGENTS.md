@@ -287,10 +287,20 @@ Codex (`codex.ts`):
 
 sandbox の状態 (ローカルの Claude だけ):
 
-- ヘッダーに `Sandbox` / `No Sandbox` を出す。値は `claude_sandbox_status` が設定ファイルの `sandbox.enabled` から読む。探す順は、cwd とその上の 4 階層まで (近い順) の `.claude/settings.local.json` → `.claude/settings.json`、最後に `~/.claude/settings.json` で、最初に見つかった値。どこにも無ければ無効として扱う。stream-json の init イベントには sandbox の状態が無い
-- この探し方は `~/home-files/rust/claude-code-sandbox-status` に合わせたもので、Claude Code 自身の設定の解決とは一致しないことがある (managed settings と `CLAUDE_CONFIG_DIR` は見ていない)
+- ヘッダーに `Sandbox` / `No Sandbox` を出す。値は `claude_sandbox_status` が設定ファイルの `sandbox.enabled` から読む。stream-json の init イベントには sandbox の状態が無い
+- 値の決まり方は Claude Code 自身に合わせる。Claude Code は設定をキーごとに重ねるので、強い順に見て、`sandbox.enabled` を持つ最初のファイルの値になる。どこにも無ければ無効
+  1. リポジトリのルートの `.claude/settings.local.json`
+  2. 作業ディレクトリ (claude を起動したディレクトリ) の `.claude/settings.local.json`
+  3. 作業ディレクトリの `.claude/settings.json`
+  4. `~/.claude/settings.json`
+- リポジトリのルートは、作業ディレクトリ (symlink は解決する) から上へ辿って最初に `.git` を持つディレクトリ。linked worktree は本体のリポジトリに、submodule はそれ自身になる。ホームディレクトリ自体がルートの時、bare リポジトリの worktree、git の管理外では、作業ディレクトリを使う。ルートと作業ディレクトリの間のディレクトリと、ルートの `.claude/settings.json` は読まれない
+- worktree を本体へ読み替えるのは、リンクが本物の時だけ (Claude Code も同じ)。`.git` が symlink でない通常のファイルで、管理ディレクトリが `<本体>/.git/worktrees/` の直下にあり、その `gitdir` が worktree の `.git` を指し返していること (満たさない時は、その `.git` のあるディレクトリをルートにする)。`.git` ファイルを置くだけで別のリポジトリの設定を読み書きさせないための確認なので、外さない
+- 実効値は `claude sandbox status` (JSON 1 行の `enabled`) で確かめられる。決まり方を変える時は、これと突き合わせる。managed settings・`--settings`・`CLAUDE_CONFIG_DIR` は見ていない
 - 設定は Claude Code の外 (ターミナルの `/sandbox`、定期的に有効へ戻すツール) からも変わるので、起動した時・応答が終わった時・タブが前面に出た時に読み直す
-- `Sandbox` をクリックすると、`claude_sandbox_disable` が、今の値を決めている設定と同じディレクトリの `.claude/settings.local.json` (値を決めているのが `~/.claude/settings.json` の時は、cwd に近い既存の `.claude/settings.local.json`。無ければ `<cwd>/.claude/settings.local.json` を作る) に `sandbox.enabled = false` を書き (他のキーは残す。JSON として読めないファイルは上書きしない。別名で書いてから置き換える)、同じセッションの続き (`--resume`。まだ会話が無ければ新しいセッション) としてプロセスを起動し直す。起動済みの claude が設定の変更を拾うかは確かめていないので、起動時に読ませている
+- `Sandbox` をクリックすると、`claude_sandbox_disable` が上の 1 のファイル (`/sandbox` が書くのと同じ場所。無ければ作る) に `sandbox.enabled = false` を書き (他のキーは残す。JSON として読めないファイルは上書きしない。別名で書いてから置き換える)、同じセッションの続き (`--resume`。まだ会話が無ければ新しいセッション) としてプロセスを起動し直す。起動済みの claude が設定の変更を拾うかは確かめていないので、起動時に読ませている
+- 2 の側に書いても、1 に値があれば負ける。1 に書くので、同じリポジトリの他のセッション (別のサブディレクトリ、worktree) の sandbox も無効になる
+- `.claude` や `settings.local.json` が symlink の時と、`settings.local.json` が読み取り専用の時は、書かずにエラーにする (リンクの先がリポジトリの外だと、別の場所の設定を書き換えることになる)。読む時は symlink を辿る (Claude Code も辿る)
+- 設定ファイルも `.git` のまわりのファイルも、通常のファイルだけを読む (FIFO などは無視する。表示のたびに読むので、止まらないようにする)
 - 応答待ちの間は押せない (起動し直すと、実行中のターンが止まる)
 - リモートの接続先は、設定ファイルが手元に無いので対象外
 
