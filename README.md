@@ -415,7 +415,9 @@ SSH の接続先は、パスワードを尋ねられずに接続できる必要�
 
 ## ライセンス
 
-MIT
+MIT License。[LICENSE](LICENSE) を参照。
+
+同梱しているフォント (`static/fonts/RobotoMonoNerdFontMono-*.ttf`, [Nerd Fonts](https://github.com/ryanoasis/nerd-fonts) の RobotoMono) は Apache License 2.0。[static/fonts/LICENSE.txt](static/fonts/LICENSE.txt) を参照。
 
 ## 参考プロジェクト
 
