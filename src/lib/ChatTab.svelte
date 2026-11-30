@@ -13,6 +13,7 @@
   import TerminalIcon from '$lib/TerminalIcon.svelte';
   import QuestionCard from '$lib/chat/QuestionCard.svelte';
   import MessageQueue from '$lib/chat/MessageQueue.svelte';
+  import SessionPicker from '$lib/chat/SessionPicker.svelte';
   import ChatMenu from '$lib/chat/ChatMenu.svelte';
   import { canDispatch, createQueued, mergeUp, takeNext, type QueuedMessage } from '$lib/chat/queue';
   import { isExternalLink, LINK_ATTRIBUTE } from '$lib/chat/markdown';
@@ -139,6 +140,7 @@
   const canReconnect = $derived(persistent && !running && !starting && persistentId !== null && !persistentEnded);
   // /resume で、会話の途中でも一覧を出している間
   let sessionPickerOpen = $state(false);
+  let sessionPicker = $state<SessionPicker>();
   // 権限確認や質問の返事を待っている間は利用者の番 (`isWaitingForInput`)。エージェントが動いている表示は出さず、
   // ページに知らせてタブバーに印を出してもらう (裏のタブで待たれていても気づけるように)
   const waitingForInput = $derived(isWaitingForInput(items));
@@ -643,8 +645,10 @@
   // /resume の一覧を待っている要求の番号。待つ間に別のメッセージを送ったら進めて、古い要求を無効にする
   let sessionPickerRequest = 0;
 
-  // /resume: 過去のセッションの一覧を、会話の途中でも出す
-  async function openSessionPicker() {
+  // /resume: 過去のセッションの一覧を、会話の途中でも出す。
+  // focusFilter は、入力欄から直接送った時。すぐ絞り込めるよう、絞り込みの欄にフォーカスを移す
+  // (列から送られた時は移さない。利用者が次の指示を打っている途中かもしれない)
+  async function openSessionPicker(focusFilter: boolean) {
     const id = processId;
     const request = ++sessionPickerRequest;
     await loadPastSessions(id);
@@ -656,6 +660,15 @@
     }
     sessionPickerOpen = true;
     scrollToBottom(true);
+    // 一覧を待つ間に次の指示を打ち始めていたら、その入力を奪わない
+    if (!focusFilter || input.trim()) return;
+    await tick();
+    if (!active || id !== processId || request !== sessionPickerRequest) return;
+    // 一覧を待つ間に Settings やサブターミナルへ移っていたら、そこからフォーカスを奪わない
+    // (このタブは前面のままなので、active では分からない)
+    const focusedElement = document.activeElement;
+    if (focusedElement && focusedElement !== document.body && !rootElement?.contains(focusedElement)) return;
+    sessionPicker?.focusFilter();
   }
 
   // ⋮ メニューでモデルを選んだ時。起動中に切り替えられるエージェントでは、その場で切り替える
@@ -707,17 +720,17 @@
     }
     // 自分で送った以上、次の指示に進んでよい
     queueHeld = false;
-    await dispatch(text);
+    await dispatch(text, true);
   }
 
-  // 利用者のメッセージを送る (入力欄から直接、または列の先頭)
-  async function dispatch(text: string) {
+  // 利用者のメッセージを送る (入力欄から直接、または列の先頭)。typed は入力欄から直接送った時
+  async function dispatch(text: string, typed = false) {
     if (!protocol) return;
     if (isResumeCommand(text)) {
       // 一覧を出している間は busy にならないので、列の続きを送らない (送ると sessionPickerRequest が進んで一覧が消える)。
       // 選べば startSession が保留を続け、選ばずに進めるなら Resume か直接の送信で解く
       holdQueue();
-      await openSessionPicker();
+      await openSessionPicker(typed);
       return;
     }
     sessionPickerOpen = false;
@@ -1518,25 +1531,7 @@
         </div>
       {/if}
       {#if showPastSessions}
-        <div class="rounded border border-[#3a3a3a] bg-[#1a1a1a] text-xs" data-annotate="past-sessions" data-find-ignore>
-          <div class="px-3 py-1.5 border-b border-[#333] text-[#999]">Resume a previous session</div>
-          <div class="max-h-72 overflow-y-auto">
-            {#each pastSessions as past (past.id)}
-              <button
-                type="button"
-                class="flex w-full items-center gap-3 px-3 py-1.5 text-left hover:bg-[#2a2a2a] disabled:opacity-40"
-                disabled={starting}
-                onclick={() => resumeSession(past.id)}
-              >
-                <span class="flex-1 min-w-0 truncate {past.title ? '' : 'text-[#777]'}">{past.title || '(untitled)'}</span>
-                {#if past.updatedAt !== null}
-                  <span class="shrink-0 text-[#888]">{formatAge(past.updatedAt, Date.now() / 1000)}</span>
-                {/if}
-                <span class="shrink-0 font-mono text-[#666]">{past.id.slice(0, 8)}</span>
-              </button>
-            {/each}
-          </div>
-        </div>
+        <SessionPicker bind:this={sessionPicker} sessions={pastSessions} disabled={starting} onResume={resumeSession} onLeave={focusInput} />
       {/if}
     </div>
   </div>

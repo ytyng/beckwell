@@ -7,8 +7,8 @@ type ResponseHandler = { onResult: (result: any) => void; onError?: (message: st
 type PendingApproval = { declineDecision: string };
 
 const JSONRPC_METHOD_NOT_FOUND = -32601;
-// 一覧に出すスレッドの数
-const SESSION_LIST_LIMIT = 30;
+// 一覧に出すスレッドの数。thread/list の 1 ページの上限 (これより大きい値は 100 に丸められる。codex 0.171 で確認)
+const SESSION_LIST_LIMIT = 100;
 // 続きから始める時に画面に並べる、過去のターンの数 (新しい側から)
 const HISTORY_TURNS = 100;
 

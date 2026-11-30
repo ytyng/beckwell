@@ -8,8 +8,8 @@ use std::time::{Duration, Instant};
 // ssh が繋がらない時などに、呼び出しを待たせ続けない
 const READ_TIMEOUT: Duration = Duration::from_secs(20);
 
-// 一覧に出すセッションの数
-const LIST_LIMIT: usize = 30;
+// 一覧に出すセッションの数。絞り込んで探せるよう、目で追える数より多く出す
+const LIST_LIMIT: usize = 200;
 // 題になる行の長さの上限。最後の入力が長文の貼り付けだった時などに、一覧の出力を膨らませない
 const TITLE_LINE_LENGTH: usize = 4000;
 // 1 セッションぶんを読む時の上限。貼り付けた画像などの巨大な行は捨て、最後の HISTORY_LINES 行だけを渡す
@@ -35,7 +35,10 @@ pub fn check_session_id(id: &str) -> Result<(), String> {
 }
 
 // 新しい順に、セッションごとに「@@session <ID> <更新時刻 (秒)>」の行と、タイトルになる行 (あるものだけ) を出す。
-// タイトルの行は記録の途中に何度も現れるので、種類ごとに最後のものを取る
+// タイトルの行は記録の途中に何度も現れるので、種類ごとに最後のものを取る。
+// 記録は 1 つで数 MB になり、awk に丸ごと読ませると macOS では 1 秒に 15MB ほどしか進まないので、grep で先に絞る。
+// grep は -a でテキストとして読ませ (NUL などがあると「Binary file matches」と出すだけで行を出さない)、
+// LC_ALL=C で文字コードの検査をさせない (行の長さを数える awk は元のロケールのまま)
 fn list_script() -> String {
     format!(
         concat!(
@@ -43,9 +46,9 @@ fn list_script() -> String {
             "cd \"$d\" 2>/dev/null || exit 0\n",
             "ls -t | grep '\\.jsonl$' | head -n {} | while IFS= read -r f; do\n",
             "echo \"@@session ${{f%.jsonl}} $(date -r \"$f\" +%s 2>/dev/null)\"\n",
-            "awk 'length($0) > {} {{next}} ",
+            "LC_ALL=C grep -a -E '^\\{{\"type\":\"(custom-title|ai-title|last-prompt)\"' \"$f\" | awk 'length($0) > {} {{next}} ",
             "/^\\{{\"type\":\"custom-title\"/{{c=$0}} /^\\{{\"type\":\"ai-title\"/{{a=$0}} /^\\{{\"type\":\"last-prompt\"/{{l=$0}} ",
-            "END{{if(c)print c; if(a)print a; if(l)print l}}' \"$f\"\n",
+            "END{{if(c)print c; if(a)print a; if(l)print l}}'\n",
             "done\n",
         ),
         PROJECT_DIRECTORY, LIST_LIMIT, TITLE_LINE_LENGTH,
@@ -182,6 +185,8 @@ mod tests {
             project.join("aaaa-1111.jsonl"),
             concat!(
                 "{\"type\":\"ai-title\",\"aiTitle\":\"old\"}\n",
+                // NUL のある記録 (書いている途中で落ちた時など) でも題を読む
+                "{\"type\":\"mode\"}\0\n",
                 "{\"parentUuid\":null,\"type\":\"user\",\"message\":{\"content\":\"{\\\"type\\\":\\\"ai-title\\\"}\"}}\n",
                 "{\"type\":\"ai-title\",\"aiTitle\":\"new\"}\n",
                 "{\"type\":\"last-prompt\",\"lastPrompt\":\"hello\"}\n",
