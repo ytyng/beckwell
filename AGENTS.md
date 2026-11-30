@@ -96,7 +96,7 @@ pgrep -P "$(pgrep -f target/debug/beckwell | head -1)"  # アプリの子プロ�
 - `src/lib/NewTab.svelte`: 新規タブの画面。接続先・画面・起動するものを選ぶ (矢印キーと Enter で操作できる)
 - `src/lib/tab-spec.ts`: 新規タブで選ぶ内容 (`TabSpec`) の型、選べる組み合わせ、前回の選択の保存
 - `src/lib/ChatTab.svelte`: チャットタブ 1 つぶんの画面。自分の入力欄とエージェントのプロセスを持つ。通信の解釈は `src/lib/chat/` に任せる
-- `src/lib/chat/`: エージェントごとの通信の解釈。`ChatMenu.svelte` (ヘッダー右端の ⋮ メニュー: 要約バーの表示、モデルの切り替え、Restart。ヘッダーに並べていたモデルの選択欄と Restart のボタンはここへ移した)、`types.ts` (画面に並べる `Item`、`ChatHost`、`ChatProtocol`)、`claude.ts` (stream-json)、`claude-sessions.ts` (Claude Code がディスクに残したセッションの記録の解釈)、`slash-commands.ts` (入力欄のスラッシュコマンドの補完)、`questions.ts` (AskUserQuestion の質問の解釈と答えの組み立て)、`attachments.ts` (画像の貼り付け / ドロップの判定と入力欄に入れる印)、`QuestionCard.svelte` (その表示。選んでいる途中の答えはこの中に持つ)、`codex.ts` (app-server の JSON-RPC)、`index.ts` (エージェントからの選択)、`markdown.ts` (会話の Markdown を HTML にする)、`Markdown.svelte` (その表示)、`find.ts` (会話の中の検索)、`transfer.ts` (セッションを移した後の注記と下書き)、`persistent.ts` (永続セッションの一覧の解釈)、`queue.ts` / `MessageQueue.svelte` (応答待ちの間に溜めた指示の列)
+- `src/lib/chat/`: エージェントごとの通信の解釈。`ChatMenu.svelte` (ヘッダー右端の ⋮ メニュー: 要約バーの表示、モデルの切り替え、Restart。ヘッダーに並べていたモデルの選択欄と Restart のボタンはここへ移した)、`types.ts` (画面に並べる `Item`、`ChatHost`、`ChatProtocol`)、`claude.ts` (stream-json)、`claude-sessions.ts` (Claude Code がディスクに残したセッションの記録の解釈)、`SessionPicker.svelte` / `session-filter.ts` (続きから始めるセッションの一覧と、その絞り込み)、`slash-commands.ts` (入力欄のスラッシュコマンドの補完)、`questions.ts` (AskUserQuestion の質問の解釈と答えの組み立て)、`attachments.ts` (画像の貼り付け / ドロップの判定と入力欄に入れる印)、`QuestionCard.svelte` (その表示。選んでいる途中の答えはこの中に持つ)、`codex.ts` (app-server の JSON-RPC)、`index.ts` (エージェントからの選択)、`markdown.ts` (会話の Markdown を HTML にする)、`Markdown.svelte` (その表示)、`find.ts` (会話の中の検索)、`transfer.ts` (セッションを移した後の注記と下書き)、`persistent.ts` (永続セッションの一覧の解釈)、`queue.ts` / `MessageQueue.svelte` (応答待ちの間に溜めた指示の列)
 - `src/lib/terminal-session.ts`: ターミナルタブ 1 つぶんの xterm (アダプティブレンダリング、リサイズ、スクロールポーリング、リンク、入力キュー)
 - `src/lib/SideTerminal.svelte`: タブの右に開くサブターミナル。`terminal-find.ts` はその検索のキーの判定と件数の表示。`side-terminal.ts` がウィンドウの広げ方・戻し方と区画の幅を計算する。`TerminalIcon.svelte` はそのアイコン
 - `src/lib/show-window.ts`: 初回描画後にウィンドウを表示する処理
@@ -292,9 +292,10 @@ Codex (`codex.ts`):
 - チャットタブは、エージェントが `ready` になると `ChatProtocol.listSessions()` で起動したディレクトリの過去のセッションを引き、会話が始まるまで (画面の項目が注記だけの間) 一覧を出す。選ぶと、プロセスを起動し直す (`startSession(resume)`)
 - Claude: `agent_start` の `resume` が `claude --resume <ID>` になる。stream-json は過去の会話を送ってこないので、一覧も会話も、Claude Code がディスクに残した記録 (`${CLAUDE_CONFIG_DIR:-~/.claude}/projects/<作業ディレクトリの英数字以外を - にした名前>/<ID>.jsonl`) から読む
 - 記録は Rust の `claude_sessions` コマンドが読む。`agent_start` と同じ `target::pipe_command` で sh スクリプトを実行するので、リモートの接続先でも同じ経路になる (1 回ごとにログインシェルの起動を挟む)。フロントは `agent_start` と同じ `cwd` を渡す。20 秒で打ち切る
-- 一覧のスクリプトは、新しい 30 件について `@@session <ID> <更新時刻>` の行と、題になる行 (`custom-title` / `ai-title` / `last-prompt` の、それぞれ最後のもの。4000 文字を超える行は除く) を出す。題はこの順に優先する (`claude-sessions.ts` の `parseSessionList`)
+- 一覧のスクリプトは、新しい 200 件について `@@session <ID> <更新時刻>` の行と、題になる行 (`custom-title` / `ai-title` / `last-prompt` の、それぞれ最後のもの。4000 文字を超える行は除く) を出す。題はこの順に優先する (`claude-sessions.ts` の `parseSessionList`)。題の行は `LC_ALL=C grep -a -E` で先に抜いてから awk に渡す (macOS の awk は記録を丸ごと読むと 1 秒に 15MB ほどしか進まず、93 件 / 145MB で 11 秒かかった。grep を挟むと 1 秒。`-a` が無いと、NUL のある記録で grep が「Binary file matches」とだけ出す)
+- 一覧の絞り込み (`SessionPicker.svelte`、`session-filter.ts` の `filterSessions`): 見出しの入力欄に打つたびに、読み込み済みの一覧を絞り込む (接続先には問い合わせない)。空白で区切った語を全て満たすものを残し、語は題の部分一致か ID の前方一致。全角と半角 (NFKC)、大文字と小文字は区別しない。ID を部分一致にしないのは、`add` や `dead` のような 16 進の文字だけの語で題を探した時に、関係ないセッションが ID の途中で一致するため。入力のどこかに完全な UUID があれば、その ID のセッションだけにする (`claude --resume <ID>` や記録のファイルのパスを貼っても選べる)。ID で一致した行は ID を琥珀色にする。↑ / ↓ で行を選び、Enter で続きを始める (IME の確定の Enter では始めない)。Esc は入力を消し、空なら入力欄へフォーカスを戻す (`ChatTab` の window の Esc には渡さない)。絞り込んでいる間は、一覧の高さを絞り込む前のまま保つ (行が減って縮むと、末尾まで送ってある会話ごと、打っている欄が画面の中で動く)。`/resume` を入力欄から直接送った時は絞り込みの欄にフォーカスを移す。起動時に出る一覧、列から送られた `/resume`、一覧を待つ間に入力欄へ打ち始めていた時、待つ間にフォーカスがタブの外 (Settings、サブターミナル) へ移っていた時は移さない (打っている途中の入力を奪わない)。選んでいる行は、欄に入った時・絞り込みを変えた時・↑ / ↓ で、一覧の見える範囲に入れる (Enter で始まるのは選んでいる行。`scrollIntoView` は外側の会話まで動かすので、一覧の `scrollTop` だけを動かす)
 - 会話のスクリプトは、利用者とアシスタントの行のうち 60000 文字以下のものを、最後の 800 行だけ出す (貼り付けた画像などの巨大な行と、長い会話の古い部分は出ない)。`claude.ts` はこれを通常のメッセージと同じ処理で画面の項目にし、並べ終えてから `ready` にする
-- Codex: 一覧は `thread/list` (起動したスレッドの `cwd` で絞る)、続きは `thread/start` の代わりに `thread/resume` を送り、応答の `thread.turns` のうち新しい側の 100 ターンを画面の項目にする (応答そのものは全ターンを含む)。記録のファイルは読まない
+- Codex: 一覧は `thread/list` (起動したスレッドの `cwd` で絞る。新しい 100 件。`limit` はそれより大きくしても 100 に丸められる。codex 0.171 で確認)、続きは `thread/start` の代わりに `thread/resume` を送り、応答の `thread.turns` のうち新しい側の 100 ターンを画面の項目にする (応答そのものは全ターンを含む)。記録のファイルは読まない
 
 セッションを別の接続先へ移す (Claude だけ。`claude_transfer.rs`、`chat/transfer.ts`):
 
@@ -482,6 +483,7 @@ macOS の WKWebView は初回描画まで白く、wry は `backgroundColor` を 
 - チャットタブで続きから始めた Claude のセッションが、巻き戻して別の続きを書いたもの (記録の中で会話が枝分かれしている) だと、捨てた側の枝の会話も画面に出る (記録を書かれた順に並べていて、`parentUuid` をたどっていない)。エージェントの側の文脈は正しい
 - チャットタブで続きから始めたセッションは、長い会話の古い部分と、巨大な行 (画像を貼ったメッセージ、長いツールの結果) が画面に出ない。エージェントの側の文脈には残っている
 - Claude の過去のセッションの一覧は、作業ディレクトリのパスに ASCII 以外の文字があると出ないことがある (記録のディレクトリ名を sh で組み立てていて、Claude Code の名前の付け方と文字の数え方が違う)
+- 過去のセッションの絞り込みは、一覧に読み込んだもの (Claude は新しい 200 件、Codex は 100 件) の題と ID だけを見る。それより古いセッションは UUID を貼っても出ず、会話の中身では探せない
 - チャットタブは、権限確認の取り消し (`control_cancel_request`) に未対応
 - 永続セッションは ssh の接続先の Claude だけ。`out.jsonl` は終わらせるまで消さないので、長いセッションほど大きくなり、繋ぎ直す時の再生に時間がかかる。同じセッションに 2 つのタブから同時には繋げない (後から繋いだ方が勝つ)
 - 永続セッションで、送っている途中で回線が切れた行は claude に届かない (利用者が送り直す)
