@@ -18,6 +18,12 @@ export function isResumeCommand(text: string): boolean {
   return /^\/resume\s*$/.test(text);
 }
 
+// 入力が、commands のどれか (/名前 と 1 行の引数) か。複数行のものは普通のメッセージとして送る
+export function matchesCommand(text: string, commands: SlashCommand[]): boolean {
+  const match = text.trim().match(/^\/([\w:.-]+)(?:[ \t][^\n]*)?$/);
+  return match !== null && commands.some((command) => command.name === match[1]);
+}
+
 // カーソルより前がコマンド名の途中か。コマンドはメッセージの先頭にある時だけ効くので、1 行目の行頭だけを対象にする
 export function isCommandPrefix(row: number, textBeforeCursor: string): boolean {
   return row === 0 && /^\/[\w:.-]*$/.test(textBeforeCursor);

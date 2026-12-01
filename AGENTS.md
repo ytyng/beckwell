@@ -273,7 +273,7 @@ Claude (`claude.ts`):
 
 - ローカルの接続先では `--chrome` を付ける (`agent_argv`)。`-p` モードでは Claude in Chrome が既定で無効で、付けた時だけ MCP の `claude-in-chrome` が `connected` になり `mcp__claude-in-chrome__*` のツールが載る (2.1.305 で確認)。リモートには手元の Chrome 拡張が届かないので付けない。ターミナルタブは対話セッションなので既定で有効
 - `result` の `total_cost_usd` は、プロセスを起動してからの累計 (ターンごとの額ではない。2 回送って確かめた)。`result` の項目には前の `result` との差を出す。永続セッションの再生も起動からの `result` を順に流すので、差は合う。API の価格で計算した額で、サブスクリプションで使っている時の請求額ではない
-- ツールの権限確認は `control_request` (`can_use_tool`) で届き、画面の Allow / Deny から `control_response` を返す。未対応の `control_request` にはエラーを返す (返さないと Claude Code が待ち続ける)
+- ツールの権限確認は `control_request` (`can_use_tool`) で届き、画面の Allow / Deny から `control_response` を返す。取り下げ (`control_cancel_request`。Remote Control で別の端末から答えた時など) が届いたら、その権限確認・質問を `cancelled` にして閉じる (こちらの返事を書いている途中に取り下げられ、書き込みに失敗した時も閉じたまま)。未対応の `control_request` にはエラーを返す (返さないと Claude Code が待ち続ける)
 - 利用者への質問 (`AskUserQuestion`) も `can_use_tool` で届く (`tool_name` が `AskUserQuestion`)。`questions.ts` が `input.questions` を解釈して `question` の項目にし (解釈できなければ普通の `permission` の項目)、画面で選んだ答えを `updatedInput` の `answers` (質問文 → 答え。複数選択は `, ` 区切り、自由記述はその文字) に足して `allow` で返す。Decline は `deny`。単一選択では自由記述が選択肢の代わりになる (両方は送らない)。選択式 (`choice`) のほか、`kind` が `text` / `number` の質問 (入力欄だけ。`number` は `min`..`max` の外では送れない) にも対応している。質問の補助行は `description`、数値の初期値は `defaultValue` (Claude Code 2.1.292 のスキーマ)。中止 (Stop) の時は、返事待ちの質問も Decline で返してから `interrupt` を送る
 
 - 起動直後に `control_request` の `initialize` を送る。応答に、使えるスラッシュコマンド (スキルを含む。`name` / `description` / `argumentHint`) とモデルの一覧が入っている。init イベントにも `slash_commands` はあるが、最初のメッセージを送るまで届かない。`initialize` を送った後も、権限確認は `can_use_tool` で届く
@@ -282,6 +282,10 @@ Claude (`claude.ts`):
 - `ChatHost.write` は、前の書き込みが終わってから次を投げる (invoke は並行に投げると到着順が保証されない)
 - モデルの選択欄を起動中に変えると、`control_request` の `set_model` を送る (既定に戻す時は `default`)。結果は `<local-command-stdout>` で囲まれた利用者のメッセージとして届くので、注記として出す
 - ターミナルの画面で選ぶコマンド (`/resume` など) は stream-json には無い。`/resume` は `ChatTab` が送信の前に拾い、過去のセッションの一覧を会話の途中でも出す
+- 対話画面だけのコマンドのうち `/remote-control` (`/rc`)・`/sandbox`・`/status`・`/permissions`・`/plan` は、stream-json に送ると `isn't available in this environment` としか返らない (2.1.333 で確認)。エンジンの `claude-commands.ts` が、代わりに control_request (`remote_control`、`get_sandbox_dialog`、`get_status`、`list_permission_rules`、`set_permission_mode`) で行い、コマンドと結果 (Markdown) を `command` の項目にする (`user` にすると、応答の途中に送った時にストリーミング中のターンを区切ってしまう。タブの要約にも入らない)。`ChatProtocol.hostCommands` (補完に足す) と `runCommand` (行ったら `{ ok }`、扱わないものは null)。`ChatTab` は `matchesCommand` で見分け、列に積まず busy にもせずに行う (応答の途中でも送れる)。コマンド同士は 1 つずつ行う (Claude Code は前の要求の完了を待たずに次を処理するので、`/rc` の直後の `/rc off` が先に済んでから接続が成立することがある)。`command` と注記だけの間は、会話が始まっていないとみなす (過去のセッションの一覧を出したまま)
+- Remote Control の状態は `system` / `bridge_state` (`ready` → `connected`。`failed` / `policy_disabled` は切れた) と、`remote_control` の応答の `session_url` から `ChatHost.setRemoteControl` で知らせ、ヘッダーの `RC` (クリックで URL を開く) に出す。永続セッションでは、再生された前の接続の応答 (ID が `command-rc-on-` / `command-rc-off-` で始まる) からも戻す。URL は `https:` のものだけ受け付ける。`/rc` を送った時点で `connecting` として知らせ、失敗したら前の状態に戻す (`persistentFresh` は戻さないので、`/rc` に失敗しただけの新しい永続セッションも、タブを閉じた時に終わらせない。一覧の ✕ で終わらせる)。この接続で時間切れにした要求の、遅れて届いた応答では状態を変えない (前の接続の要求の応答は、ID の基数で見分けて反映する)。コマンドを行っている間 (`commandsRunning`) に送ったメッセージは列に積み、済んでから送る (`/plan` を追い越さない)。`runCommand` の結果の `ok` が false (エージェントが断った、時間切れ、使い方の誤り) なら列を保留にする (`/plan` に失敗したのに、plan のつもりの指示を前のモードで送らない)。`/sandbox on` / `off` を断った時と書けなかった時も保留にする。添付を待つ間にコマンドが済んでも、押した時に行っていればその指示は列に積む。起動し直すと `commandsRunning` を 0 に戻し、前のプロセスのコマンドは数えない。Move は sandbox の切り替え中は押せない。Remote Control を繋いだ永続セッションは、タブを閉じても、別のセッションに切り替えても終わらせない (`persistentFresh` を下ろす。claude.ai から送られたメッセージは `in.jsonl` に残らず、接続先の未使用の判定では分からないため)。claude.ai から送られたメッセージがこちらの画面にどう届くかは確かめていない
+- 権限のモードは init / `system`・`status` の `permissionMode` と initialize の `current_permission_mode` から `setPermissionMode` で知らせ、`plan` の時はヘッダーに `Plan` を出す。`/plan off` は `/plan` の前のモードに戻す (覚えていなければ `default`。永続セッションに繋ぎ直すと忘れる)。モードの切り替えは前の応答を待ってから行う (応答の前に送った `/plan off` を捨てない)
+- `/sandbox on` / `off` は `update_settings` では変えられない (`keys not allowed: sandbox`) ので、`ChatHost.setSandbox` でアプリに任せ、ヘッダーの `Sandbox` と同じく設定ファイルに書いて起動し直す。リモートの接続先では `setSandbox` を渡さない (表示だけ)。Remote Control を繋いでいる間は切り替えない (起動し直すと切れるうえ、別の端末から始めたターンは busy にならないので、それを止めてしまう)。設定を書いている間 (`sandboxChanging`) に送ったメッセージは列に積み、列も送らない (書き終えた後の起動し直しで、そのターンを止めないように)。積んだ指示は、Restart と同じく起動し直した後も保留のまま (Resume で送る)。`/sandbox on` / `off` は起動し直しを待たない (待つと後続のコマンドが止まる)。起動し直しの途中に待っていたコマンドは、前のプロセスの側で失敗して何も出ない
 
 Codex (`codex.ts`):
 
@@ -325,7 +329,7 @@ sandbox の状態 (ローカルの Claude だけ):
 - worktree を本体へ読み替えるのは、リンクが本物の時だけ (Claude Code も同じ)。`.git` が symlink でない通常のファイルで、管理ディレクトリが `<本体>/.git/worktrees/` の直下にあり、その `gitdir` が worktree の `.git` を指し返していること (満たさない時は、その `.git` のあるディレクトリをルートにする)。`.git` ファイルを置くだけで別のリポジトリの設定を読み書きさせないための確認なので、外さない
 - 実効値は `claude sandbox status` (JSON 1 行の `enabled`) で確かめられる。決まり方を変える時は、これと突き合わせる。managed settings・`--settings`・`CLAUDE_CONFIG_DIR` は見ていない
 - 設定は Claude Code の外 (ターミナルの `/sandbox`、定期的に有効へ戻すツール) からも変わるので、起動した時・応答が終わった時・タブが前面に出た時に読み直す
-- `Sandbox` をクリックすると、`claude_sandbox_disable` が上の 1 のファイル (`/sandbox` が書くのと同じ場所。無ければ作る) に `sandbox.enabled = false` を書き (他のキーは残す。JSON として読めないファイルは上書きしない。別名で書いてから置き換える)、同じセッションの続き (`--resume`。まだ会話が無ければ新しいセッション) としてプロセスを起動し直す。起動済みの claude が設定の変更を拾うかは確かめていないので、起動時に読ませている
+- `Sandbox` のクリックと `/sandbox off` (`/sandbox on` は有効にする) で、`claude_sandbox_set` が上の 1 のファイル (`/sandbox` が書くのと同じ場所。無ければ作る) に `sandbox.enabled` を書き (他のキーは残す。JSON として読めないファイルは上書きしない。別名で書いてから置き換える)、同じセッションの続き (`--resume`。まだ会話が無ければ新しいセッション) としてプロセスを起動し直す。起動済みの claude が設定の変更を拾うかは確かめていないので、起動時に読ませている
 - 2 の側に書いても、1 に値があれば負ける。1 に書くので、同じリポジトリの他のセッション (別のサブディレクトリ、worktree) の sandbox も無効になる
 - `.claude` や `settings.local.json` が symlink の時と、`settings.local.json` が読み取り専用の時は、書かずにエラーにする (リンクの先がリポジトリの外だと、別の場所の設定を書き換えることになる)。読む時は symlink を辿る (Claude Code も辿る)
 - 設定ファイルも `.git` のまわりのファイルも、通常のファイルだけを読む (FIFO などは無視する。表示のたびに読むので、止まらないようにする)
@@ -489,7 +493,6 @@ macOS の WKWebView は初回描画まで白く、wry は `backgroundColor` を 
 - チャットタブで続きから始めたセッションは、長い会話の古い部分と、巨大な行 (画像を貼ったメッセージ、長いツールの結果) が画面に出ない。エージェントの側の文脈には残っている
 - Claude の過去のセッションの一覧は、作業ディレクトリのパスに ASCII 以外の文字があると出ないことがある (記録のディレクトリ名を sh で組み立てていて、Claude Code の名前の付け方と文字の数え方が違う)
 - 過去のセッションの絞り込みは、一覧に読み込んだもの (Claude は新しい 200 件、Codex は 100 件) の題と ID だけを見る。それより古いセッションは UUID を貼っても出ず、会話の中身では探せない
-- チャットタブは、権限確認の取り消し (`control_cancel_request`) に未対応
 - 永続セッションは ssh の接続先の Claude だけ。`out.jsonl` は終わらせるまで消さないので、長いセッションほど大きくなり、繋ぎ直す時の再生に時間がかかる。同じセッションに 2 つのタブから同時には繋げない (後から繋いだ方が勝つ)
 - 永続セッションで、送っている途中で回線が切れた行は claude に届かない (利用者が送り直す)
 - 添付した画像の一時ファイルは消さない。リモートの接続先には画像を添付できない

@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { createClaudeProtocol } from '$ai-chat/claude.ts';
-import { commandCompletions, isCommandPrefix, isResumeCommand, withAppCommands } from './slash-commands';
+import { commandCompletions, isCommandPrefix, isResumeCommand, matchesCommand, withAppCommands } from './slash-commands';
+import { CLAUDE_HOST_COMMANDS } from '$ai-chat/claude-commands.ts';
 import type { ChatHost, Item, ModelChoice, SlashCommand } from '$ai-chat/types.ts';
 
 function createHost() {
@@ -57,6 +58,23 @@ describe('isResumeCommand', () => {
     ['please /resume', false],
   ])('%j → %s', (text, expected) => {
     expect(isResumeCommand(text)).toBe(expected);
+  });
+});
+
+describe('matchesCommand', () => {
+  it('matches the host commands with a one-line argument, and nothing else', () => {
+    // Arrange
+    const inputs = ['/rc', '/rc off', ' /status ', '/sandbox on', '/model sonnet', '/rcx', '/status\nplease', 'rc'];
+
+    // Act
+    const matched = inputs.map((text) => matchesCommand(text, CLAUDE_HOST_COMMANDS));
+
+    // Assert
+    expect(matched).toEqual([true, true, true, true, false, false, false, false]);
+  });
+
+  it('matches nothing when the agent has no host commands (Codex)', () => {
+    expect(matchesCommand('/rc', [])).toBe(false);
   });
 });
 

@@ -23,7 +23,7 @@
     <span class="shrink-0 font-semibold">Question</span>
     {#if item.title}<span class="min-w-0 text-[#aaa]">{item.title}</span>{/if}
     {#if item.decision}
-      <span class="ms-auto shrink-0 {item.decision === 'answered' ? 'text-emerald-400' : 'text-red-400'}">{item.decision}</span>
+      <span class="ms-auto shrink-0 {item.decision === 'answered' ? 'text-emerald-400' : item.decision === 'declined' ? 'text-red-400' : 'text-[#888]'}">{item.decision}</span>
     {/if}
   </div>
   {#each item.questions as question, index}

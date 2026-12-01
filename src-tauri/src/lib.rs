@@ -1057,7 +1057,7 @@ pub fn run() {
             claude_sessions::claude_sessions,
             claude_transfer::claude_session_transfer,
             claude_sandbox::claude_sandbox_status,
-            claude_sandbox::claude_sandbox_disable,
+            claude_sandbox::claude_sandbox_set,
             persistent_session::persistent_sessions,
             persistent_session::persistent_session_stop,
             attachments::save_attachment,

@@ -197,13 +197,13 @@ fn replace_file(path: &Path, content: &[u8]) -> std::io::Result<()> {
     result
 }
 
-// 個人用の設定に sandbox.enabled = false を書く。他のキーは残す。
+// 個人用の設定に sandbox.enabled を書く。他のキーは残す。
 // 書く先は、値の決まり方の 1 (`/sandbox` と同じ)。作業ディレクトリの側 (2) に書いても、1 に値があれば負ける。
 // リポジトリのルートを共有する他のセッション (別のサブディレクトリ、worktree) にも効く。
 //
 // `.claude` や設定ファイルが symlink の時は書かない。リンクの先がリポジトリの外にあると、
 // このディレクトリの sandbox を切り替えたつもりで、別の場所の設定を書き換えることになる
-fn disable(directory: &Path, home: &Path) -> Result<PathBuf, String> {
+fn set_enabled(directory: &Path, home: &Path, enabled: bool) -> Result<PathBuf, String> {
     let path = local_settings_root(&physical(directory), home).join(LOCAL_SETTINGS);
     let claude_directory = path.parent().ok_or_else(|| format!("{} has no parent directory", path.display()))?;
     std::fs::create_dir_all(claude_directory)
@@ -229,7 +229,7 @@ fn disable(directory: &Path, home: &Path) -> Result<PathBuf, String> {
         .or_insert_with(|| serde_json::json!({}))
         .as_object_mut()
         .ok_or_else(|| format!("sandbox is not an object in {}", path.display()))?;
-    sandbox.insert("enabled".to_string(), serde_json::Value::Bool(false));
+    sandbox.insert("enabled".to_string(), serde_json::Value::Bool(enabled));
 
     let output = serde_json::to_string_pretty(&json).map_err(|e| e.to_string())?;
     replace_file(&path, (output + "\n").as_bytes())
@@ -256,13 +256,13 @@ pub async fn claude_sandbox_status(target: Option<String>, cwd: Option<String>) 
     Ok(Some(status(&project_directory, &home)))
 }
 
-// その作業ディレクトリの sandbox を無効にする (同じリポジトリの他のセッションにも効く)。起動済みの claude には、起動し直すまで反映されないことがある
+// その作業ディレクトリの sandbox を有効 / 無効にする (同じリポジトリの他のセッションにも効く)。起動済みの claude には、起動し直すまで反映されないことがある
 #[tauri::command]
-pub async fn claude_sandbox_disable(target: Option<String>, cwd: Option<String>) -> Result<(), String> {
+pub async fn claude_sandbox_set(target: Option<String>, cwd: Option<String>, enabled: bool) -> Result<(), String> {
     let project_directory = local_project_directory(target, cwd)?
         .ok_or("The sandbox setting can only be changed on the local target")?;
     let home = dirs::home_dir().ok_or("Could not determine the home directory")?;
-    disable(&project_directory, &home).map(|_| ())
+    set_enabled(&project_directory, &home, enabled).map(|_| ())
 }
 
 #[cfg(test)]
@@ -429,7 +429,7 @@ mod tests {
         // Act
         let before = status(&link, &home);
         write_enabled(repository.join(LOCAL_SETTINGS), true);
-        let path = disable(&link, &home).unwrap();
+        let path = set_enabled(&link, &home, false).unwrap();
 
         // Assert
         assert!(!before);
@@ -498,7 +498,7 @@ mod tests {
         // Act
         let at_the_worktree_root = status(&worktree, &home);
         let in_a_subdirectory = status(&worktree.join("sub"), &home);
-        let written = disable(&worktree.join("sub"), &home).unwrap();
+        let written = set_enabled(&worktree.join("sub"), &home, false).unwrap();
 
         // Assert
         assert!(!at_the_worktree_root);
@@ -541,7 +541,7 @@ mod tests {
         let from_copied = status(&copied, &home);
         let from_linked = status(&linked, &home);
         let from_outside = status(&outside, &home);
-        let written = disable(&copied, &home).unwrap();
+        let written = set_enabled(&copied, &home, false).unwrap();
 
         // Assert
         assert!(!genuine);
@@ -581,7 +581,7 @@ mod tests {
 
         // Act
         let before = status(&subdirectory, &home);
-        let path = disable(&subdirectory, &home).unwrap();
+        let path = set_enabled(&subdirectory, &home, false).unwrap();
 
         // Assert
         assert!(before);
@@ -600,7 +600,7 @@ mod tests {
         write_enabled(subdirectory.join(PROJECT_SETTINGS), true);
 
         // Act
-        let path = disable(&subdirectory, &home).unwrap();
+        let path = set_enabled(&subdirectory, &home, false).unwrap();
 
         // Assert
         assert_eq!(path, project.join(LOCAL_SETTINGS));
@@ -621,7 +621,7 @@ mod tests {
         write_enabled(home.join(PROJECT_SETTINGS), true);
 
         // Act
-        let path = disable(&worktree, &home).unwrap();
+        let path = set_enabled(&worktree, &home, false).unwrap();
 
         // Assert
         assert_eq!(path, main.join(LOCAL_SETTINGS));
@@ -656,7 +656,7 @@ mod tests {
         .unwrap();
 
         // Act
-        let path = disable(&project, &home).unwrap();
+        let path = set_enabled(&project, &home, false).unwrap();
 
         // Assert
         let json: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
@@ -671,6 +671,21 @@ mod tests {
     }
 
     #[test]
+    fn enable_overrides_a_disabled_setting_and_keeps_other_keys() {
+        // Arrange
+        let (project, home) = fixture("enable");
+        std::fs::write(project.join(LOCAL_SETTINGS), "{\"permissions\":{},\"sandbox\":{\"enabled\":false}}").unwrap();
+
+        // Act
+        let path = set_enabled(&project, &home, true).unwrap();
+
+        // Assert
+        let json: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
+        assert_eq!(json, serde_json::json!({"permissions": {}, "sandbox": {"enabled": true}}));
+        assert!(status(&project, &home));
+    }
+
+    #[test]
     fn disable_creates_the_settings_file_and_directory() {
         // Arrange
         let (project, home) = fixture("create");
@@ -678,7 +693,7 @@ mod tests {
         write_enabled(home.join(PROJECT_SETTINGS), true);
 
         // Act
-        disable(&project, &home).unwrap();
+        set_enabled(&project, &home, false).unwrap();
 
         // Assert
         assert_eq!(read_enabled(&project.join(LOCAL_SETTINGS)), Some(false));
@@ -692,7 +707,7 @@ mod tests {
         std::fs::write(project.join(LOCAL_SETTINGS), "{broken").unwrap();
 
         // Act
-        let result = disable(&project, &home);
+        let result = set_enabled(&project, &home, false);
 
         // Assert
         assert!(result.unwrap_err().starts_with("Failed to parse"));
@@ -713,7 +728,7 @@ mod tests {
         let inode_before = std::fs::metadata(&file).unwrap().ino();
 
         // Act
-        disable(&project, &home).unwrap();
+        set_enabled(&project, &home, false).unwrap();
 
         // Assert
         let metadata = std::fs::metadata(&file).unwrap();
@@ -732,7 +747,7 @@ mod tests {
         std::fs::write(&ordinary, "x").unwrap();
 
         // Act
-        let path = disable(&project, &home).unwrap();
+        let path = set_enabled(&project, &home, false).unwrap();
 
         // Assert
         assert_eq!(
@@ -752,7 +767,7 @@ mod tests {
         std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o444)).unwrap();
 
         // Act
-        let result = disable(&project, &home);
+        let result = set_enabled(&project, &home, false);
 
         // Assert
         assert!(result.is_err());
@@ -799,9 +814,9 @@ mod tests {
         std::os::unix::fs::symlink(&outside, directory_link.join(".claude")).unwrap();
 
         // Act
-        let through_file = disable(&file_link, &home);
-        let through_dangling = disable(&dangling, &home);
-        let through_directory = disable(&directory_link, &home);
+        let through_file = set_enabled(&file_link, &home, false);
+        let through_dangling = set_enabled(&dangling, &home, false);
+        let through_directory = set_enabled(&directory_link, &home, false);
 
         // Assert
         assert!(through_file.is_err());

@@ -21,9 +21,9 @@
   import { COPY_BUTTON_CLASS, handleCopyClick } from '$ai-chat/copy.ts';
   import { clearHighlights, findMatches, paintHighlights, revealRange } from '$lib/chat/find';
   import { openUrl } from '@tauri-apps/plugin-opener';
-  import { commandCompletions, isCommandPrefix, isResumeCommand, withAppCommands } from '$lib/chat/slash-commands';
+  import { commandCompletions, isCommandPrefix, isResumeCommand, matchesCommand, withAppCommands } from '$lib/chat/slash-commands';
   import { attachmentMarker, extensionForMime, imageFiles, isImagePath, quotePath } from '$lib/chat/attachments';
-  import type { ChatHost, ChatProtocol, Item, ModelChoice, NoteLevel, PermissionDecision, PermissionItem, QuestionItem, SessionInfo, SessionSummary, SlashCommand } from '$ai-chat/types.ts';
+  import type { ChatHost, ChatProtocol, Item, ModelChoice, NoteLevel, PermissionDecision, PermissionItem, QuestionItem, RemoteControlState, SessionInfo, SessionSummary, SlashCommand } from '$ai-chat/types.ts';
 
   type Props = {
     active: boolean;
@@ -121,6 +121,15 @@
   let sandbox = $state<boolean | null>(null);
   // sandbox の設定を書いている間。この間にもう一度押されても、設定の書き込みと起動し直しを重ねない
   let sandboxChanging = $state(false);
+  // Remote Control (/remote-control) の状態。繋いでいない時は null
+  let remoteControl = $state<RemoteControlState | null>(null);
+  // Claude Code の権限のモード (plan のバッヂに使う)
+  let permissionMode = $state<string | null>(null);
+  // 行っている途中のアプリ側のコマンド (/plan など) の数。この間に送った指示は列に積み、済んでから送る
+  // (/plan の前に、plan のつもりの指示を前のモードで送らない)
+  let commandsRunning = $state(0);
+  // sandbox の状態の読み出しの通し番号。切り替えの前に始まった読み出しの結果で、切り替えた値を上書きしない
+  let sandboxRead = 0;
   // 続きから始められる過去のセッション。会話が始まるまで、一覧を画面に出す
   let pastSessions = $state<SessionSummary[]>([]);
   // このタブが繋いでいる (繋いでいた) 永続セッションの ID。接続先のディレクトリ名
@@ -164,10 +173,12 @@
     untrack(() => onActivity?.());
   });
   const activityText = $derived(stopping ? 'Stopping…' : `${agentLabel} is working…`);
+  // 会話が始まったか。注記とアプリの側で行ったコマンド (/status など) だけなら、まだ始まっていない
+  const startsConversation = (item: Item) => item.kind !== 'note' && item.kind !== 'command';
   const showPastSessions = $derived(
-    pastSessions.length > 0 && (sessionPickerOpen || !items.some((item) => item.kind !== 'note')),
+    pastSessions.length > 0 && (sessionPickerOpen || !items.some(startsConversation)),
   );
-  const showRunningSessions = $derived(runningSessions.length > 0 && !items.some((item) => item.kind !== 'note'));
+  const showRunningSessions = $derived(runningSessions.length > 0 && !items.some(startsConversation));
   let logElement: HTMLDivElement;
   let findInput = $state<HTMLInputElement>();
   let editorElement: HTMLDivElement;
@@ -294,7 +305,7 @@
         reportedCwd = cwd ?? '';
         setTitle(cwd);
       },
-      setCommands: (value) => current() && (commands = withAppCommands(value)),
+      setCommands: (value) => current() && (commands = withAppCommands([...(protocol?.hostCommands ?? []), ...value])),
       // 一覧に無いモデルを選んでいても、選択はそのままにする (次の起動で --model に渡る)
       setModels: (value) => current() && value.length > 0 && (models = value),
       clear: () => {
@@ -312,6 +323,22 @@
         note(text, 'error');
         endStopping();
       },
+      setRemoteControl: (value) => {
+        if (!current()) return;
+        remoteControl = value;
+        // Remote Control で他の端末から続けるつもりの永続セッションを、タブを閉じた時に未使用として終わらせない
+        // (claude.ai から送られたメッセージは in.jsonl に残らないので、接続先の未使用の判定では分からない)
+        if (value) persistentFresh = false;
+      },
+      setPermissionMode: (value) => current() && (permissionMode = value),
+      // リモートの接続先の設定ファイルは書けない (/sandbox は表示だけにする)
+      ...(remote
+        ? {}
+        : {
+            setSandbox: async (enabled: boolean) => {
+              if (current()) await changeSandbox(enabled);
+            },
+          }),
     };
   }
 
@@ -365,7 +392,8 @@
       const nextPersistentId = persistent ? (attach ?? crypto.randomUUID()) : null;
       if (persistentId && persistentId !== nextPersistentId && !persistentEnded) {
         const previous = persistentId;
-        const result = await stopPersistent(previous, !(end && wasConnected));
+        // Remote Control を繋いだものは、他の端末で使っているかもしれないので残す (End と一覧の ✕ では終わらせる)
+        const result = remoteControl && !(end && wasConnected) ? 'kept' : await stopPersistent(previous, !(end && wasConnected));
         // 終わらせられなかった時は、新しく始めない (今のセッションに Reconnect / End で戻れるように残す)
         if (result === null || destroyed) return;
         // 画面はこの後で空にするので、起動し終えてから出す
@@ -389,6 +417,10 @@
       sessionPickerOpen = false;
       // 前のプロセスが報告したコマンド (作業ディレクトリごとのスキルを含む) を、新しいプロセスの報告が届くまで残さない
       commands = withAppCommands([]);
+      remoteControl = null;
+      permissionMode = null;
+      // 前のプロセスのコマンドは、終わっても数えない (dispatch が processId で見分ける)
+      commandsRunning = 0;
       processResume = resume;
       // 前のプロセスが報告した作業ディレクトリを、サブターミナルの cwd に使わせない
       reportedCwd = '';
@@ -400,6 +432,7 @@
         readClaudeSessions: (sessionId) => invoke<string>('claude_sessions', { target, cwd, sessionId }),
         persistent,
       });
+      commands = withAppCommands(protocol.hostCommands ?? []);
       const startedProtocol = protocol;
 
       const started = await invoke<{ cwd: string | null }>('agent_start', {
@@ -523,7 +556,8 @@
     const sessionId = movableSessionId;
     // 添付を待って送ろうとしている間 (sending) も移さない。待ち終えた送信が、写した後の元のプロセスに届いてしまう
     // 貼り付け / ドロップした画像を取り込んでいる間 (pendingBatches) も移さない。取り込み終えた印が、写した後の消えるタブに入ってしまう
-    if (!sessionId || !moveTarget || moving || busy || starting || sending || pendingBatches > 0) return;
+    // sandbox を切り替えている間 (sandboxChanging) も移さない。切り替えの起動し直しが、移している間は行われずに終わる
+    if (!sessionId || !moveTarget || moving || busy || starting || sending || pendingBatches > 0 || sandboxChanging) return;
     moving = true;
     moveError = '';
     const from = { target, cwd: processCwd };
@@ -608,25 +642,49 @@
   async function refreshSandbox() {
     if (agent !== 'claude' || remote) return;
     const id = processId;
+    const read = ++sandboxRead;
     try {
       const enabled = await invoke<boolean | null>('claude_sandbox_status', { target, cwd: processCwd || null });
-      if (id === processId) sandbox = enabled;
+      if (id === processId && read === sandboxRead) sandbox = enabled;
     } catch (e) {
       console.error('Failed to read the sandbox setting:', e);
     }
   }
 
-  // sandbox を無効にする。起動済みの claude が設定の変更を拾うとは限らないので、同じセッションの続きとして起動し直す
-  // (まだ会話が無ければ、新しいセッションとして起動し直す)
-  async function disableSandbox() {
-    if (starting || busy || sandboxChanging) return;
+  // sandbox を有効 / 無効にする (ヘッダーの Sandbox と /sandbox on / off)。起動済みの claude が設定の変更を拾うとは限らないので、
+  // 同じセッションの続きとして起動し直す (まだ会話が無ければ、新しいセッションとして起動し直す)
+  async function changeSandbox(enabled: boolean) {
+    // 断った時は列を保留にする (sandbox を切り替えたつもりで溜めた指示を、切り替えずに送らない)
+    const refuse = (text: string) => {
+      note(text, 'error');
+      holdQueue();
+    };
+    if (remote) return refuse('The sandbox setting can only be changed on the local target');
+    // /sandbox on / off は応答の途中でも送れる。起動し直すと実行中のターンが止まるので断る
+    if (starting || busy || sandboxChanging || moving) return refuse('Wait until the response finishes to change the sandbox');
+    // 起動し直すと Remote Control も切れる。別の端末から始めたターンは busy にならないので、ここで止めてしまうこともある
+    if (remoteControl) return refuse('Disconnect Remote Control (/remote-control off) before changing the sandbox');
     sandboxChanging = true;
     try {
-      await invoke('claude_sandbox_disable', { target, cwd: processCwd || null });
+      // 表示中の値は、外のツールが書き換えた後も古いままのことがあるので、読み直してから「既にそう」と判断する
+      const current = await invoke<boolean | null>('claude_sandbox_status', { target, cwd: processCwd || null });
+      if (current === enabled) {
+        sandboxRead++;
+        sandbox = current;
+        note(`The sandbox is already ${enabled ? 'enabled' : 'disabled'}`);
+        return;
+      }
+      await invoke('claude_sandbox_set', { target, cwd: processCwd || null, enabled });
+      // 起動し直した後の読み直しを待たずに反映する (その間の /sandbox on / off を、古い値で「既にそう」と断らない)
+      sandboxRead++;
+      sandbox = enabled;
       cwdInput = processCwd;
       await startSession(session?.sessionId || processResume);
+      // startSession が起動し直さずに戻った時 (起動の途中など) も、切り替える前のプロセスへ溜めた指示を送らない
+      holdQueue();
     } catch (e) {
-      note(String(e), 'error');
+      // 書けなかった時も、切り替えたつもりで溜めた指示を送らない
+      refuse(String(e));
     } finally {
       sandboxChanging = false;
     }
@@ -695,6 +753,9 @@
     // Stop の前に書いた指示なら保留のまま) で扱う
     const pressedBusy = busy;
     const pressedHold = holdSerial;
+    // 押した時にコマンド (/plan など) や sandbox の切り替えを行っていたら、添付を待つ間にそれが済んでも列に積む
+    // (失敗していれば保留のまま)
+    const pressedCommand = commandsRunning > 0 || sandboxChanging;
     // 添付の途中なら、印が入ってから送る (画像なしで送った後に印だけ残らないように)。
     // 待っている間に次の添付が来ることがあるので、無くなるまで待つ。その間は入力欄を閉じ、打った文字が今の送信に混ざらないようにする
     if (pendingBatches > 0) {
@@ -711,9 +772,15 @@
     // コマンド名を打ち切って送ると、補完の候補が開いたまま残り、入力欄を空にした時に全ての候補で開き直る
     editor.completer?.detach();
     editor.setValue('', -1);
+    // アプリの側で行うコマンド (/remote-control など) は、エージェントの応答を待たないので列に積まずにすぐ行う
+    if (matchesCommand(text, protocol.hostCommands ?? [])) {
+      await dispatch(text, true);
+      return;
+    }
     // 応答待ちの間は列に積む。添付を待つ間に応答が終わっていても、送られる前の列があればその後ろに積む
     // (直接送ると、先に積んだ指示を追い越す)。保留中の列は、直接の送信が再開の合図なので追い越してよい
-    if (pressedBusy || busy || (queue.length > 0 && !queueHeld)) {
+    // sandbox の設定を書いている間に送ると、書き終えた後の起動し直しでそのターンが止まるので、列に積む
+    if (pressedBusy || pressedCommand || busy || sandboxChanging || commandsRunning > 0 || (queue.length > 0 && !queueHeld)) {
       // 空の列に積む時は、前の Stop / Restart の保留を引きずらない
       // (保留は Stop の時点で溜まっていた指示のためのもの。Stop してから打った指示は、止まり次第送ってよい)。
       // 押した後に Stop された指示は、Stop の前に書いたものなので保留のままにする
@@ -736,6 +803,20 @@
       await openSessionPicker(typed);
       return;
     }
+    // コマンドと結果はプロトコルが command の項目として並べる (user の項目にすると、応答の途中のターンを区切ってしまう)
+    if (protocol.runCommand && matchesCommand(text, protocol.hostCommands ?? [])) {
+      followBottom = true;
+      const id = processId;
+      commandsRunning++;
+      try {
+        const result = await protocol.runCommand(text);
+        // 失敗したら、待つ間に溜めた指示を自動では送らない (Resume で送る)
+        if (result && !result.ok && id === processId) holdQueue();
+      } finally {
+        if (id === processId) commandsRunning--;
+      }
+      return;
+    }
     sessionPickerOpen = false;
     sessionPickerRequest++;
     turnSerial++;
@@ -749,7 +830,7 @@
 
   // エージェントが受け付けられる状態になったら、列の先頭を送る。送ると busy になるので、次は応答が終わってから
   $effect(() => {
-    if (moving || !canDispatch({ queued: queue.length, held: queueHeld, busy, ready, running, starting })) return;
+    if (moving || sandboxChanging || commandsRunning > 0 || !canDispatch({ queued: queue.length, held: queueHeld, busy, ready, running, starting })) return;
     const text = takeNext(queue);
     if (text) untrack(() => dispatch(text));
   });
@@ -1285,11 +1366,24 @@
           class="shrink-0 px-1.5 py-0.5 rounded bg-[#3c82dc] hover:bg-[#5a98e6] text-[#111] disabled:opacity-60"
           title="Sandbox is enabled. Click to disable it (inside a Git repository this applies to the whole repository; the session restarts and continues)"
           disabled={starting || busy || sandboxChanging || moving}
-          onclick={disableSandbox}
+          onclick={() => changeSandbox(false)}
           data-annotate="sandbox-status"
         >Sandbox</button>
       {:else if sandbox === false}
         <span class="shrink-0 px-1.5 py-0.5 rounded bg-[#c83228] text-white" title="Sandbox is disabled for this directory" data-annotate="sandbox-status">No Sandbox</span>
+      {/if}
+      {#if permissionMode === 'plan'}
+        <span class="shrink-0 px-1.5 py-0.5 rounded bg-[#4a3a8a] text-white" title="Plan mode. Send /plan off to leave it" data-annotate="plan-mode">Plan</span>
+      {/if}
+      {#if remoteControl}
+        <button
+          type="button"
+          class="shrink-0 px-1.5 py-0.5 rounded bg-[#2f7d5a] hover:bg-[#3a9670] text-white disabled:opacity-60"
+          title={remoteControl.url ? `Remote Control (${remoteControl.state}). Click to open ${remoteControl.url}. Send /remote-control off to disconnect` : `Remote Control (${remoteControl.state})`}
+          disabled={!remoteControl.url}
+          onclick={() => remoteControl?.url && openUrl(remoteControl.url)}
+          data-annotate="remote-control"
+        >RC</button>
       {/if}
       <!-- バッジはラベルの外に置く。中に置くと、ラベルのどこをクリックしても Sandbox のボタンが押される -->
       <label class="flex items-center gap-1 min-w-0 flex-1">
@@ -1321,7 +1415,7 @@
         type="button"
         class="px-3 py-1 rounded bg-[#333] hover:bg-[#444] text-[#eee] disabled:opacity-40"
         title="Move this session to another target or directory and continue it there"
-        disabled={starting || busy || moving || sending || pendingBatches > 0}
+        disabled={starting || busy || moving || sending || pendingBatches > 0 || sandboxChanging}
         onclick={() => (moveOpen ? (moveOpen = false) : openMove())}
         data-annotate="move-session"
       >Move…</button>
@@ -1381,7 +1475,7 @@
       <button
         type="button"
         class="px-3 py-1 rounded bg-[#3c82dc] hover:bg-[#5a98e6] text-[#111] disabled:opacity-40"
-        disabled={!moveTarget || moving || busy || starting || sending || pendingBatches > 0}
+        disabled={!moveTarget || moving || busy || starting || sending || pendingBatches > 0 || sandboxChanging}
         onclick={moveSession}
       >{moving ? 'Moving…' : 'Move'}</button>
       <button type="button" class="px-2 py-1 rounded hover:bg-[#333] text-[#aaa]" disabled={moving} onclick={() => (moveOpen = false)}>Cancel</button>
@@ -1475,7 +1569,7 @@
               <span class="shrink-0 font-semibold">Permission: {item.toolName}</span>
               <span class="min-w-0 line-clamp-3 wrap-anywhere font-mono text-[#aaa]">{item.description || summarizeInput(item.toolName, item.input)}</span>
               {#if item.decision}
-                <span class="ms-auto shrink-0 {item.decision === 'allow' ? 'text-emerald-400' : 'text-red-400'}">{item.decision === 'allow' ? 'allowed' : 'denied'}</span>
+                <span class="ms-auto shrink-0 {item.decision === 'allow' ? 'text-emerald-400' : item.decision === 'deny' ? 'text-red-400' : 'text-[#888]'}">{item.decision === 'allow' ? 'allowed' : item.decision === 'deny' ? 'denied' : 'cancelled'}</span>
               {:else}
                 <div class="ms-auto flex gap-2 shrink-0">
                   <button type="button" class="px-3 py-1 rounded bg-emerald-700 hover:bg-emerald-600 text-white" onclick={() => respondPermission(item, 'allow')}>Allow</button>
@@ -1496,6 +1590,13 @@
           </div>
         {:else if item.kind === 'note'}
           <div class="text-xs font-mono {item.level === 'error' ? 'text-red-400' : 'text-[#777]'}">{item.text}</div>
+        {:else if item.kind === 'command'}
+          <div class="rounded border border-[#3a3a3a] bg-[#1b1b1b] px-3 py-2 text-xs" data-annotate="command-result">
+            <div class="font-mono text-[#9ab]">{item.command}{item.output === null ? ' …' : ''}</div>
+            {#if item.output}
+              <Markdown text={item.output} class="mt-1 leading-relaxed" onRender={() => scrollToBottom()} />
+            {/if}
+          </div>
         {/if}
       {/each}
       {#if showActivity}
