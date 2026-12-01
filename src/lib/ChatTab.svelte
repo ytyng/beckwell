@@ -664,12 +664,16 @@
     if (starting || busy || sandboxChanging || moving) return refuse('Wait until the response finishes to change the sandbox');
     // 起動し直すと Remote Control も切れる。別の端末から始めたターンは busy にならないので、ここで止めてしまうこともある
     if (remoteControl) return refuse('Disconnect Remote Control (/remote-control off) before changing the sandbox');
-    if (sandbox === enabled) {
-      note(`The sandbox is already ${enabled ? 'enabled' : 'disabled'}`);
-      return;
-    }
     sandboxChanging = true;
     try {
+      // 表示中の値は、外のツールが書き換えた後も古いままのことがあるので、読み直してから「既にそう」と判断する
+      const current = await invoke<boolean | null>('claude_sandbox_status', { target, cwd: processCwd || null });
+      if (current === enabled) {
+        sandboxRead++;
+        sandbox = current;
+        note(`The sandbox is already ${enabled ? 'enabled' : 'disabled'}`);
+        return;
+      }
       await invoke('claude_sandbox_set', { target, cwd: processCwd || null, enabled });
       // 起動し直した後の読み直しを待たずに反映する (その間の /sandbox on / off を、古い値で「既にそう」と断らない)
       sandboxRead++;
