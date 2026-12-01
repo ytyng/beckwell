@@ -20,6 +20,7 @@
   import type { ChatAgent } from '$lib/chat';
   import { draftStorageKey, DRAFT_STORAGE_KEY, emptyDraftStore, hasDraft, loadDraftStore, newDraftId, pushClosedDraft, reconcileDrafts, saveDraftStore, serializeDraftStore, takeClosedDraft, withOpenDrafts, type DraftStore } from '$lib/chat/drafts';
   import type { TransferNote } from '$lib/chat/transfer';
+  import { toSavedSessionSummaries, withSavedSessionSummary, type SavedSessionSummary } from '$lib/chat/session-summaries';
 
   // launcher: 何を開くかを選ぶ画面 / chat: Claude Code と JSON でやりとりするチャット / terminal: xterm のシェル
   type TabKind = 'launcher' | 'chat' | 'terminal';
@@ -80,6 +81,9 @@
   // 隠している間は、要約はタブのホバーの説明に出す
   let summaryBar = $state(false);
   let summarizer: TabSummarizer | null = null;
+  // チャットタブに付いたタブ名と要約を、セッション ID ごとに覚えたもの (session-summaries.json)。
+  // 続きから始めるセッションの一覧に出す。tabSummary を無効にした後も、前に覚えたものは出す
+  let sessionSummaries = $state.raw(new Map<string, SavedSessionSummary>());
   // 開き直すためのタブの状態 (tab-state.ts)。変わるたびに間引いて書く。保存したタブを開き直している途中は書かない
   const saver = new SaveScheduler(saveTabState);
   // 設定の restoreTabs。無効なら読まないだけでなく書きもしない (前に書いた tabs.json を残す)
@@ -198,7 +202,7 @@
     if (!ready) return;
     const id = nextTabId++;
     addTab({ id, title: target === LOCAL_TARGET ? `Chat ${id}` : target, kind: 'chat', target, agent, presetMessage, cwd, resume, attach, notes, model, persistent, draftId }, replaceId);
-    summarizer?.track(id, () => chatTabs[id]?.summaryText() ?? '', () => !(chatTabs[id]?.isBusy() ?? false));
+    summarizer?.track(id, () => chatTabs[id]?.summaryText() ?? '', () => !(chatTabs[id]?.isBusy() ?? false), () => chatTabs[id]?.sessionKey() ?? null);
     return id;
   }
 
@@ -407,6 +411,11 @@
         if (!tab) return;
         if (result.title) tab.autoTitle = result.title;
         tab.summary = result.summary;
+        // セッション ID は中身を取った時点のもの (生成を待つ間の /clear や別のセッションへの切り替えで取り違えない)
+        if (!result.error && result.key) {
+          sessionSummaries = withSavedSessionSummary(sessionSummaries, result.key, result, Date.now() / 1000);
+          invoke('session_summary_save', { sessionId: result.key, title: result.title ?? '', summary: result.summary }).catch((e) => console.warn('session summary:', e));
+        }
       },
       onError: (error) => console.warn('tab summary:', error),
     });
@@ -779,6 +788,11 @@
     const cliRequests = await invoke<CliTabRequest[]>('take_cli_requests');
     // タブを開く前に読む (開いたタブから追跡する)。読めなければ無効のまま
     const tabSummary = await invoke<TabSummaryConfig>('get_tab_summary_config').catch(() => null);
+    // 待たない (一覧は過去のセッションを読み終えてから出るので、たいていそれより先に届く)。届く前に覚えたものを優先する
+    invoke<Record<string, SavedSessionSummary>>('session_summaries_load').then(
+      (loaded) => (sessionSummaries = new Map([...toSavedSessionSummaries(loaded), ...sessionSummaries])),
+      (e) => console.warn('session summaries:', e),
+    );
     if (destroyed) return;
     if (tabSummary) setupSummarizer(tabSummary);
     // 前回の起動で開いていたチャットタブの下書き (chat/drafts.ts の open) を、開き直すタブに戻す。tabs.json より
@@ -999,6 +1013,7 @@
             {summaryBar}
             summaryAvailable={summaryConfig?.enabled ?? false}
             onToggleSummaryBar={() => (summaryBar = !summaryBar)}
+            {sessionSummaries}
           />
         {/if}
       {/each}

@@ -31,8 +31,8 @@ export type SummarizerOptions = {
   idleMs?: number;
   // Rust の tab_summary_generate
   generate: (content: string, otherTitles: string[]) => Promise<TabSummary>;
-  // 生成した名前と要約 (失敗した時は error に理由) を反映する
-  apply: (id: number, result: { title?: string; summary: string; error?: boolean }) => void;
+  // 生成した名前と要約 (失敗した時は error に理由) を反映する。key は中身を取った時点の track の key
+  apply: (id: number, result: { title?: string; summary: string; error?: boolean; key?: string | null }) => void;
   // 今タブに出ている名前
   title: (id: number) => string;
   now?: () => number;
@@ -45,9 +45,12 @@ type Tracked = {
   text: () => string;
   // 送ってよい状態か (チャットタブは応答の途中は送らない。応答が終わると touch される)
   quiet: () => boolean;
+  // 中身が何の要約か (チャットタブのセッション ID)。生成を待つ間に別のセッションへ替わることがあるので、中身と同時に取る
+  key: () => string | null;
   dirty: boolean;
   // 前回送った時刻 (ms)。0 は未送信
   lastRun: number;
+  // 前回送ったもの (key と中身)
   lastContent: string;
   timer: unknown;
 };
@@ -70,9 +73,9 @@ export class TabSummarizer {
   }
 
   // タブを追跡し始める。text はその時点の最近の中身を返す。quiet が false の間は送らない
-  track(id: number, text: () => string, quiet: () => boolean = () => true) {
+  track(id: number, text: () => string, quiet: () => boolean = () => true, key: () => string | null = () => null) {
     if (this.disposed || this.tabs.has(id)) return;
-    this.tabs.set(id, { text, quiet, dirty: false, lastRun: 0, lastContent: '', timer: undefined });
+    this.tabs.set(id, { text, quiet, key, dirty: false, lastRun: 0, lastContent: '', timer: undefined });
   }
 
   untrack(id: number) {
@@ -138,15 +141,18 @@ export class TabSummarizer {
   private async run(id: number, tab: Tracked) {
     tab.dirty = false;
     const content = tab.text().trim();
-    if (!content || content === tab.lastContent) return;
+    const key = tab.key();
+    // 同じ文字でも別のセッションなら送る (そのセッションの要約として覚えるため)
+    const sent = `${key ?? ''}\n${content}`;
+    if (!content || sent === tab.lastContent) return;
     tab.lastRun = this.now();
-    tab.lastContent = content;
+    tab.lastContent = sent;
     const otherTitles = [...this.tabs.keys()].filter((other) => other !== id).map((other) => this.options.title(other));
     try {
       const result = await this.options.generate(content, otherTitles);
       // 待っている間にタブが閉じられていたら捨てる
       if (this.tabs.get(id) !== tab) return;
-      this.options.apply(id, { title: result.title, summary: result.summary });
+      this.options.apply(id, { title: result.title, summary: result.summary, key });
     } catch (error) {
       if (this.tabs.get(id) !== tab) return;
       // 同じ中身でも次の変化の後に送り直す (ログインし直した・設定を直した後に、失敗の表示が残り続けないように)

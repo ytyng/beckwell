@@ -1,0 +1,32 @@
+import { describe, expect, it } from 'vitest';
+import { toSavedSessionSummaries, withSavedSessionSummary } from './session-summaries';
+
+describe('session summaries', () => {
+  it('reads the loaded record into a map, including keys that are names of Object properties', () => {
+    // Arrange
+    const record = JSON.parse('{"a":{"title":"t","summary":"s","updatedAt":1},"constructor":{"title":"c","summary":"","updatedAt":2}}');
+
+    // Act
+    const map = toSavedSessionSummaries(record);
+
+    // Assert
+    expect(map.get('a')).toEqual({ title: 't', summary: 's', updatedAt: 1 });
+    expect(map.get('constructor')?.title).toBe('c');
+    expect(map.get('toString')).toBeUndefined();
+    expect(toSavedSessionSummaries(null).size).toBe(0);
+  });
+
+  it('replaces one entry in a new map and keeps the previous name when none is given', () => {
+    // Arrange
+    const before = toSavedSessionSummaries({ a: { title: '名前', summary: 'old', updatedAt: 1 }, b: { title: 'b', summary: 'b', updatedAt: 1 } });
+
+    // Act
+    const after = withSavedSessionSummary(before, 'a', { summary: ' new ' }, 9);
+
+    // Assert
+    expect(after).not.toBe(before);
+    expect(after.get('a')).toEqual({ title: '名前', summary: 'new', updatedAt: 9 });
+    expect(after.get('b')).toEqual(before.get('b'));
+    expect(before.get('a')?.summary).toBe('old');
+  });
+});

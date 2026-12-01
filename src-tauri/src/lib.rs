@@ -17,6 +17,7 @@ mod claude_transfer;
 mod config_override;
 mod crash_log;
 mod persistent_session;
+mod session_summaries;
 mod settings;
 mod tab_state;
 mod tab_summary;
@@ -1043,6 +1044,8 @@ pub fn run() {
             get_startup_settings,
             tab_state::tab_state_load,
             tab_state::tab_state_save,
+            session_summaries::session_summaries_load,
+            session_summaries::session_summary_save,
             get_tab_summary_config,
             tab_summary_generate,
             cli::take_cli_requests,
