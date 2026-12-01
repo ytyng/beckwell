@@ -3,6 +3,7 @@ import { flushSync, mount, unmount } from 'svelte';
 import { describe, expect, it, vi } from 'vitest';
 import SessionPicker from './SessionPicker.svelte';
 import type { SessionSummary } from '$ai-chat/types.ts';
+import type { SavedSessionSummaries } from './session-summaries';
 
 const SESSIONS: SessionSummary[] = [
   { id: 'dead1234-0000-4000-8000-000000000001', title: 'Fix the login form', updatedAt: 300 },
@@ -10,17 +11,17 @@ const SESSIONS: SessionSummary[] = [
   { id: 'ffee0011-2222-4222-8222-000000000003', title: '', updatedAt: null },
 ];
 
-function mountPicker(options: { disabled?: boolean } = {}) {
+function mountPicker(options: { disabled?: boolean; summaries?: SavedSessionSummaries } = {}) {
   const target = document.createElement('div');
   // フォーカスは、文書に繋がっている要素にしか移せない
   document.body.appendChild(target);
   const handlers = { onResume: vi.fn(), onLeave: vi.fn() };
-  const props = $state({ sessions: SESSIONS, disabled: options.disabled ?? false, ...handlers });
+  const props = $state({ sessions: SESSIONS, summaries: options.summaries, disabled: options.disabled ?? false, ...handlers });
   const component = mount(SessionPicker, { target, props });
   flushSync();
   const input = target.querySelector('input') as HTMLInputElement;
   const rows = () => Array.from(target.querySelectorAll('button'));
-  const titles = () => rows().map((row) => row.querySelector('span')?.textContent);
+  const titles = () => rows().map((row) => row.querySelector('[data-annotate="past-session-title"]')?.textContent);
   const type = (value: string) => {
     input.value = value;
     input.dispatchEvent(new Event('input', { bubbles: true }));
@@ -326,6 +327,80 @@ describe('SessionPicker.svelte', () => {
 
     // Assert
     expect(current()).toBe(1);
+    expect(handlers.onResume).toHaveBeenCalledExactlyOnceWith('0a1b2c3d-1111-4111-8111-000000000002');
+    destroy();
+  });
+
+  it('shows the saved tab name instead of the title, with the summary under it and the title as the tooltip', () => {
+    // Arrange
+    const summaries = new Map([['dead1234-0000-4000-8000-000000000001', { title: 'ログイン修正', summary: 'ログインフォームの検証を直した', updatedAt: 1 }]]);
+
+    // Act
+    const { target, titles, destroy } = mountPicker({ summaries });
+
+    // Assert
+    expect(titles()).toEqual(['ログイン修正', 'タブの復元を追加する', '(untitled)']);
+    const summaryRows = Array.from(target.querySelectorAll('[data-annotate="past-session-summary"]'));
+    expect(summaryRows.map((row) => row.textContent)).toEqual(['ログインフォームの検証を直した']);
+    expect(target.querySelector('[data-annotate="past-session-title"]')?.getAttribute('title')).toBe('Fix the login form');
+    destroy();
+  });
+
+  it('keeps the title when only a summary was saved', () => {
+    // Arrange
+    const summaries = new Map([['0a1b2c3d-1111-4111-8111-000000000002', { title: '', summary: '復元の作業', updatedAt: 1 }]]);
+
+    // Act
+    const { titles, target, destroy } = mountPicker({ summaries });
+
+    // Assert
+    expect(titles()[1]).toBe('タブの復元を追加する');
+    expect(target.querySelectorAll('[data-annotate="past-session-title"]')[1].hasAttribute('title')).toBe(false);
+    destroy();
+  });
+
+  it('filters by the saved summary', () => {
+    // Arrange
+    const summaries = new Map([['ffee0011-2222-4222-8222-000000000003', { title: 'ケーブル購入報告', summary: 'USB ケーブル', updatedAt: 1 }]]);
+    const { titles, type, destroy } = mountPicker({ summaries });
+
+    // Act
+    type('usb');
+
+    // Assert
+    expect(titles()).toEqual(['ケーブル購入報告']);
+    destroy();
+  });
+
+  it('keeps the selected session when a summary arriving during the filter adds a match above it', () => {
+    // Arrange
+    const { input, props, press, type, handlers, destroy } = mountPicker({ summaries: new Map() });
+    input.focus();
+    type('復元');
+    press('ArrowDown');
+
+    // Act: 上の行のセッションに、絞り込みの語を含む要約が届く
+    props.summaries = new Map([['dead1234-0000-4000-8000-000000000001', { title: '復元の調査', summary: '', updatedAt: 1 }]]);
+    flushSync();
+    press('Enter');
+
+    // Assert
+    expect(handlers.onResume).toHaveBeenCalledExactlyOnceWith('0a1b2c3d-1111-4111-8111-000000000002');
+    destroy();
+  });
+
+  it('keeps the first match selected without the arrow keys when a summary adds a match above it', () => {
+    // Arrange
+    const { input, props, press, type, handlers, destroy } = mountPicker({ summaries: new Map() });
+    input.focus();
+    type('復元');
+
+    // Act
+    props.summaries = new Map([['dead1234-0000-4000-8000-000000000001', { title: '復元の調査', summary: '', updatedAt: 1 }]]);
+    flushSync();
+    press('Enter');
+
+    // Assert
     expect(handlers.onResume).toHaveBeenCalledExactlyOnceWith('0a1b2c3d-1111-4111-8111-000000000002');
     destroy();
   });

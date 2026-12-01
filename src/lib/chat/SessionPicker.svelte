@@ -3,17 +3,23 @@
   import { formatAge } from './index';
   import { filterSessions } from './session-filter';
   import type { SessionSummary } from '$ai-chat/types.ts';
+  import type { SavedSessionSummaries } from './session-summaries';
 
   type Props = {
     sessions: SessionSummary[];
+    // チャットタブで付いたタブ名と要約 (セッション ID ごと)。あれば記録の題の代わりに出す
+    summaries?: SavedSessionSummaries;
     disabled: boolean;
     onResume: (id: string) => void;
     // 絞り込みの欄が空の時の Esc (親がメッセージの入力欄へフォーカスを戻す)
     onLeave: () => void;
   };
-  let { sessions, disabled, onResume, onLeave }: Props = $props();
+  let { sessions, summaries = new Map(), disabled, onResume, onLeave }: Props = $props();
 
   let query = $state('');
+  // キーで選んでいる行。行番号ではなく ID で持つ (絞り込み中に要約が届いて一致が増えると、同じ行番号が別のセッションを指す)
+  let activeId = $state<string | null>(null);
+  // 選んでいた行が一覧から消えた時に、近い位置に残すための行番号
   let activeIndex = $state(0);
   let focused = $state(false);
   let lockedHeight = $state<number | null>(null);
@@ -21,9 +27,12 @@
   let listElement = $state<HTMLDivElement>();
 
   const filtering = $derived(query.trim() !== '');
-  const matches = $derived(filterSessions(sessions, query));
-  // 一覧が読み直されて行が減っても、無い行を指さない
-  const current = $derived(Math.min(activeIndex, matches.length - 1));
+  const matches = $derived(filterSessions(sessions, query, summaries));
+  // 選んでいた行が消えたら (一覧が読み直されて行が減った時など)、同じ位置か末尾の行を指す
+  const current = $derived.by(() => {
+    const index = activeId === null ? -1 : matches.findIndex((match) => match.session.id === activeId);
+    return index !== -1 ? index : Math.min(activeIndex, matches.length - 1);
+  });
 
   export function focusFilter() {
     filterInput?.focus();
@@ -35,6 +44,8 @@
     if (!value.trim()) lockedHeight = null;
     else if (!filtering) lockedHeight = listElement?.offsetHeight ?? null;
     query = value;
+    // 矢印キーを押さずに Enter を押す時も、選んでいる先頭の行を ID で押さえる
+    activeId = filterSessions(sessions, value, summaries)[0]?.session.id ?? null;
     activeIndex = 0;
     if (listElement) listElement.scrollTop = 0;
   }
@@ -53,6 +64,7 @@
   function move(delta: number) {
     if (matches.length === 0) return;
     activeIndex = Math.max(0, Math.min(matches.length - 1, current + delta));
+    activeId = matches[activeIndex].session.id;
     reveal(activeIndex);
   }
 
@@ -107,16 +119,24 @@
   </div>
   <div bind:this={listElement} class="max-h-72 overflow-y-auto" style:min-height={lockedHeight === null ? undefined : `${lockedHeight}px`}>
     {#each matches as { session, byId }, index (session.id)}
+      {@const saved = summaries.get(session.id)}
+      {@const title = saved?.title || session.title}
       <!-- キーで選んでいる行は、絞り込みの欄にフォーカスがある間だけ見せる (起動時に出る一覧で、先頭が選ばれて見えないように) -->
       <button
         type="button"
-        class="flex w-full items-center gap-3 px-3 py-1.5 text-left hover:bg-[#2a2a2a] disabled:opacity-40 {focused && index === current ? 'bg-[#2a2a2a]' : ''}"
+        class="flex w-full items-start gap-3 px-3 py-1.5 text-left hover:bg-[#2a2a2a] disabled:opacity-40 {focused && index === current ? 'bg-[#2a2a2a]' : ''}"
         data-index={index}
         aria-current={focused && index === current ? 'true' : undefined}
         {disabled}
         onclick={() => onResume(session.id)}
       >
-        <span class="flex-1 min-w-0 truncate {session.title ? '' : 'text-[#777]'}">{session.title || '(untitled)'}</span>
+        <span class="flex-1 min-w-0">
+          <!-- タブ名を出している時は、記録の題 (最後の指示など) をホバーで見せる -->
+          <span class="block truncate {title ? '' : 'text-[#777]'}" data-annotate="past-session-title" title={saved?.title && session.title ? session.title : undefined}>{title || '(untitled)'}</span>
+          {#if saved?.summary}
+            <span class="block line-clamp-2 wrap-anywhere text-[11px] leading-4 text-[#8a8a8a]" data-annotate="past-session-summary">{saved.summary}</span>
+          {/if}
+        </span>
         {#if session.updatedAt !== null}
           <span class="shrink-0 text-[#888]">{formatAge(session.updatedAt, Date.now() / 1000)}</span>
         {/if}

@@ -14,6 +14,7 @@
   import QuestionCard from '$lib/chat/QuestionCard.svelte';
   import MessageQueue from '$lib/chat/MessageQueue.svelte';
   import SessionPicker from '$lib/chat/SessionPicker.svelte';
+  import type { SavedSessionSummaries } from '$lib/chat/session-summaries';
   import ChatMenu from '$lib/chat/ChatMenu.svelte';
   import { canDispatch, createQueued, mergeUp, takeNext, type QueuedMessage } from '$lib/chat/queue';
   import { isExternalLink, LINK_ATTRIBUTE } from '$ai-chat/markdown.ts';
@@ -70,8 +71,10 @@
     summaryBar?: boolean;
     summaryAvailable?: boolean;
     onToggleSummaryBar?: () => void;
+    // セッションごとに覚えておいたタブ名と要約。続きから始めるセッションの一覧に出す
+    sessionSummaries?: SavedSessionSummaries;
   };
-  let { active, target, avatar, agent, presetMessage, initialCwd, initialResume, initialAttach, initialNotes, initialModel, persistent = false, generation, allocateProcessId, onTitleChange, onWaitingChange, onWorkingChange, onMoveSession, terminalOpen = false, onToggleTerminal, onActivity, onStateChange, summaryBar = false, summaryAvailable = false, onToggleSummaryBar }: Props = $props();
+  let { active, target, avatar, agent, presetMessage, initialCwd, initialResume, initialAttach, initialNotes, initialModel, persistent = false, generation, allocateProcessId, onTitleChange, onWaitingChange, onWorkingChange, onMoveSession, terminalOpen = false, onToggleTerminal, onActivity, onStateChange, summaryBar = false, summaryAvailable = false, onToggleSummaryBar, sessionSummaries }: Props = $props();
   const remote = target !== LOCAL_TARGET;
   const agentLabel = AGENT_LABELS[agent];
   // 起動するとエージェントが報告した一覧に置き換わる (Claude)
@@ -925,6 +928,12 @@
     return busy;
   }
 
+  // 今の会話のセッション ID (タブ名と要約をセッションごとに覚えるため)。続きから起動した直後は、
+  // 最初のメッセージまで init が届かないので、続きの元の ID。新しいセッションで何も送っていなければ null
+  export function sessionKey(): string | null {
+    return session?.sessionId || processResume || null;
+  }
+
   // 次の起動で同じタブを開き直すための状態 (tab-state.ts)。cwd は cwd 欄 (Restart と同じ起動になる)。
   // resume は、記録がディスクにあると分かるセッションだけ: この起動で利用者のメッセージを送っていれば今のセッション、
   // そうでなければ続きから起動した時のセッション (Claude Code は最初のメッセージまで記録を書かないので、
@@ -1531,7 +1540,7 @@
         </div>
       {/if}
       {#if showPastSessions}
-        <SessionPicker bind:this={sessionPicker} sessions={pastSessions} disabled={starting} onResume={resumeSession} onLeave={focusInput} />
+        <SessionPicker bind:this={sessionPicker} sessions={pastSessions} summaries={sessionSummaries} disabled={starting} onResume={resumeSession} onLeave={focusInput} />
       {/if}
     </div>
   </div>

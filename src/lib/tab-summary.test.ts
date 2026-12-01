@@ -6,7 +6,7 @@ const INTERVAL_MS = 60_000;
 
 function setup(generate: (content: string, otherTitles: string[]) => Promise<TabSummary>) {
   const titles = new Map<number, string>();
-  const applied = new Map<number, { title?: string; summary: string; error?: boolean }>();
+  const applied = new Map<number, { title?: string; summary: string; error?: boolean; key?: string | null }>();
   const summarizer = new TabSummarizer({
     intervalMs: INTERVAL_MS,
     generate,
@@ -44,7 +44,7 @@ describe('TabSummarizer', () => {
 
     expect(generate).toHaveBeenCalledTimes(1);
     expect(generate).toHaveBeenCalledWith('$ cargo test', ['Tab 2']);
-    expect(applied.get(1)).toEqual({ title: '$ cargo test', summary: 's' });
+    expect(applied.get(1)).toEqual({ title: '$ cargo test', summary: 's', key: null });
 
     // 間隔の内側の変化は、間隔が空いてからまとめて送る
     text = '$ cargo test\nok';
@@ -53,6 +53,45 @@ describe('TabSummarizer', () => {
     expect(generate).toHaveBeenCalledTimes(1);
     await advance(INTERVAL_MS);
     expect(generate).toHaveBeenCalledTimes(2);
+  });
+
+  it('passes the key taken with the text, even if it changes while the summary is generated', async () => {
+    // Arrange
+    let finish: (summary: TabSummary) => void = () => {};
+    const generate = vi.fn(() => new Promise<TabSummary>((resolve) => (finish = resolve)));
+    const { summarizer, applied } = setup(generate);
+    let session: string | null = 'session-a';
+    summarizer.track(1, () => 'conversation of a', () => true, () => session);
+    summarizer.touch(1);
+    await advance(IDLE_MS);
+
+    // Act: /clear や別のセッションへの切り替えで、生成を待つ間に ID が替わる
+    session = 'session-b';
+    finish({ title: 'A', summary: 'about a' });
+    await advance(0);
+
+    // Assert
+    expect(generate).toHaveBeenCalledTimes(1);
+    expect(applied.get(1)).toEqual({ title: 'A', summary: 'about a', key: 'session-a' });
+  });
+
+  it('sends the same text again for another session', async () => {
+    // Arrange
+    const generate = vi.fn(async () => ({ title: 't', summary: 's' }));
+    const { summarizer, applied } = setup(generate);
+    let session = 'session-a';
+    summarizer.track(1, () => 'same', () => true, () => session);
+    summarizer.touch(1);
+    await advance(IDLE_MS);
+
+    // Act
+    session = 'session-b';
+    summarizer.touch(1);
+    await advance(INTERVAL_MS);
+
+    // Assert
+    expect(generate).toHaveBeenCalledTimes(2);
+    expect(applied.get(1)?.key).toBe('session-b');
   });
 
   it('does not resend text that has not changed', async () => {
@@ -133,7 +172,7 @@ describe('TabSummarizer', () => {
     summarizer.touch(1);
     await advance(INTERVAL_MS + IDLE_MS);
     expect(generate).toHaveBeenCalledTimes(2);
-    expect(applied.get(1)).toEqual({ title: 't', summary: 'ok' });
+    expect(applied.get(1)).toEqual({ title: 't', summary: 'ok', key: null });
   });
 
   it('holds a tab that is not quiet until it is touched again', async () => {

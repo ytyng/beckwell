@@ -114,6 +114,7 @@ pgrep -P "$(pgrep -f target/debug/beckwell | head -1)"  # アプリの子プロ�
 - `src-tauri/src/target.rs`: 接続先 (ローカル / SSH / Kubernetes) の設定の検証と、接続先ごとのコマンドの組み立て
 - `src/lib/tab-summary.ts` / `src-tauri/src/tab_summary.rs`: タブ名と要約の自動生成 (いつ送るか / provider の起動と応答の整形。config.yaml の `tabSummary`、既定は無効)
 - `src/lib/chat/drafts.ts` / `src/lib/CloseTabConfirm.svelte`: チャットタブの書きかけの文字 (下書き) の記録と、下書きのあるタブを閉じる前の確認 (下の「下書きを失わない」)
+- `src/lib/chat/session-summaries.ts` / `src-tauri/src/session_summaries.rs`: チャットタブのタブ名と要約をセッション ID ごとに覚え、続きから始めるセッションの一覧に出す (`session-summaries.json`。下の「タブ名と要約」)
 - `src/lib/tab-state.ts` / `src-tauri/src/tab_state.rs`: 終了時のタブを次の起動で開き直す (保存する形と間引き / `tabs.json` の読み書き。config.yaml の `restoreTabs`、既定は有効)
 - `src-tauri/src/avatar.rs`: 接続先のアバター (`targets[].avatar`) の解釈と、手元の画像ファイルの読み込み
 - `src-tauri/src/config_override.rs` / `src-tauri/src/settings.rs` / `src/lib/SettingsModal.svelte` / `src/lib/settings-form.ts`: `config_override_command` と Settings 画面 (下の「設定の GUI と config_override_command」)
@@ -161,6 +162,8 @@ cyberneura/astragal の同じ機能 (CYBERNEURA-DEV-1197) と同じ設計。
 - 名前は `TabInfo.autoTitle` に持ち、あれば `title` の代わりにタブバーに出す (元の `title` はホバーの説明に残る)。要約は `TabInfo.summary`。`display: tooltip` はホバーの説明の下に足し (`tab-bar.ts` の `tabSummaryTitle`)、`bar` はタブバーの下に常に 3 行分の高さの欄を置き、収まらない分は省略記号にする (要約の長さで高さを変えると、ターミナルの rows が動く)
 - バーを出しているかはページの `summaryBar` (起動時に `display` から決める) で、チャットタブの ⋮ メニュー (`chat/ChatMenu.svelte`。CYBERNEURA-DEV-1205) の Show summary bar で起動中だけ切り替えられる (config.yaml は書き換えない)。バーを隠している間はホバーの説明に出す (`display` の値ではなく `summaryBar` で分ける)。`tabSummary` が無効なら項目は押せない。ターミナルタブにはヘッダーが無いので、切り替えはチャットタブからだけ
 - 失敗したら名前は変えず、要約の場所に理由を出す
+- **セッションごとの記録** (`session_summaries.rs`、`chat/session-summaries.ts`): チャットタブの名前と要約は、セッション ID をキーに `session-summaries.json` (設定ファイルと同じディレクトリ、0600、`tab_state::save_to` で別名に書いて rename) にも書き、`SessionPicker` で記録の題の代わりにタブ名、その下に要約 (2 行まで) を出す。記録の題はホバーの説明に残す。絞り込み (`filterSessions`) は記録の題・タブ名・要約を改行でつないで探す。Rust は保存のたびにロックの中で読み直して 1 件だけ差し替え (名前が空なら前の名前を残す)、新しい 1000 件まで残す。JSON として読めないファイルは作り直す (表示のためのキャッシュ) が、読み込み自体の失敗 (権限など) では書かない (空から書くと全件が消える)。一覧の選択は行番号ではなく ID で持つ (絞り込み中に要約が届いて一致が増えると、行番号が別のセッションを指す)。`TabSummarizer` の「前回と同じ中身は送らない」は key も含めて比べる。ID は英数字と `-` `_` だけ受け付ける。ページは起動時に読み込み (`tabSummary` が無効でも前に覚えたものは出す)、保存のたびにメモリの Map も差し替えて各 `ChatTab` に渡す
+- 保存のキーは `TabSummarizer.track` の 4 つ目の引数 (`ChatTab.sessionKey()`: `session?.sessionId || processResume`) を、中身を取るのと同時に読んだもの (`apply` の `key`)。生成は数秒〜数十秒かかり、その間の `/clear` や別のセッションへの切り替えで ID が替わるので、結果が返った時に読むと取り違える。`claude -p --resume <ID>` の init の `session_id` は元と同じ ID (2.1.333 で確認)。続きから開いた直後 (init の前) は、並べた過去の会話から要約して `processResume` に書く。失敗の結果 (`error`) は書かない
 - **実機確認は未実施。** Rust は抜き出したクレートで単体テストと、このホストの claude / codex を `pipe_command` 経由で実際に呼ぶ結合確認をした。fm と API の provider は呼んでいない
 
 ### タブの復元

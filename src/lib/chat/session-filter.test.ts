@@ -99,4 +99,22 @@ describe('filterSessions', () => {
     expect(filterSessions(sessions, 'thread-a')).toHaveLength(1);
     expect(filterSessions(sessions, 'abc')).toHaveLength(0);
   });
+
+  it('also matches the tab name and summary saved for a session', () => {
+    // Arrange
+    const saved = new Map([['ffee0011-2222-4222-8222-000000000003', { title: 'ケーブル購入報告', summary: 'Amazon で USB ケーブルを買った', updatedAt: 1 }]]);
+
+    // Act / Assert
+    expect(filterSessions(SESSIONS, 'ケーブル', saved).map((m) => m.session.id.slice(0, 8))).toEqual(['ffee0011']);
+    expect(filterSessions(SESSIONS, 'usb 報告', saved).map((m) => m.session.id.slice(0, 8))).toEqual(['ffee0011']);
+    expect(filterSessions(SESSIONS, 'ケーブル').map((m) => m.session.id)).toEqual([]);
+  });
+
+  it('does not match a word made of the end of the title and the start of the summary', () => {
+    // Arrange
+    const saved = new Map([['dead1234-0000-4000-8000-000000000001', { title: 'abc', summary: 'def', updatedAt: 1 }]]);
+
+    // Act / Assert
+    expect(filterSessions(SESSIONS, 'cd', saved)).toEqual([]);
+  });
 });

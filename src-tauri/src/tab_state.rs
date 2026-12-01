@@ -19,7 +19,7 @@ fn load_from(path: &Path) -> Result<Option<String>, String> {
 
 // 別名に書いてから置き換える (書いている途中で終了しても、読めない状態のファイルを残さない)。
 // 入力欄の下書きや作業ディレクトリが入るので、自分だけが読めるようにする
-fn save_to(path: &Path, state: &str) -> Result<(), String> {
+pub(crate) fn save_to(path: &Path, state: &str) -> Result<(), String> {
     use std::io::Write;
     let describe = |e: std::io::Error| format!("Failed to write {}: {}", path.display(), e);
     if let Some(directory) = path.parent() {
