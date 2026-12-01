@@ -3,7 +3,7 @@
   // 要約バーの表示の切り替え、モデルの切り替え、Restart を入れる (ヘッダーに並べていた
   // モデルの選択欄と Restart のボタンはここへ移した。ヘッダーが埋まって cwd 欄が縮むため)。
   // 状態は親のものなので、ここでは書き換えずにコールバックで頼む
-  import type { ModelChoice } from './types';
+  import type { ModelChoice } from '$ai-chat/types.ts';
 
   type Props = {
     // エージェントが選べるモデル。空ならモデルの項目は出さない (Codex)

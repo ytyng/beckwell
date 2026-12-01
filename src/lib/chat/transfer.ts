@@ -1,6 +1,6 @@
 // セッションを別の接続先へ移した後に出す注記と、移した先の入力欄に入れておく文。
 // 移すのは会話の記録だけなので、ソースコードの状態が両側で違うかを git の状態から知らせる
-import type { NoteLevel } from './types';
+import type { NoteLevel } from '$ai-chat/types.ts';
 
 // Rust の claude_transfer::GitState
 export type GitState = { branch: string; head: string; changes: number; unpushed: number | null };

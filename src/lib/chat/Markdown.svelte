@@ -1,6 +1,6 @@
 <script lang="ts">
   import { onDestroy, tick } from 'svelte';
-  import { renderMarkdown } from './markdown';
+  import { renderMarkdown } from '$ai-chat/markdown.ts';
 
   type Props = {
     text: string;

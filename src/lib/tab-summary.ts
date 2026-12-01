@@ -14,7 +14,7 @@
 // ページ (+page.svelte) は Tauri に依存していて vitest で mount できないので、Tauri にも DOM にも
 // 依存しない形にして、invoke とタイマーを差し替えてテストする (tab-summary.test.ts)。
 
-import type { Item } from './chat/types';
+import type { Item } from '$ai-chat/types.ts';
 
 export type TabSummaryDisplay = 'tooltip' | 'bar';
 export type TabSummaryConfig = { enabled: boolean; display: TabSummaryDisplay; intervalSeconds: number };

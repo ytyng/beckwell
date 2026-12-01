@@ -1,6 +1,6 @@
 <script lang="ts">
   import { isWaitingForInput } from '$lib/chat/waiting';
-  import { shouldFollowBottom, type ScrollMetrics } from '$lib/chat/scroll';
+  import { shouldFollowBottom, type ScrollMetrics } from '$ai-chat/scroll.ts';
   import { chatSummaryText } from '$lib/tab-summary';
   import { onMount, onDestroy, tick, untrack } from 'svelte';
   import { invoke } from '@tauri-apps/api/core';
@@ -16,13 +16,13 @@
   import SessionPicker from '$lib/chat/SessionPicker.svelte';
   import ChatMenu from '$lib/chat/ChatMenu.svelte';
   import { canDispatch, createQueued, mergeUp, takeNext, type QueuedMessage } from '$lib/chat/queue';
-  import { isExternalLink, LINK_ATTRIBUTE } from '$lib/chat/markdown';
-  import { COPY_BUTTON_CLASS, handleCopyClick } from '$lib/chat/copy';
+  import { isExternalLink, LINK_ATTRIBUTE } from '$ai-chat/markdown.ts';
+  import { COPY_BUTTON_CLASS, handleCopyClick } from '$ai-chat/copy.ts';
   import { clearHighlights, findMatches, paintHighlights, revealRange } from '$lib/chat/find';
   import { openUrl } from '@tauri-apps/plugin-opener';
   import { commandCompletions, isCommandPrefix, isResumeCommand, withAppCommands } from '$lib/chat/slash-commands';
   import { attachmentMarker, extensionForMime, imageFiles, isImagePath, quotePath } from '$lib/chat/attachments';
-  import type { ChatHost, ChatProtocol, Item, ModelChoice, NoteLevel, PermissionDecision, PermissionItem, QuestionItem, SessionInfo, SessionSummary, SlashCommand } from '$lib/chat/types';
+  import type { ChatHost, ChatProtocol, Item, ModelChoice, NoteLevel, PermissionDecision, PermissionItem, QuestionItem, SessionInfo, SessionSummary, SlashCommand } from '$ai-chat/types.ts';
 
   type Props = {
     active: boolean;

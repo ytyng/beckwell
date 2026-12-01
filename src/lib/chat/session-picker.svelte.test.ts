@@ -2,7 +2,7 @@
 import { flushSync, mount, unmount } from 'svelte';
 import { describe, expect, it, vi } from 'vitest';
 import SessionPicker from './SessionPicker.svelte';
-import type { SessionSummary } from './types';
+import type { SessionSummary } from '$ai-chat/types.ts';
 
 const SESSIONS: SessionSummary[] = [
   { id: 'dead1234-0000-4000-8000-000000000001', title: 'Fix the login form', updatedAt: 300 },

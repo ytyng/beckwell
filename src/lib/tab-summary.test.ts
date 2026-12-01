@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { CHAT_CONTENT_CHARS, chatSummaryText, IDLE_MS, TabSummarizer, type TabSummary } from './tab-summary';
-import type { Item } from './chat/types';
+import type { Item } from '$ai-chat/types.ts';
 
 const INTERVAL_MS = 60_000;
 
