@@ -44,7 +44,8 @@
     if (!value.trim()) lockedHeight = null;
     else if (!filtering) lockedHeight = listElement?.offsetHeight ?? null;
     query = value;
-    activeId = null;
+    // 矢印キーを押さずに Enter を押す時も、選んでいる先頭の行を ID で押さえる
+    activeId = filterSessions(sessions, value, summaries)[0]?.session.id ?? null;
     activeIndex = 0;
     if (listElement) listElement.scrollTop = 0;
   }

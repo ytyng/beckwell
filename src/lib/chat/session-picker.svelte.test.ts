@@ -388,4 +388,20 @@ describe('SessionPicker.svelte', () => {
     expect(handlers.onResume).toHaveBeenCalledExactlyOnceWith('0a1b2c3d-1111-4111-8111-000000000002');
     destroy();
   });
+
+  it('keeps the first match selected without the arrow keys when a summary adds a match above it', () => {
+    // Arrange
+    const { input, props, press, type, handlers, destroy } = mountPicker({ summaries: new Map() });
+    input.focus();
+    type('復元');
+
+    // Act
+    props.summaries = new Map([['dead1234-0000-4000-8000-000000000001', { title: '復元の調査', summary: '', updatedAt: 1 }]]);
+    flushSync();
+    press('Enter');
+
+    // Assert
+    expect(handlers.onResume).toHaveBeenCalledExactlyOnceWith('0a1b2c3d-1111-4111-8111-000000000002');
+    destroy();
+  });
 });
