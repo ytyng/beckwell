@@ -2,7 +2,7 @@
   // 続きから始める過去のセッションの一覧。絞り込みの文字と、キーで選んでいる行はこの中に持つ
   import { formatAge } from './index';
   import { filterSessions } from './session-filter';
-  import type { SessionSummary } from './types';
+  import type { SessionSummary } from '$ai-chat/types.ts';
 
   type Props = {
     sessions: SessionSummary[];

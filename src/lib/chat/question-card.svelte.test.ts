@@ -2,8 +2,8 @@
 import { flushSync, mount, unmount } from 'svelte';
 import { describe, expect, it, vi } from 'vitest';
 import QuestionCard from './QuestionCard.svelte';
-import { parseQuestions } from './questions';
-import type { QuestionItem } from './types';
+import { parseQuestions } from '$ai-chat/questions.ts';
+import type { QuestionItem } from '$ai-chat/types.ts';
 
 const input = {
   title: 'Before I build it',

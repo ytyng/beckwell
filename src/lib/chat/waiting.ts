@@ -1,4 +1,4 @@
-import type { Item } from './types';
+import type { Item } from '$ai-chat/types.ts';
 
 // 利用者の番かどうか (CYBERNEURA-DEV-1105)。
 //

@@ -1,5 +1,5 @@
 // 続きから始めるセッションの一覧の絞り込み
-import type { SessionSummary } from './types';
+import type { SessionSummary } from '$ai-chat/types.ts';
 
 // byId は、題ではなくセッション ID で一致したもの (一覧で ID を目立たせ、題と関係なく残った理由を見せる)
 export type SessionMatch = { session: SessionSummary; byId: boolean };

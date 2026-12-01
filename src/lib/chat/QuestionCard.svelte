@@ -1,7 +1,7 @@
 <script lang="ts">
   // エージェントからの質問 (AskUserQuestion)。選択肢と自由記述欄を出し、全問に答えがそろったら Submit で返す
-  import { collectAnswers, emptyDraft, setText, toggleOption } from './questions';
-  import type { QuestionItem } from './types';
+  import { collectAnswers, emptyDraft, setText, toggleOption } from '$ai-chat/questions.ts';
+  import type { QuestionItem } from '$ai-chat/types.ts';
 
   type Props = {
     item: QuestionItem;

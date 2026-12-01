@@ -16,6 +16,7 @@ Claude Code などの CLI エージェントを快適に使うための Tauri �
 ## コマンド
 
 ```bash
+git submodule update --init     # チャットのエンジン (vendor/beckwell-ai-chat)。clone の後に 1 回
 pnpm tauri dev                  # 開発起動
 pnpm tauri build                # リリースビルド (.app / .dmg)
 pnpm tauri build --bundles app  # .app だけ作る
@@ -96,7 +97,8 @@ pgrep -P "$(pgrep -f target/debug/beckwell | head -1)"  # アプリの子プロ�
 - `src/lib/NewTab.svelte`: 新規タブの画面。接続先・画面・起動するものを選ぶ (矢印キーと Enter で操作できる)
 - `src/lib/tab-spec.ts`: 新規タブで選ぶ内容 (`TabSpec`) の型、選べる組み合わせ、前回の選択の保存
 - `src/lib/ChatTab.svelte`: チャットタブ 1 つぶんの画面。自分の入力欄とエージェントのプロセスを持つ。通信の解釈は `src/lib/chat/` に任せる
-- `src/lib/chat/`: エージェントごとの通信の解釈。`ChatMenu.svelte` (ヘッダー右端の ⋮ メニュー: 要約バーの表示、モデルの切り替え、Restart。ヘッダーに並べていたモデルの選択欄と Restart のボタンはここへ移した)、`types.ts` (画面に並べる `Item`、`ChatHost`、`ChatProtocol`)、`claude.ts` (stream-json)、`claude-sessions.ts` (Claude Code がディスクに残したセッションの記録の解釈)、`SessionPicker.svelte` / `session-filter.ts` (続きから始めるセッションの一覧と、その絞り込み)、`slash-commands.ts` (入力欄のスラッシュコマンドの補完)、`questions.ts` (AskUserQuestion の質問の解釈と答えの組み立て)、`attachments.ts` (画像の貼り付け / ドロップの判定と入力欄に入れる印)、`QuestionCard.svelte` (その表示。選んでいる途中の答えはこの中に持つ)、`codex.ts` (app-server の JSON-RPC)、`index.ts` (エージェントからの選択)、`markdown.ts` (会話の Markdown を HTML にする)、`Markdown.svelte` (その表示)、`find.ts` (会話の中の検索)、`transfer.ts` (セッションを移した後の注記と下書き)、`persistent.ts` (永続セッションの一覧の解釈)、`queue.ts` / `MessageQueue.svelte` (応答待ちの間に溜めた指示の列)
+- `vendor/beckwell-ai-chat/` (git submodule、`cyberneura/beckwell-ai-chat`、import は `$ai-chat/<名前>.ts`): チャットのエンジン。Claude Code の stream-json (`claude.ts`)、Codex の app-server (`codex.ts`)、画面の項目と口の型 (`types.ts`)、AskUserQuestion (`questions.ts`)、過去のセッションの記録の解釈 (`claude-sessions.ts`)、Markdown の表示 (`markdown.ts`)、コピーボタン (`copy.ts`)、自動スクロールの判定 (`scroll.ts`)、時刻の表示 (`format.ts`)。fm と OpenAI / Anthropic の API のプロトコルもあるが、Beckwell では使っていない。Astragal・Kayoiji・Queryfolio と共有しているので、変える時はエンジンのリポジトリで変えて (README と AGENTS.md がある)、先にそちらを push してから submodule の版を上げる。エンジンのテストは Beckwell の `pnpm test` でも走る。相対 import に `.ts` を付けるので、tsconfig に `allowImportingTsExtensions` がある
+- `src/lib/chat/`: チャットタブのアプリ側の部品。`ChatMenu.svelte` (ヘッダー右端の ⋮ メニュー: 要約バーの表示、モデルの切り替え、Restart。ヘッダーに並べていたモデルの選択欄と Restart のボタンはここへ移した)、`SessionPicker.svelte` / `session-filter.ts` (続きから始めるセッションの一覧と、その絞り込み)、`slash-commands.ts` (入力欄のスラッシュコマンドの補完)、`attachments.ts` (画像の貼り付け / ドロップの判定と入力欄に入れる印)、`QuestionCard.svelte` (AskUserQuestion の質問の表示。選んでいる途中の答えはこの中に持つ)、`index.ts` (エージェントからのプロトコルの選択)、`Markdown.svelte` (エンジンの `markdown.ts` が作る HTML の表示)、`find.ts` (会話の中の検索)、`transfer.ts` (セッションを移した後の注記と下書き)、`persistent.ts` (永続セッションの一覧の解釈)、`queue.ts` / `MessageQueue.svelte` (応答待ちの間に溜めた指示の列)
 - `src/lib/terminal-session.ts`: ターミナルタブ 1 つぶんの xterm (アダプティブレンダリング、リサイズ、スクロールポーリング、リンク、入力キュー)
 - `src/lib/SideTerminal.svelte`: タブの右に開くサブターミナル。`terminal-find.ts` はその検索のキーの判定と件数の表示。`side-terminal.ts` がウィンドウの広げ方・戻し方と区画の幅を計算する。`TerminalIcon.svelte` はそのアイコン
 - `src/lib/show-window.ts`: 初回描画後にウィンドウを表示する処理

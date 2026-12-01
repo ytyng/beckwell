@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { filterSessions } from './session-filter';
-import type { SessionSummary } from './types';
+import type { SessionSummary } from '$ai-chat/types.ts';
 
 const SESSIONS: SessionSummary[] = [
   { id: 'dead1234-0000-4000-8000-000000000001', title: 'Fix the Login form', updatedAt: 300 },

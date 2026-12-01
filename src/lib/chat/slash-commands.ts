@@ -1,5 +1,5 @@
 // チャットタブの入力欄で使うスラッシュコマンド (`/model` など) の補完
-import type { SlashCommand } from './types';
+import type { SlashCommand } from '$ai-chat/types.ts';
 
 // エージェントではなく、チャットタブが自分で処理するコマンド。
 // stream-json の Claude Code には /resume が無い (ターミナルの画面で選ぶコマンドのため)

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import type { Item } from './types';
+import type { Item } from '$ai-chat/types.ts';
 import { isWaitingForInput } from './waiting';
 
 const permission = (decision: 'allow' | 'deny' | null): Item => ({

@@ -2,7 +2,7 @@
 import { flushSync, mount, unmount } from 'svelte';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import ChatMenu from './ChatMenu.svelte';
-import type { ModelChoice } from './types';
+import type { ModelChoice } from '$ai-chat/types.ts';
 
 const MODELS: ModelChoice[] = [
   { value: 'opus', label: 'opus' },

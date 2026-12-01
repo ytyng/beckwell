@@ -51,6 +51,9 @@ Claude Code などの CLI エージェントを使いやすくするための Ta
 ### インストール
 
 ```bash
+# チャットのエンジン (git submodule の vendor/beckwell-ai-chat) の取得
+git submodule update --init
+
 # 依存関係のインストール
 pnpm install
 

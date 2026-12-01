@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
-import { createClaudeProtocol } from './claude';
+import { createClaudeProtocol } from '$ai-chat/claude.ts';
 import { commandCompletions, isCommandPrefix, isResumeCommand, withAppCommands } from './slash-commands';
-import type { ChatHost, Item, ModelChoice, SlashCommand } from './types';
+import type { ChatHost, Item, ModelChoice, SlashCommand } from '$ai-chat/types.ts';
 
 function createHost() {
   const items: Item[] = [];
