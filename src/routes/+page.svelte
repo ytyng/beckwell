@@ -14,7 +14,7 @@
   import SettingsModal from '$lib/SettingsModal.svelte';
   import AboutModal from '$lib/AboutModal.svelte';
   import CloseTabConfirm from '$lib/CloseTabConfirm.svelte';
-  import { DEFAULT_TAB_SPEC, LOCAL_TARGET, normalizeTabSpec, type Agent, type TabSpec, type TargetInfo } from '$lib/tab-spec';
+  import { CHAT_AGENTS, DEFAULT_TAB_SPEC, isChatAgent, LOCAL_TARGET, normalizeTabSpec, type Agent, type TabSpec, type TargetInfo } from '$lib/tab-spec';
   import { TAB_WORKING_DOT_CLASSES, tabClasses, tabHoverTitle, tabLabel, tabNumberClasses, tabSummaryTitle, tabTitle, WAITING_BADGE } from '$lib/tab-bar';
   import { CONTENT_LINES, TabSummarizer, type TabSummaryConfig } from '$lib/tab-summary';
   import { needsTargetConfig, parseSavedState, restorableTabs, SaveScheduler, serializeState, TAB_STATE_VERSION, type SavedChatTab, type SavedSide, type SavedTab } from '$lib/tab-state';
@@ -102,7 +102,7 @@
   // 記録のキー。設定ファイルごとに分ける (起動時に設定ファイルのパスを読んで決める)
   let draftKey = DRAFT_STORAGE_KEY;
   // 設定を読めない時の接続先 (ローカルは常に使える)
-  const LOCAL_ONLY: TargetInfo[] = [{ name: LOCAL_TARGET, kind: 'local', agents: ['claude', 'codex'], skipPermissions: false }];
+  const LOCAL_ONLY: TargetInfo[] = [{ name: LOCAL_TARGET, kind: 'local', agents: CHAT_AGENTS, skipPermissions: false }];
 
   // 購読完了を待つ間に破棄されていたら、その場で解除する
   async function subscribe(listening: Promise<UnlistenFn>) {
@@ -194,7 +194,7 @@
 
   function openTab(spec: TabSpec, replaceId?: number, message?: string, cwd?: string) {
     if (spec.mode === 'chat') {
-      const agent = spec.agent === 'codex' ? 'codex' : 'claude';
+      const agent = isChatAgent(spec.agent) ? spec.agent : 'claude';
       createChatTab(spec.target, agent, replaceId, message, cwd, undefined, undefined, undefined, spec.persistent);
     }
     else createTerminalTab(spec.target, spec.agent, replaceId, message, cwd);

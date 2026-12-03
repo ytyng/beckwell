@@ -324,6 +324,9 @@ fn agent_argv(
         ],
         // モデルや承認の方針は渡さず、相手の ~/.codex/config.toml の既定に従う (skipPermissions の時だけ -c で上書きする)
         Agent::Codex => vec!["codex", "app-server"],
+        // モデルと続きのセッションは、起動した後にフロントが ACP の要求で選ぶ
+        Agent::OpenCode => vec!["opencode", "acp"],
+        Agent::Pi => vec!["pi", "--mode", "rpc"],
         Agent::Shell => return Err("A shell cannot be opened in a chat tab".to_string()),
     };
     let mut argv: Vec<String> = argv.into_iter().map(String::from).collect();
@@ -334,16 +337,34 @@ fn agent_argv(
     if skip_permissions {
         argv.extend(agent.chat_skip_permissions_args().iter().map(|a| a.to_string()));
     }
-    if let (Agent::Claude, Some(model)) = (agent, model) {
+    if let (Agent::Claude | Agent::Pi, Some(model)) = (agent, model) {
+        check_argument(&model)?;
         argv.push("--model".into());
         argv.push(model);
     }
-    if let (Agent::Claude, Some(session_id)) = (agent, resume) {
-        crate::claude_sessions::check_session_id(&session_id)?;
-        argv.push("--resume".into());
-        argv.push(session_id);
+    match (agent, resume) {
+        (Agent::Claude, Some(session_id)) => {
+            crate::claude_sessions::check_session_id(&session_id)?;
+            argv.push("--resume".into());
+            argv.push(session_id);
+        }
+        (Agent::Pi, Some(session_id)) => {
+            crate::claude_sessions::check_session_id(&session_id)?;
+            argv.push("--session".into());
+            argv.push(session_id);
+        }
+        _ => {}
     }
     Ok(argv)
+}
+
+// 起動の引数に置く値。`-` で始まるとオプションとして読まれるので断る。
+// 断った値はエラーに含めない (誤って API キーなどを入れた時に、そのまま画面に出さないため)
+fn check_argument(value: &str) -> Result<(), String> {
+    if value.starts_with('-') || value.chars().any(char::is_control) {
+        return Err("Invalid model name: it must not start with '-' or contain control characters".to_string());
+    }
+    Ok(())
 }
 
 // JSON 1 行を stdin に書く (JSON の組み立てはフロントが行う)
@@ -399,6 +420,27 @@ mod tests {
         assert!(!plain_claude.iter().any(|a| a.contains("dangerously")));
         assert_eq!(plain_codex, ["codex", "app-server"]);
         assert!(agent_argv(Agent::Shell, false, true, None, None).is_err());
+    }
+
+    #[test]
+    fn agent_argv_starts_opencode_and_pi_in_their_json_modes() {
+        // Arrange / Act
+        let opencode = agent_argv(Agent::OpenCode, true, true, Some("openai/gpt-5".into()), Some("ses_1".into())).unwrap();
+        let pi = agent_argv(Agent::Pi, false, true, Some("openai/gpt-5".into()), Some("01a23b69-9983".into())).unwrap();
+        let plain_pi = agent_argv(Agent::Pi, false, false, None, None).unwrap();
+
+        // Assert: OpenCode はモデルと続きを ACP の要求で選ぶので、引数に足さない
+        assert_eq!(opencode, ["opencode", "acp"]);
+        assert_eq!(pi, ["pi", "--mode", "rpc", "--model", "openai/gpt-5", "--session", "01a23b69-9983"]);
+        assert_eq!(plain_pi, ["pi", "--mode", "rpc"]);
+    }
+
+    #[test]
+    fn agent_argv_rejects_values_read_as_options() {
+        // Arrange / Act / Assert
+        assert!(agent_argv(Agent::Pi, false, false, Some("--api-key=x".into()), None).is_err());
+        assert!(agent_argv(Agent::Claude, false, false, Some("-x".into()), None).is_err());
+        assert!(agent_argv(Agent::Pi, false, false, None, Some("--fork".into())).is_err());
     }
 
     #[test]

@@ -431,6 +431,7 @@
         // エージェントの起動と同じ cwd を渡し、同じディレクトリの記録を読ませる
         readClaudeSessions: (sessionId) => invoke<string>('claude_sessions', { target, cwd, sessionId }),
         persistent,
+        model: model || null,
       });
       commands = withAppCommands(protocol.hostCommands ?? []);
       const startedProtocol = protocol;
@@ -465,7 +466,7 @@
       else note(remote ? `connecting to ${target}: ${agent}${where}${persistent ? ' (persistent)' : ''}` : `${agent} started${where}`);
       if (exitedId !== id) {
         running = true;
-        startedProtocol.start();
+        startedProtocol.start({ cwd: started.cwd });
         if (active) editor?.focus();
       }
     } catch (e) {

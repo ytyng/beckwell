@@ -6,8 +6,7 @@
 //
 // ページ (+page.svelte) は Tauri に依存していて vitest で mount できないので、ここは Tauri にも DOM にも依存させない
 
-import type { ChatAgent } from './chat';
-import { agentChoices, LOCAL_TARGET, type Agent, type TargetInfo } from './tab-spec';
+import { agentChoices, isAgent, isChatAgent, LOCAL_TARGET, type Agent, type ChatAgent, type TargetInfo } from './tab-spec';
 
 export const TAB_STATE_VERSION = 1;
 
@@ -65,7 +64,7 @@ function parseTab(value: unknown): SavedTab | null {
   if (tab.kind === 'launcher') return { kind: 'launcher' };
   if (typeof tab.target !== 'string' || tab.target === '') return null;
   if (tab.kind === 'terminal') {
-    if (tab.agent !== 'claude' && tab.agent !== 'codex' && tab.agent !== 'shell') return null;
+    if (!isAgent(tab.agent)) return null;
     return {
       kind: 'terminal',
       target: tab.target,
@@ -78,7 +77,7 @@ function parseTab(value: unknown): SavedTab | null {
     };
   }
   if (tab.kind === 'chat') {
-    if (tab.agent !== 'claude' && tab.agent !== 'codex') return null;
+    if (!isChatAgent(tab.agent)) return null;
     return {
       kind: 'chat',
       target: tab.target,
