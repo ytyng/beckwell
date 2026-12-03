@@ -118,6 +118,7 @@ pgrep -P "$(pgrep -f target/debug/beckwell | head -1)"  # アプリの子プロ�
 - `src/lib/tab-state.ts` / `src-tauri/src/tab_state.rs`: 終了時のタブを次の起動で開き直す (保存する形と間引き / `tabs.json` の読み書き。config.yaml の `restoreTabs`、既定は有効)
 - `src-tauri/src/avatar.rs`: 接続先のアバター (`targets[].avatar`) の解釈と、手元の画像ファイルの読み込み
 - `src-tauri/src/config_override.rs` / `src-tauri/src/settings.rs` / `src/lib/SettingsModal.svelte` / `src/lib/settings-form.ts`: `config_override_command` と Settings 画面 (下の「設定の GUI と config_override_command」)
+- `src/lib/AboutModal.svelte` / `src/lib/built.ts` / `src-tauri/src/about.rs`: About 画面 (バージョンとローカル時刻のビルド日時。下の「ネイティブメニュー」)
 - 設定ファイル: `~/.config/beckwell/config.yaml` (`startupCommand`、`workingDirectory`、`targets`、`startupTab`、`restoreTabs`、`tabSummary`、`config_override_command`)。環境変数 `BECKWELL_CONFIG` で別のパスを読ませられる。タブの状態 (`tabs.json`) は設定ファイルと同じディレクトリに置く
 
 ## 設計上の要点
@@ -429,12 +430,18 @@ Tauri 標準メニューの Cmd+W は「ウィンドウを閉じる」で WebVie
 | Cmd+Shift+T | `new_terminal_tab` | ローカルのシェルのターミナルタブを開く |
 | Cmd+W | `close_tab` | タブを閉じる。タブが無ければ `hide_app` でアプリを隠す |
 | Cmd+Shift+] / Cmd+Shift+[ | `next_tab` / `prev_tab` | 次 / 前のタブ |
+| (なし) | `open_about` | About 画面を開く |
 
 ウィンドウの閉じるボタンはアプリを隠す (`CloseRequested` を止めて `app_handle.hide()`)。
 
 アプリのメニューの Install beckwell CLI (`install_cli`) は、フロントを通さず Rust が処理する (`cli::install_cli`)。
 
-アプリのメニューの About は macOS 標準のパネル。バージョンは `.app` の Info.plist の既定のまま出し、ビルド日時 (UTC) を `AboutMetadata` の `credits` に入れる (CYBERNEURA-DEV-1143。credits は macOS だけ表示される)。日時は `build.rs` が `BECKWELL_BUILD_DATE` として埋め込む (`SOURCE_DATE_EPOCH` があればそれを使う)。tauri-build は設定ファイルにしか `rerun-if-changed` を出さないので、存在しないパスの `rerun-if-changed` で build.rs を毎回走らせている (ソースだけを変えたビルドで古い日時が残らないように)
+アプリのメニューの About Beckwell (`open_about`) は、macOS 標準のパネルではなくフロントの `AboutModal.svelte` を開く (CYBERNEURA-DEV-1460)。全デスクトップアプリ共通の書式で、`Version N.N.N` の下の行に `(YYYY-mm-dd HH:MM <タイムゾーン略称>)` のビルド日時を、**表示しているマシンのローカル時刻で**出す (リリースは GitHub Actions = UTC でビルドするので、ビルド機の時刻を埋め込まない)。標準パネルは `Version X (Y)` の 1 行しか出せない。
+
+- `build.rs` の `emit_build_time` が `BECKWELL_BUILT_AT` (Unix 秒、UTC。`SOURCE_DATE_EPOCH` があればそれ。9999 年を超える値は無視) を埋め込む。整形済みの文字列は埋め込まない (ローカル時刻に変換できなくなる)。tauri-build は設定ファイルにしか `rerun-if-changed` を出さないので、リリースビルドだけ存在しないパスの `rerun-if-changed` で build.rs を毎回走らせる (開発ビルドは毎回の再コンパイルを避けて出さない。日時は古いことがある)
+- 略称は Rust の `about::zone_abbreviation` が `localtime_r` の `tm_zone` (システムの tzdata) から取る (`JST`、`PDT`、文字の無い地域は `+04`)。**`Intl` に替えないこと**: `Intl.DateTimeFormat(undefined, { timeZoneName: 'short' })` は表示言語に依存し、英語表示の Mac (Asia/Tokyo) では `GMT+9` になる。unix 以外は None で、`built.ts` が `Intl` の名前で代える
+- 年月日・時分はページが `Date` のローカルの getter で組む (`built.ts` の `builtLine`。`built.test.ts` はローカルの値で作った日時でテストする。CI は UTC)
+- 値は `about_info` コマンド (`version` / `built_at` / `zone`)。Third-Party Licenses のメニューは無い (配布していないため)
 
 ### コマンドライン
 

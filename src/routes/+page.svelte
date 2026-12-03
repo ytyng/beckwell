@@ -12,6 +12,7 @@
   import { quotePath } from '$lib/chat/attachments';
   import NewTab from '$lib/NewTab.svelte';
   import SettingsModal from '$lib/SettingsModal.svelte';
+  import AboutModal from '$lib/AboutModal.svelte';
   import CloseTabConfirm from '$lib/CloseTabConfirm.svelte';
   import { DEFAULT_TAB_SPEC, LOCAL_TARGET, normalizeTabSpec, type Agent, type TabSpec, type TargetInfo } from '$lib/tab-spec';
   import { TAB_WORKING_DOT_CLASSES, tabClasses, tabHoverTitle, tabLabel, tabNumberClasses, tabSummaryTitle, tabTitle, WAITING_BADGE } from '$lib/tab-bar';
@@ -51,6 +52,7 @@
   let tabs = $state<TabInfo[]>([]);
   /// Settings 画面 (アプリのメニューの Settings…、Cmd+,。CYBERNEURA-DEV-1302)
   let showSettings = $state(false);
+  let showAbout = $state(false);
   // 書きかけの文字が残っているチャットタブを閉じる前の確認 (CYBERNEURA-DEV-1368)。id は閉じようとしているタブ
   // unsaved は、下書きを記録に書けなかった (localStorage を使えない・容量超過) ので、それを知らせて確かめ直している間
   let closeConfirm = $state<{ id: number; unsaved?: boolean } | null>(null);
@@ -577,8 +579,8 @@
     closeConfirm = null;
     // 確認に移していたフォーカスを入力欄に戻す (そのまま続きを打てるように)。確認が画面から外れてから行う
     // (出ている間は、確認が外へ移ったフォーカスを取り戻す)
-    // Settings 画面が出ている時は、その後ろの入力欄へは戻さない
-    if (id !== undefined && !showSettings) void tick().then(() => chatTabs[id]?.focusInput());
+    // Settings / About の画面が出ている時は、その後ろの入力欄へは戻さない
+    if (id !== undefined && !showSettings && !showAbout) void tick().then(() => chatTabs[id]?.focusInput());
   }
 
   function closeTab(id: number) {
@@ -635,6 +637,12 @@
         createTerminalTab();
         break;
       case 'close_tab':
+        // About を出している間の Cmd+W は About を閉じる (後ろのタブを閉じて確認を重ねると、
+        // 2 つの画面がフォーカスを取り合う)
+        if (showAbout) {
+          showAbout = false;
+          break;
+        }
         // 閉じるタブが無い時は、ウィンドウを閉じる操作と同じくアプリを隠す
         // 確認を出している間の Cmd+W では閉じない (押しっぱなしのキーリピートで確認を素通りさせない)
         if (closeConfirm) break;
@@ -649,6 +657,10 @@
         break;
       case 'open_settings':
         showSettings = true;
+        break;
+      case 'open_about':
+        // タブを閉じる確認を出している間は開かない (2 つの画面がフォーカスを取り合う)
+        if (!closeConfirm) showAbout = true;
         break;
     }
   }
@@ -1063,6 +1075,10 @@
 
 {#if showSettings}
   <SettingsModal onClose={() => (showSettings = false)} />
+{/if}
+
+{#if showAbout}
+  <AboutModal onClose={() => (showAbout = false)} />
 {/if}
 
 {#if closeConfirm}

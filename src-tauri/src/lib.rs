@@ -4,9 +4,10 @@ use std::collections::HashMap;
 use std::io::{Read, Write};
 use std::sync::mpsc::{self, SyncSender, TrySendError};
 use std::sync::{Arc, Mutex};
-use tauri::menu::{AboutMetadataBuilder, MenuBuilder, MenuItemBuilder, SubmenuBuilder};
+use tauri::menu::{MenuBuilder, MenuItemBuilder, SubmenuBuilder};
 use tauri::{AppHandle, Emitter, Manager};
 
+mod about;
 mod agent_process;
 mod attachments;
 mod avatar;
@@ -530,9 +531,12 @@ fn build_menu(app: &tauri::App) -> tauri::Result<tauri::menu::Menu<tauri::Wry>> 
         .accelerator("CmdOrCtrl+,")
         .build(app)?;
 
+    let open_about = MenuItemBuilder::with_id("open_about", "About Beckwell").build(app)?;
+
     let app_menu = SubmenuBuilder::new(app, "Beckwell")
-        // バージョンは .app の Info.plist の既定のまま出し、ビルド日時を credits に足す (credits は macOS だけ表示される)
-        .about(Some(AboutMetadataBuilder::new().credits(Some(concat!("Built ", env!("BECKWELL_BUILD_DATE")))).build()))
+        // macOS 標準の About パネルは「Version X (Y)」の 1 行しか出せず、ビルド日時の 2 行目を置けないので、
+        // フロントの About 画面 (AboutModal.svelte) を開く (CYBERNEURA-DEV-1460)
+        .item(&open_about)
         .separator()
         .item(&open_settings)
         .separator()
@@ -581,9 +585,20 @@ fn handle_menu_event(app_handle: &AppHandle, event: tauri::menu::MenuEvent) {
         install_cli(app_handle.clone());
         return;
     }
+    if action == "open_about" {
+        // About はメインウインドウの中に出すので、最小化・隠した状態でも見えるように先に出す
+        // (アプリのメニューはその状態でも選べる)
+        #[cfg(target_os = "macos")]
+        let _ = app_handle.show();
+        if let Some(window) = app_handle.get_webview_window("main") {
+            let _ = window.unminimize();
+            let _ = window.show();
+            let _ = window.set_focus();
+        }
+    }
     if matches!(
         action,
-        "new_tab" | "new_terminal_tab" | "close_tab" | "next_tab" | "prev_tab" | "open_settings"
+        "new_tab" | "new_terminal_tab" | "close_tab" | "next_tab" | "prev_tab" | "open_settings" | "open_about"
     ) {
         let _ = app_handle.emit("menu_action", action);
     }
@@ -1030,6 +1045,7 @@ pub fn run() {
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
+            about::about_info,
             get_settings,
             save_settings,
             test_config_override_command,
