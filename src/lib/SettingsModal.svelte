@@ -22,7 +22,7 @@
     type SettingsView,
     type Toggle,
   } from './settings-form';
-  import { AGENT_LABELS } from './tab-spec';
+  import { AGENT_LABELS, CHAT_AGENTS } from './tab-spec';
 
   interface Props {
     onClose: () => void;
@@ -389,7 +389,7 @@
                       disabled={locked('targets')}
                       checked={target.agents === null || target.agents.includes(agent)}
                       onchange={(e) => {
-                        const current = target.agents ?? ['claude', 'codex'];
+                        const current = target.agents ?? CHAT_AGENTS;
                         target.agents = e.currentTarget.checked ? [...current.filter((a) => a !== agent), agent] : current.filter((a) => a !== agent);
                       }}
                     />

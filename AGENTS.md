@@ -5,7 +5,7 @@ Claude Code などの CLI エージェントを快適に使うための Tauri �
 - チャットタブ: エージェント (Claude Code の stream-json、または Codex の app-server) を起動し、JSON でやりとりするチャット画面。起動時は、設定が無ければローカルの Claude のチャットタブが 1 つ開く
 - ターミナルタブ: 上部に xterm.js のターミナル、下部に ACE の入力エリアを置き、Command + Enter で入力内容をターミナルに送る
 
-どちらのタブも、ローカルのほかに SSH のサーバーや Kubernetes の deployment を接続先にできる。新規タブ (Cmd+T) の画面で、接続先・画面 (Chat / Terminal)・起動するもの (Claude / Codex / Shell) を選ぶ。
+どちらのタブも、ローカルのほかに SSH のサーバーや Kubernetes の deployment を接続先にできる。新規タブ (Cmd+T) の画面で、接続先・画面 (Chat / Terminal)・起動するもの (Claude / Codex / OpenCode / pi / Shell) を選ぶ。
 
 ## 技術スタック
 
@@ -218,7 +218,7 @@ targets:
       deployment: york-agent-deployment
       container: main                  # 任意
     workingDirectory: /workspace
-    agents: [claude]                   # 任意。その接続先で使えるエージェント (省略時は claude と codex の両方)
+    agents: [claude]                   # 任意。その接続先で使えるエージェント (claude / codex / opencode / pi。省略時は全て)
     skipPermissions: true              # 任意。権限確認を飛ばして起動する (既定は false)
     avatar: ~/Pictures/york.png        # 任意。タブと会話の先頭に出すアイコン (http(s) の URL も可)
 ```
@@ -288,6 +288,21 @@ Claude (`claude.ts`):
 - Remote Control の状態は `system` / `bridge_state` (`ready` → `connected`。`failed` / `policy_disabled` は切れた) と、`remote_control` の応答の `session_url` から `ChatHost.setRemoteControl` で知らせ、ヘッダーの `RC` (クリックで URL を開く) に出す。永続セッションでは、再生された前の接続の応答 (ID が `command-rc-on-` / `command-rc-off-` で始まる) からも戻す。URL は `https:` のものだけ受け付ける。`/rc` を送った時点で `connecting` として知らせ、失敗したら前の状態に戻す (`persistentFresh` は戻さないので、`/rc` に失敗しただけの新しい永続セッションも、タブを閉じた時に終わらせない。一覧の ✕ で終わらせる)。この接続で時間切れにした要求の、遅れて届いた応答では状態を変えない (前の接続の要求の応答は、ID の基数で見分けて反映する)。コマンドを行っている間 (`commandsRunning`) に送ったメッセージは列に積み、済んでから送る (`/plan` を追い越さない)。`runCommand` の結果の `ok` が false (エージェントが断った、時間切れ、使い方の誤り) なら列を保留にする (`/plan` に失敗したのに、plan のつもりの指示を前のモードで送らない)。`/sandbox on` / `off` を断った時と書けなかった時も保留にする。添付を待つ間にコマンドが済んでも、押した時に行っていればその指示は列に積む。起動し直すと `commandsRunning` を 0 に戻し、前のプロセスのコマンドは数えない。Move は sandbox の切り替え中は押せない。Remote Control を繋いだ永続セッションは、タブを閉じても、別のセッションに切り替えても終わらせない (`persistentFresh` を下ろす。claude.ai から送られたメッセージは `in.jsonl` に残らず、接続先の未使用の判定では分からないため)。claude.ai から送られたメッセージがこちらの画面にどう届くかは確かめていない
 - 権限のモードは init / `system`・`status` の `permissionMode` と initialize の `current_permission_mode` から `setPermissionMode` で知らせ、`plan` の時はヘッダーに `Plan` を出す。`/plan off` は `/plan` の前のモードに戻す (覚えていなければ `default`。永続セッションに繋ぎ直すと忘れる)。モードの切り替えは前の応答を待ってから行う (応答の前に送った `/plan off` を捨てない)
 - `/sandbox on` / `off` は `update_settings` では変えられない (`keys not allowed: sandbox`) ので、`ChatHost.setSandbox` でアプリに任せ、ヘッダーの `Sandbox` と同じく設定ファイルに書いて起動し直す。リモートの接続先では `setSandbox` を渡さない (表示だけ)。Remote Control を繋いでいる間は切り替えない (起動し直すと切れるうえ、別の端末から始めたターンは busy にならないので、それを止めてしまう)。設定を書いている間 (`sandboxChanging`) に送ったメッセージは列に積み、列も送らない (書き終えた後の起動し直しで、そのターンを止めないように)。積んだ指示は、Restart と同じく起動し直した後も保留のまま (Resume で送る)。`/sandbox on` / `off` は起動し直しを待たない (待つと後続のコマンドが止まる)。起動し直しの途中に待っていたコマンドは、前のプロセスの側で失敗して何も出ない
+
+OpenCode (エンジンの `acp.ts`。`opencode acp`):
+
+- ACP (Agent Client Protocol) の stdio の JSON-RPC 2.0。`initialize` → `session/new` (続きは `session/load`) でセッションを始め、メッセージは `session/prompt` (応答がターンの終わり)。中止は `session/cancel`
+- モデルと続きのセッションは起動の引数に足さず、フロントが ACP の要求で選ぶ (`agent_argv` は `opencode acp` だけ)
+- 権限の確認は OpenCode の設定 (`permission`) に従う。既定ではほとんど確認しない。`skipPermissions` は効かない (新規タブの画面も Yolo を出さない)
+- 作業ディレクトリが分からないリモートでは `cwd: "."` で始め、`session/list` から本当のパスを知る
+- 検証の記録は `docker/agent-test/` の環境で取った (下の「OpenCode と pi の検証環境」)
+
+pi (エンジンの `pi.ts`。`pi --mode rpc`):
+
+- stdio の JSONL。`--model <provider/id>` と `--session <ID>` (続き) は起動の引数で渡す。モデルの切り替えは `set_model`
+- **ツールの実行に権限の確認が無い** (pi の設計)。接続先の `skipPermissions` も効かない。確認が出るのは拡張が `extension_ui_request` で尋ねた時だけ
+- 過去のセッションの一覧を返す RPC のコマンドが無いので、続きから始める一覧に pi のセッションは出ない (タブの復元の続きは `--session` で戻る)
+- プロバイダーのキーが無いとモデルが無く、起動時に注記を出す
 
 Codex (`codex.ts`):
 
@@ -445,7 +460,7 @@ Tauri 標準メニューの Cmd+W は「ウィンドウを閉じる」で WebVie
 
 ### コマンドライン
 
-`beckwell [-p TEXT | -t] [--target NAME] [--mode chat|terminal] [--agent claude|codex|shell] [DIRECTORY]`。使い方は README にある。
+`beckwell [-p TEXT | -t] [--target NAME] [--mode chat|terminal] [--agent claude|codex|opencode|pi|shell] [DIRECTORY]`。使い方は README にある。
 
 - `DIRECTORY` は指定した cwd でタブを開く (`--new-tab` が無くても開く。`-t` / `-p` が無ければ標準入力も読む)。ローカルの相対パスはクライアント側で絶対パスに解決してから渡す (`.` は CLI を実行したディレクトリ)。フォルダ引数はローカルだけ。リモートでは接続先の workingDirectory を使う
 - 実行ファイルが symlink 経由で実行された時 (`current_exe()` の最後の要素が symlink。Install beckwell CLI が作る `/usr/local/bin/beckwell`) は、`run()` の先頭でクライアントとして動いて終わる (`cli::run_client`)。引数と config.yaml を検証し、標準入力を `--preset-message` に変え、`open -n <.app> --args ...` で起動させる。`.app` の実行ファイルをシェルから直接動かすと、GUI がターミナルにぶら下がる (閉じると SIGHUP で落ちる) ため
@@ -486,11 +501,26 @@ macOS の WKWebView は初回描画まで白く、wry は `backgroundColor` を 
 
 `config.yaml` の `startupTab` (`target` / `mode` / `agent`) で、起動時に開くタブを選べる。無ければローカルの Claude のチャット。`targets` に無い接続先はローカルに、その接続先で使えないエージェントは使えるものに寄せる。実機確認では、新規タブの画面をキーで操作しなくても目的のタブを開けるので、これを使うとよい。
 
+## OpenCode と pi の検証環境
+
+`docker/agent-test/` に、opencode と pi を入れて sshd を動かすコンテナがある。Beckwell には SSH の接続先として登録し、リモートの経路ごと確かめる。
+
+```bash
+docker/agent-test/up.sh     # ビルドと起動。1Password の op://development/beckwell-agent-test/.env をコンテナの ~/.agent-env に流し込む
+docker/agent-test/down.sh   # 止める (キーはコンテナごと消える)
+```
+
+- `up.sh` は鍵 (`~id_ed25519`) と `~ssh_config` (Host `beckwell-agent-test`、127.0.0.1:2222) を作る。どちらも `~` で始まるので gitignore される。Beckwell の ssh は `-F` を受けないので、`~/.ssh/config` に `Include <このディレクトリ>/~ssh_config` を足してから、`config.yaml` の接続先に `ssh: beckwell-agent-test` と `workingDirectory: /workspace` を書く
+- キーはホストのディスクに書かず、`op read` の出力をパイプでコンテナに渡す。コンテナのログインシェル (`~/.profile`) が `set -a` で読む
+- OpenCode は、キーが無くても無料の `opencode/*` モデルで動く
+
 ## 既知の制限
 
 - タブを閉じる時の確認は、チャットタブの入力欄に書きかけの文字がある時だけ (「下書きを失わない」の節)。ターミナルタブの入力エリアの下書きと、チャットタブの送っていない指示の列は、確認なしで閉じる (下書きの記録にも入らない)
 - SIGHUP を無視して端末を握るプロセス (nohup 等) は残り、その場合 PTY の読み書きスレッドが残る
 - ローカルの Shell のターミナルタブを開くたびに `startupCommand` が実行される
+- チャットタブの pi は、ツールの実行に権限の確認が無い。過去のセッションの一覧にも出ない
+- チャットタブの OpenCode は、プラン (`plan` の更新)、モードの切り替え、エージェントのファイル・端末の要求 (`fs/*` / `terminal/*`) に未対応
 - チャットタブの Codex は、スラッシュコマンド (`/resume` 以外) と、モデルの選択と、コマンド・ファイル変更以外の要求 (権限の追加、利用者への質問、MCP の入力要求) に未対応
 - macOS の接続先に ssh でチャットを開くと、claude が `Not logged in` になることがある。認証情報が Keychain にあり、ssh のセッションからは読めないため (ターミナルタブで `security unlock-keychain` してから claude を使うことはできる)
 - チャットタブの Restart は、前のプロセスの終了を待たずに次を起動する (SIGTERM は送信済み)

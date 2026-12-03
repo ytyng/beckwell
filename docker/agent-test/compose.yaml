@@ -1,0 +1,9 @@
+name: beckwell-agent-test
+services:
+  agent:
+    build: .
+    image: beckwell-agent-test
+    environment:
+      AUTHORIZED_KEY: ${AUTHORIZED_KEY:?run up.sh}
+    ports:
+      - "127.0.0.1:${AGENT_TEST_SSH_PORT:-2222}:22"

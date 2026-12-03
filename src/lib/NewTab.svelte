@@ -3,7 +3,9 @@
   import { invoke } from '@tauri-apps/api/core';
   import {
     AGENT_LABELS,
+    CHAT_AGENTS,
     LOCAL_TARGET,
+    SKIP_PERMISSIONS_AGENTS,
     MODE_LABELS,
     agentChoices,
     loadLastTabSpec,
@@ -26,7 +28,7 @@
   const ROWS = ['target', 'mode', 'agent', 'session'] as const;
   type Row = (typeof ROWS)[number];
 
-  let targets = $state<TargetInfo[]>([{ name: LOCAL_TARGET, kind: 'local', agents: ['claude', 'codex'], skipPermissions: false }]);
+  let targets = $state<TargetInfo[]>([{ name: LOCAL_TARGET, kind: 'local', agents: CHAT_AGENTS, skipPermissions: false }]);
   let configError = $state<string | null>(null);
   // 接続先の一覧を読み終えるまでは操作を受け付けない。読み込み中の一覧にはローカルしか無く、
   // 前回の選択がリモートでも、すぐ Enter を押すとローカルで開いてしまう
@@ -178,7 +180,7 @@
                 AGENT_LABELS[choice.agent],
                 choice.disabled,
                 choice.reason,
-                yolo && !choice.disabled && choice.agent !== 'shell' ? 'Yolo' : '',
+                yolo && !choice.disabled && SKIP_PERMISSIONS_AGENTS.includes(choice.agent) ? 'Yolo' : '',
               )}
             {/each}
           {/if}

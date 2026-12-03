@@ -3,7 +3,7 @@
 // バックエンド (src-tauri/src/settings.rs) は変えてよいキーを `EDITABLE_KEYS` で絞り、保存の前に
 // 設定全体を Config と build_targets で検証し直す。ここの検証は送る前に項目の横へ出すためのもの。
 
-import type { Agent } from './tab-spec';
+import { ALL_AGENTS, CHAT_AGENTS, type Agent } from './tab-spec';
 
 export const CONFIG_OVERRIDE_COMMAND_KEY = 'config_override_command';
 
@@ -44,10 +44,10 @@ export const DISPLAYS = [
   { value: 'bar', label: 'Bar under the tabs' },
 ];
 
-export const AGENTS: Agent[] = ['claude', 'codex', 'shell'];
+export const AGENTS: Agent[] = ALL_AGENTS;
 
 /// 接続先の `agents` に書けるもの (`shell` は書けない: build_targets が拒否する。素のシェルは常に開ける)
-export const TARGET_AGENTS: Agent[] = ['claude', 'codex'];
+export const TARGET_AGENTS: Agent[] = CHAT_AGENTS;
 
 export const OP_COMMAND_EXAMPLE = 'op read "op://<vault>/<item>/<field>"';
 

@@ -117,11 +117,13 @@ impl Target {
 pub enum Agent {
     Claude,
     Codex,
+    OpenCode,
+    Pi,
     Shell,
 }
 
 // 接続先の agents を省略した時に使えるエージェント
-const ALL_AGENTS: [Agent; 2] = [Agent::Claude, Agent::Codex];
+const ALL_AGENTS: [Agent; 4] = [Agent::Claude, Agent::Codex, Agent::OpenCode, Agent::Pi];
 
 // 権限確認を飛ばす時に足す引数。チャットの `codex app-server` にはターミナルの `--dangerously-bypass-approvals-and-sandbox`
 // に当たるフラグが無いので、設定の上書き (-c) で渡す (thread/start の既定の承認方針とサンドボックスになる。codex 0.162 で確認)
@@ -134,6 +136,8 @@ impl Agent {
         match self {
             Agent::Claude => Some("claude"),
             Agent::Codex => Some("codex"),
+            Agent::OpenCode => Some("opencode"),
+            Agent::Pi => Some("pi"),
             Agent::Shell => None,
         }
     }
@@ -154,7 +158,8 @@ impl Agent {
         match self {
             Agent::Claude => CLAUDE_SKIP_PERMISSIONS,
             Agent::Codex => CODEX_CHAT_SKIP_PERMISSIONS,
-            Agent::Shell => &[],
+            // OpenCode は自分の設定 (permission) に従い、pi には権限の確認が無い
+            Agent::OpenCode | Agent::Pi | Agent::Shell => &[],
         }
     }
 }
@@ -224,7 +229,7 @@ pub fn build_targets(configs: &[TargetConfig]) -> Result<Vec<Target>, String> {
             Some(agents) => {
                 if agents.is_empty() || agents.contains(&Agent::Shell) {
                     return Err(format!(
-                        "targets.{}.agents: list one or both of \"claude\" and \"codex\"",
+                        "targets.{}.agents: list at least one of \"claude\", \"codex\", \"opencode\" and \"pi\"",
                         name
                     ));
                 }
