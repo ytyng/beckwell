@@ -58,15 +58,21 @@ export function tabSummaryTitle(title: string, summary: string | undefined): str
 // 番号を黄色の丸の上に載せる。以前はチャットタブのヘッダー右端の丸で出していたが、前面のタブの分しか見えず、
 // 場所も目に入りにくかった
 
+// 黄色の丸は脈打つように動かす (CYBERNEURA-DEV-1485)。丸の拡大縮小・明滅と、外へ広がって消える輪は
+// app.css の `.tab-working-indicator` が擬似要素で描く。番号の文字は動かさない (読みにくくなるため)
+
+/** 動いている間の丸 (番号の背景と、番号の無いタブの丸) に付ける、アニメーションのクラス */
+export const TAB_WORKING_INDICATOR_CLASS = 'tab-working-indicator';
+
 /**
  * タブの番号 (1〜9) のクラス。動いている間は黄色の丸に濃い文字、それ以外は従来の灰色の文字。
- * 丸の大きさは返事待ちのバッヂ (`w-3.5 h-3.5`) と揃える
+ * 丸の大きさは返事待ちのバッヂ (`w-3.5 h-3.5`) と揃える。丸そのものは `TAB_WORKING_INDICATOR_CLASS` が描く
  */
 export function tabNumberClasses(working: boolean): string {
   return working
-    ? 'inline-flex items-center justify-center w-3.5 h-3.5 rounded-full bg-amber-400 text-[#141414] text-[9px] font-bold leading-none'
+    ? `${TAB_WORKING_INDICATOR_CLASS} inline-flex items-center justify-center w-3.5 h-3.5 text-[#141414] text-[9px] font-bold leading-none`
     : 'text-[10px] text-[#666]';
 }
 
 /** 番号の無いタブ (10 番目以降) で、動いている間だけ出す丸のクラス */
-export const TAB_WORKING_DOT_CLASSES = 'w-2 h-2 rounded-full bg-amber-400';
+export const TAB_WORKING_DOT_CLASSES = `${TAB_WORKING_INDICATOR_CLASS} w-2 h-2`;

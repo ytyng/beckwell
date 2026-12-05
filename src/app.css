@@ -266,3 +266,75 @@
   background-color: #f59e0b;
   color: #111;
 }
+
+/*
+ * タブの番号の、エージェントが動いている間の黄色の丸 (CYBERNEURA-DEV-1485)。
+ * 丸 (::before) が大きさと明るさを周期的に変え、同じ周期で外側に輪 (::after) が広がって消える。
+ * 番号の文字は要素そのものに載っていて動かさない (丸だけを擬似要素にしているのはこのため)。
+ * 丸の最小値 (scale 0.82 / opacity 0.7) は、濃い文字の番号が読める範囲に留めている
+ */
+.tab-working-indicator {
+  position: relative;
+  isolation: isolate;
+}
+
+.tab-working-indicator::before,
+.tab-working-indicator::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  border-radius: 9999px;
+  pointer-events: none;
+}
+
+.tab-working-indicator::before {
+  background-color: var(--color-amber-400, oklch(82.8% 0.189 84.429));
+  /* 光彩は形を固定し、丸と一緒に transform / opacity で動かす (影そのものを補間すると毎フレーム再描画になる) */
+  box-shadow: 0 0 5px 1px color-mix(in srgb, var(--color-amber-400, oklch(82.8% 0.189 84.429)) 45%, transparent);
+  animation: tab-working-pulse 1.6s ease-in-out infinite;
+}
+
+.tab-working-indicator::after {
+  box-shadow: 0 0 0 1.5px var(--color-amber-400, oklch(82.8% 0.189 84.429));
+  opacity: 0;
+  animation: tab-working-ripple 1.6s ease-out infinite;
+}
+
+@keyframes tab-working-pulse {
+  0%,
+  100% {
+    transform: scale(0.82);
+    opacity: 0.7;
+  }
+  50% {
+    transform: scale(1.08);
+    opacity: 1;
+  }
+}
+
+@keyframes tab-working-ripple {
+  0% {
+    transform: scale(0.9);
+    opacity: 0.6;
+  }
+  70%,
+  100% {
+    transform: scale(1.9);
+    opacity: 0;
+  }
+}
+
+/* 動きを減らす設定の時は、従来どおり止まった丸だけを出す */
+@media (prefers-reduced-motion: reduce) {
+  .tab-working-indicator::before {
+    animation: none;
+    transform: none;
+    opacity: 1;
+  }
+
+  .tab-working-indicator::after {
+    animation: none;
+    display: none;
+  }
+}

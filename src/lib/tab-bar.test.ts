@@ -1,5 +1,7 @@
 import { describe, expect, it } from 'vitest';
-import { TAB_WORKING_DOT_CLASSES, tabClasses, tabHoverTitle, tabLabel, tabNumberClasses, tabSummaryTitle, tabTitle, WAITING_BADGE, WAITING_TITLE_SUFFIX } from './tab-bar';
+// @ts-expect-error node:fs の型 (@types/node) は入れていない。テストは node で動く
+import { readFileSync } from 'node:fs';
+import { TAB_WORKING_DOT_CLASSES, TAB_WORKING_INDICATOR_CLASS, tabClasses, tabHoverTitle, tabLabel, tabNumberClasses, tabSummaryTitle, tabTitle, WAITING_BADGE, WAITING_TITLE_SUFFIX } from './tab-bar';
 
 describe('tabClasses', () => {
   it('keeps the plain colours when nothing is waiting', () => {
@@ -59,13 +61,43 @@ describe('tabNumberClasses (working indicator)', () => {
   });
 
   it('puts the number on a yellow circle while working', () => {
-    const classes = tabNumberClasses(true);
-    expect(classes).toContain('rounded-full');
-    expect(classes).toContain('bg-amber-400');
+    const classes = tabNumberClasses(true).split(' ');
+    // 丸そのものは app.css の .tab-working-indicator が擬似要素で描き、脈打たせる (CYBERNEURA-DEV-1485)
+    expect(classes).toContain(TAB_WORKING_INDICATOR_CLASS);
+    expect(classes).toContain('w-3.5');
     expect(classes).not.toContain('text-[#666]');
   });
 
-  it('has a dot for tabs without a number', () => {
-    expect(TAB_WORKING_DOT_CLASSES).toContain('bg-amber-400');
+  it('keeps the animated circle off idle numbers', () => {
+    expect(tabNumberClasses(false).split(' ')).not.toContain(TAB_WORKING_INDICATOR_CLASS);
+  });
+
+  it('has an animated dot for tabs without a number', () => {
+    expect(TAB_WORKING_DOT_CLASSES.split(' ')).toContain(TAB_WORKING_INDICATOR_CLASS);
+  });
+
+  it('defines the indicator animation in app.css, with a reduced-motion fallback', () => {
+    // vitest は CSS の import を空にするので、ファイルを直接読む
+    const css = readFileSync(new URL('../app.css', import.meta.url), 'utf8');
+    // `from` 以降でセレクターを含むルールの中身を全部つなげて返す (共通部分を並べて書いたルールも拾う)
+    const rule = (from: number, selector: string) => {
+      let body = '';
+      for (let at = css.indexOf(`${selector}`, from); at >= 0; at = css.indexOf(`${selector}`, at + 1)) {
+        const open = css.indexOf('{', at);
+        body += css.slice(open, css.indexOf('}', open));
+      }
+      expect(body).not.toBe('');
+      return body;
+    };
+    const cls = `.${TAB_WORKING_INDICATOR_CLASS}`;
+    expect(rule(0, `${cls}::before`)).toMatch(/animation: tab-working-pulse /);
+    expect(rule(0, `${cls}::after`)).toMatch(/animation: tab-working-ripple /);
+    expect(css).toContain('@keyframes tab-working-pulse');
+    expect(css).toContain('@keyframes tab-working-ripple');
+
+    const reduced = css.indexOf('@media (prefers-reduced-motion: reduce)');
+    expect(reduced).toBeGreaterThanOrEqual(0);
+    expect(rule(reduced, `${cls}::before`)).toContain('animation: none');
+    expect(rule(reduced, `${cls}::after`)).toContain('animation: none');
   });
 });
