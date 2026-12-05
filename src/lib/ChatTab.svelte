@@ -12,6 +12,7 @@
   import Markdown from '$lib/chat/Markdown.svelte';
   import TerminalIcon from '$lib/TerminalIcon.svelte';
   import SendIcon from '$lib/SendIcon.svelte';
+  import { addInputTab, initialInputTabs, inputTabsDraft, MAX_INPUT_TABS, switchInputTab, type InputTabs } from '$lib/chat/input-tabs';
   import QuestionCard from '$lib/chat/QuestionCard.svelte';
   import MessageQueue from '$lib/chat/MessageQueue.svelte';
   import SessionPicker from '$lib/chat/SessionPicker.svelte';
@@ -90,6 +91,8 @@
   const lastResultIndex = $derived(items.findLastIndex((item) => item.kind === 'result'));
   // ACE の内容。Send ボタンの活性判定用に change イベントで同期する
   let input = $state('');
+  // 入力欄のタブ (CYBERNEURA-DEV-1486、chat/input-tabs.ts)。ACE には前面のタブの文字だけを出し、裏のタブの文字はここに持つ
+  let inputTabs = $state<InputTabs>(initialInputTabs());
   let cwdInput = $state(initialCwd ?? '');
   let model = $state(untrack(() => initialModel) ?? '');
   let busy = $state(false);
@@ -574,8 +577,9 @@
         toCwd: to.cwd || null,
       });
       if (destroyed) return;
-      // 書きかけの下書きと、まだ送っていない列の指示は、移した先の入力欄の下に残す (タブの入れ替えで消えないように)
-      const leftovers = [editor?.getValue() ?? '', ...queue.map((q) => q.text)].map((t) => t.trim()).filter(Boolean);
+      // 書きかけの下書き (裏の入力欄のタブも含む) と、まだ送っていない列の指示は、移した先の入力欄の下に残す
+      // (タブの入れ替えで消えないように)
+      const leftovers = [editor ? inputTabsDraft(inputTabs, editor.getValue()) : '', ...queue.map((q) => q.text)].map((t) => t.trim()).filter(Boolean);
       const message = [movedSessionMessage(from, to), ...leftovers].join('\n\n');
       const notes = transferNotes(sessionId, from, to, result);
       const attachments = attachmentNote(leftovers, from, to, LOCAL_TARGET);
@@ -903,6 +907,9 @@
       enableBasicAutocompletion: [slashCompleter],
       enableLiveAutocompletion: [slashCompleter],
     });
+    // 右下に重ねる入力欄のタブ (CYBERNEURA-DEV-1486) の高さぶん、末尾の後ろに余白を足す。
+    // 末尾までスクロールした時と、文字が入力欄に収まる時は、最後の行がタブの列に隠れない
+    editor.renderer.setScrollMargin(0, 20, 0, 0);
     editor.session.on('change', () => {
       input = editor.getValue();
     });
@@ -1028,9 +1035,36 @@
   }
 
   // 入力欄の今の文字。入力欄 (ACE) ができるまでは、開く時に渡された文字を返す (その間に保存が走っても、
-  // 開き直した下書きや閉じたタブから戻した下書きを「空」として書かないように)
+  // 開き直した下書きや閉じたタブから戻した下書きを「空」として書かないように)。
+  // 入力欄のタブが複数ある時は、文字のあるタブを空行でつないだもの (裏のタブの文字も閉じる前の確認と記録に含める)
   export function draftText(): string {
-    return editor ? input : (presetMessage ?? '');
+    return editor ? inputTabsDraft(inputTabs, input) : (presetMessage ?? '');
+  }
+
+  // 入力欄のタブを切り替えられるか。添付の印を入れている間 (ACE のアンカーが今の文字を指している) と、
+  // 添付を待って送ろうとしている間・記録を移している間は切り替えない
+  const inputTabsLocked = $derived(pendingBatches > 0 || sending || moving);
+
+  function showInputTab(next: InputTabs & { text: string }) {
+    // 今のタブのまま (前面の番号を押した、上限で + が効かない) なら、文字も取り消しの履歴も触らない
+    if (next.active === inputTabs.active && next.slots.length === inputTabs.slots.length) return;
+    inputTabs = { slots: next.slots, active: next.active };
+    if (!editor) return;
+    editor.completer?.detach();
+    editor.setValue(next.text, 1);
+    // 取り消しで別のタブの文字に戻らないように、履歴は切り替えるたびに捨てる
+    editor.session.getUndoManager().reset();
+    editor.focus();
+  }
+
+  function selectInputTab(index: number) {
+    if (!editor || inputTabsLocked) return;
+    showInputTab(switchInputTab(inputTabs, editor.getValue(), index));
+  }
+
+  function newInputTab() {
+    if (!editor || inputTabsLocked) return;
+    showInputTab(addInputTab(inputTabs, editor.getValue()));
   }
 
   // タブを閉じる前の確認 (CloseTabConfirm) を取り消した後に、フォーカスを入力欄へ戻す
@@ -1040,7 +1074,7 @@
 
   // snapshot に入るものが変わったら、ページに保存を予約させる
   $effect(() => {
-    void [input, cwdInput, model, session, processResume, persistentId, persistentEnded, items.length];
+    void [input, inputTabs, cwdInput, model, session, processResume, persistentId, persistentEnded, items.length];
     untrack(() => onStateChange?.());
   });
 
@@ -1656,7 +1690,34 @@
   {/if}
 
   <div class="flex shrink-0 border-t border-[#444]">
-    <div class="flex-1 min-w-0 h-[100px]" bind:this={editorElement}></div>
+    <div class="relative flex-1 min-w-0 h-[100px]">
+      <div class="w-full h-full" bind:this={editorElement}></div>
+      <!-- 入力欄のタブ (CYBERNEURA-DEV-1486)。あまり使わないので右下に小さく、普段は薄く出す。
+           番号はタブが 2 つ以上の時だけ。空のタブは離れた時に閉じる -->
+      <div class="absolute bottom-1 right-4 z-10 flex items-center gap-0.5 rounded bg-[#272822]/80 px-0.5 text-[10px] leading-none opacity-50 hover:opacity-100 focus-within:opacity-100 transition-opacity" data-annotate="input-tabs">
+        {#if inputTabs.slots.length > 1}
+          {#each inputTabs.slots as _, index (index)}
+            <button
+              type="button"
+              class="min-w-4 h-4 px-1 rounded {index === inputTabs.active ? 'bg-[#5a3d14] text-white' : 'text-[#aaa] hover:bg-[#444]'} disabled:opacity-40"
+              title="Input tab {index + 1}"
+              aria-label="Input tab {index + 1}"
+              aria-pressed={index === inputTabs.active}
+              disabled={inputTabsLocked}
+              onclick={() => selectInputTab(index)}
+            >{index + 1}</button>
+          {/each}
+        {/if}
+        <button
+          type="button"
+          class="w-4 h-4 rounded text-[#aaa] hover:bg-[#444] hover:text-white disabled:opacity-40"
+          title="New input tab: write something else and switch back later (an empty tab closes when you leave it)"
+          aria-label="New input tab"
+          disabled={inputTabsLocked || inputTabs.slots.length >= MAX_INPUT_TABS}
+          onclick={newInputTab}
+        >+</button>
+      </div>
+    </div>
     {#if busy}
       <!-- 応答待ちの間も入力は受け付け、Queue (または Cmd+Enter) で列に積む -->
       <div class="flex flex-col shrink-0">
