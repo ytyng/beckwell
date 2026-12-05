@@ -1,13 +1,14 @@
 // 新規タブで選ぶ 3 つの軸: 接続先 / 画面 / 起動するもの
 export type TabMode = 'chat' | 'terminal';
 // チャットタブでも起動できるエージェント
-export type ChatAgent = 'claude' | 'codex' | 'opencode' | 'pi';
+export type ChatAgent = 'claude' | 'codex' | 'opencode' | 'pi' | 'aider';
 // shell はターミナル専用 (エージェントを起動せず、素のシェルを開く)
 export type Agent = ChatAgent | 'shell';
-export const CHAT_AGENTS: ChatAgent[] = ['claude', 'codex', 'opencode', 'pi'];
+export const CHAT_AGENTS: ChatAgent[] = ['claude', 'codex', 'opencode', 'pi', 'aider'];
 export const ALL_AGENTS: Agent[] = [...CHAT_AGENTS, 'shell'];
-// 接続先の skipPermissions が効くエージェント (OpenCode は自分の設定に従い、pi には権限の確認が無い)
-export const SKIP_PERMISSIONS_AGENTS: Agent[] = ['claude', 'codex'];
+// 接続先の skipPermissions が効くエージェント (OpenCode は自分の設定に従い、pi には権限の確認が無い。
+// aider は --yes-always で起動する)
+export const SKIP_PERMISSIONS_AGENTS: Agent[] = ['claude', 'codex', 'aider'];
 
 export function isChatAgent(value: unknown): value is ChatAgent {
   return CHAT_AGENTS.includes(value as ChatAgent);
@@ -27,7 +28,7 @@ export const LOCAL_TARGET = 'local';
 export const DEFAULT_TAB_SPEC: TabSpec = { target: LOCAL_TARGET, mode: 'chat', agent: 'claude' };
 
 export const MODE_LABELS: Record<TabMode, string> = { chat: 'Chat', terminal: 'Terminal' };
-export const AGENT_LABELS: Record<Agent, string> = { claude: 'Claude', codex: 'Codex', opencode: 'OpenCode', pi: 'pi', shell: 'Shell' };
+export const AGENT_LABELS: Record<Agent, string> = { claude: 'Claude', codex: 'Codex', opencode: 'OpenCode', pi: 'pi', aider: 'Aider', shell: 'Shell' };
 
 // その画面と接続先で選べるもの。disabled は一覧には出すが選べないもので、reason がその理由
 export function agentChoices(mode: TabMode, target?: TargetInfo): { agent: Agent; disabled: boolean; reason: string }[] {

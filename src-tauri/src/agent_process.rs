@@ -327,6 +327,8 @@ fn agent_argv(
         // モデルと続きのセッションは、起動した後にフロントが ACP の要求で選ぶ
         Agent::OpenCode => vec!["opencode", "acp"],
         Agent::Pi => vec!["pi", "--mode", "rpc"],
+        // aider には JSON で話すモードが無いので、aider が入った Python で中継 (エンジンの aider-bridge.py) を動かす
+        Agent::Aider => vec!["sh", "-c", AIDER_LAUNCHER, "aider-bridge", AIDER_BRIDGE, "--no-fancy-input", "--no-pretty"],
         Agent::Shell => return Err("A shell cannot be opened in a chat tab".to_string()),
     };
     let mut argv: Vec<String> = argv.into_iter().map(String::from).collect();
@@ -337,7 +339,7 @@ fn agent_argv(
     if skip_permissions {
         argv.extend(agent.chat_skip_permissions_args().iter().map(|a| a.to_string()));
     }
-    if let (Agent::Claude | Agent::Pi, Some(model)) = (agent, model) {
+    if let (Agent::Claude | Agent::Pi | Agent::Aider, Some(model)) = (agent, model) {
         check_argument(&model)?;
         argv.push("--model".into());
         argv.push(model);
@@ -357,6 +359,34 @@ fn agent_argv(
     }
     Ok(argv)
 }
+
+const AIDER_BRIDGE: &str = include_str!("../../vendor/beckwell-ai-chat/src/aider-bridge.py");
+
+// aider の実行ファイルの shebang から、aider が入った Python を探して中継を動かす ($1 が中継、残りが aider の引数)。
+// uv / pipx / Homebrew の実行ファイルは `#!<python>` で、パスが長い (空白を含む) 時は pip と uv が
+// `#!/bin/sh` の次の行に `'''exec' <python> "$0" "$@"` を書く (パスは '...' か "..." で囲むか、囲まない)。
+// pyenv / asdf の shim や Nix のラッパーは shebang が bash なので、Python と取り違えないよう python* の時だけ使い、
+// それ以外は aider を import できる python3 を探す (中継と同じく、作業ディレクトリを sys.path から外して試す)。見つからない時は BECKWELL_AIDER_PYTHON で指定できる
+const AIDER_LAUNCHER: &str = r#"b=$1; shift
+if [ -n "${BECKWELL_AIDER_PYTHON:-}" ]; then exec "$BECKWELL_AIDER_PYTHON" -c "$b" "$@"; fi
+a=$(command -v aider) || { echo "aider is not installed (not found in PATH)" >&2; exit 127; }
+IFS= read -r l < "$a" || l=
+p=
+case $l in
+'#!/bin/sh'*)
+  p=$(sed -n "2s/^'''exec' \(.*\) \"\$0\" \"\$@\"\$/\1/p" "$a")
+  p=${p#[\"\']}; p=${p%[\"\']} ;;
+'#!'*)
+  s=${l#??}; s=${s# }; f=${s%% *}; r=${s#"$f"}; r=${r# }; r=${r%% *}
+  case ${f##*/} in
+  python*) p=$f ;;
+  env) case $r in python*) p=$r ;; esac ;;
+  esac ;;
+esac
+if [ -z "$p" ] && python3 -c 'import sys; del sys.path[0]; import aider' >/dev/null 2>&1; then p=python3; fi
+[ -n "$p" ] && exec "$p" -c "$b" "$@"
+echo "cannot find the Python that runs $a (set BECKWELL_AIDER_PYTHON)" >&2
+exit 127"#;
 
 // 起動の引数に置く値。`-` で始まるとオプションとして読まれるので断る。
 // 断った値はエラーに含めない (誤って API キーなどを入れた時に、そのまま画面に出さないため)
@@ -433,6 +463,84 @@ mod tests {
         assert_eq!(opencode, ["opencode", "acp"]);
         assert_eq!(pi, ["pi", "--mode", "rpc", "--model", "openai/gpt-5", "--session", "01a23b69-9983"]);
         assert_eq!(plain_pi, ["pi", "--mode", "rpc"]);
+    }
+
+    #[test]
+    fn agent_argv_starts_aider_through_the_bridge() {
+        // Arrange / Act
+        let aider = agent_argv(Agent::Aider, true, true, Some("ollama_chat/qwen".into()), Some("ignored".into())).unwrap();
+        let plain = agent_argv(Agent::Aider, false, false, None, None).unwrap();
+
+        // Assert: 中継のスクリプトを $1 に渡し、aider の引数をその後ろに並べる。続きのセッションは aider に無い
+        assert_eq!(&aider[..3], ["sh", "-c", AIDER_LAUNCHER]);
+        assert_eq!(aider[4], AIDER_BRIDGE);
+        assert_eq!(&aider[5..], ["--no-fancy-input", "--no-pretty", "--yes-always", "--model", "ollama_chat/qwen"]);
+        assert_eq!(&plain[5..], ["--no-fancy-input", "--no-pretty"]);
+        assert!(agent_argv(Agent::Aider, false, false, Some("--api-key=x".into()), None).is_err());
+    }
+
+    // 偽の aider を PATH に置き、ランチャーが shebang から Python を見つけて中継と引数を渡すことを確かめる
+    #[cfg(unix)]
+    #[test]
+    fn aider_launcher_finds_the_python_of_aider() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("beckwell-aider-launcher-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("bin")).unwrap();
+        std::fs::create_dir_all(dir.join("long path")).unwrap();
+        let write_exec = |path: std::path::PathBuf, body: &str| {
+            std::fs::write(&path, body).unwrap();
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        };
+        // 「Python」は受け取った引数を出すだけのスクリプト
+        let python = dir.join("long path/python");
+        write_exec(python.clone(), "#!/bin/sh\nprintf '%s|' \"$0\" \"$@\"\n");
+        let run = |aider_body: &str, env: Option<&str>| {
+            write_exec(dir.join("bin/aider"), aider_body);
+            let mut command = std::process::Command::new("sh");
+            command
+                .arg("-c")
+                .arg(AIDER_LAUNCHER)
+                .args(["aider-bridge", "BRIDGE", "--no-pretty"])
+                .env("PATH", format!("{}:/usr/bin:/bin", dir.join("bin").display()))
+                .env_remove("BECKWELL_AIDER_PYTHON");
+            if let Some(value) = env {
+                command.env("BECKWELL_AIDER_PYTHON", value);
+            }
+            let output = command.output().unwrap();
+            (String::from_utf8_lossy(&output.stdout).to_string(), String::from_utf8_lossy(&output.stderr).to_string(), output.status.code())
+        };
+        let expected = format!("{}|-c|BRIDGE|--no-pretty|", python.display());
+
+        // Act
+        let trampoline = run(&format!("#!/bin/sh\n'''exec' '{}' \"$0\" \"$@\"\n' '''\nimport sys\n", python.display()), None);
+        let override_env = run("#!/bin/sh\necho not python\n", Some(python.to_str().unwrap()));
+        let unknown = run("#!/bin/sh\nexec something\n", None);
+        std::fs::create_dir_all(dir.join("plain")).unwrap();
+        let plain_python = dir.join("plain/python");
+        write_exec(plain_python.clone(), "#!/bin/sh\nprintf '%s|' \"$0\" \"$@\"\n");
+        let shebang = run(&format!("#!{}\nimport sys\n", plain_python.display()), None);
+        let double_quoted = run(&format!("#!/bin/sh\n'''exec' \"{}\" \"$0\" \"$@\"\n' '''\n", python.display()), None);
+        let bare = run(&format!("#!/bin/sh\n'''exec' {} \"$0\" \"$@\"\n' '''\n", plain_python.display()), None);
+        // env 経由の shebang は PATH から探す
+        write_exec(dir.join("bin/python3.99"), "#!/bin/sh\nprintf 'env|'; printf '%s|' \"$@\"\n");
+        let env = run("#!/usr/bin/env python3.99\nimport sys\n", None);
+        // pyenv の shim のような bash のラッパーは Python として動かさない (aider を import できる python3 も無い)
+        let shim = run("#!/usr/bin/env bash\nexec pyenv exec aider \"$@\"\n", None);
+
+        // Assert
+        let plain_expected = format!("{}|-c|BRIDGE|--no-pretty|", plain_python.display());
+        assert_eq!(shebang.0, plain_expected);
+        assert_eq!(double_quoted.0, expected);
+        assert_eq!(bare.0, plain_expected);
+        assert_eq!(env.0, "env|-c|BRIDGE|--no-pretty|");
+        assert_eq!(shim.2, Some(127));
+        assert!(shim.1.contains("BECKWELL_AIDER_PYTHON"), "{}", shim.1);
+        assert_eq!(trampoline.0, expected);
+        assert_eq!(override_env.0, expected);
+        assert_eq!(unknown.2, Some(127));
+        assert!(unknown.1.contains("BECKWELL_AIDER_PYTHON"));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

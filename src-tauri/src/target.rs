@@ -119,17 +119,20 @@ pub enum Agent {
     Codex,
     OpenCode,
     Pi,
+    Aider,
     Shell,
 }
 
 // 接続先の agents を省略した時に使えるエージェント
-const ALL_AGENTS: [Agent; 4] = [Agent::Claude, Agent::Codex, Agent::OpenCode, Agent::Pi];
+const ALL_AGENTS: [Agent; 5] = [Agent::Claude, Agent::Codex, Agent::OpenCode, Agent::Pi, Agent::Aider];
 
 // 権限確認を飛ばす時に足す引数。チャットの `codex app-server` にはターミナルの `--dangerously-bypass-approvals-and-sandbox`
 // に当たるフラグが無いので、設定の上書き (-c) で渡す (thread/start の既定の承認方針とサンドボックスになる。codex 0.162 で確認)
 const CLAUDE_SKIP_PERMISSIONS: &[&str] = &["--dangerously-skip-permissions"];
 const CODEX_TERMINAL_SKIP_PERMISSIONS: &[&str] = &["--dangerously-bypass-approvals-and-sandbox"];
 const CODEX_CHAT_SKIP_PERMISSIONS: &[&str] = &["-c", "approval_policy=\"never\"", "-c", "sandbox_mode=\"danger-full-access\""];
+// aider の --yes-always も、シェルのコマンドの実行 (explicit_yes_required の確認) には no と答える
+const AIDER_SKIP_PERMISSIONS: &[&str] = &["--yes-always"];
 
 impl Agent {
     fn command(self) -> Option<&'static str> {
@@ -138,6 +141,7 @@ impl Agent {
             Agent::Codex => Some("codex"),
             Agent::OpenCode => Some("opencode"),
             Agent::Pi => Some("pi"),
+            Agent::Aider => Some("aider"),
             Agent::Shell => None,
         }
     }
@@ -148,6 +152,7 @@ impl Agent {
         let args: &[&str] = match (self, skip_permissions) {
             (Agent::Claude, true) => CLAUDE_SKIP_PERMISSIONS,
             (Agent::Codex, true) => CODEX_TERMINAL_SKIP_PERMISSIONS,
+            (Agent::Aider, true) => AIDER_SKIP_PERMISSIONS,
             _ => &[],
         };
         Some(std::iter::once(command).chain(args.iter().copied()).collect::<Vec<_>>().join(" "))
@@ -158,6 +163,7 @@ impl Agent {
         match self {
             Agent::Claude => CLAUDE_SKIP_PERMISSIONS,
             Agent::Codex => CODEX_CHAT_SKIP_PERMISSIONS,
+            Agent::Aider => AIDER_SKIP_PERMISSIONS,
             // OpenCode は自分の設定 (permission) に従い、pi には権限の確認が無い
             Agent::OpenCode | Agent::Pi | Agent::Shell => &[],
         }
@@ -229,7 +235,7 @@ pub fn build_targets(configs: &[TargetConfig]) -> Result<Vec<Target>, String> {
             Some(agents) => {
                 if agents.is_empty() || agents.contains(&Agent::Shell) {
                     return Err(format!(
-                        "targets.{}.agents: list at least one of \"claude\", \"codex\", \"opencode\" and \"pi\"",
+                        "targets.{}.agents: list at least one of \"claude\", \"codex\", \"opencode\", \"pi\" and \"aider\"",
                         name
                     ));
                 }

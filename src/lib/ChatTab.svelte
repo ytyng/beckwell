@@ -1527,7 +1527,8 @@
   {#if session || usage}
     <div class="flex gap-4 px-3 py-1 shrink-0 bg-[#1a1208] border-b border-[#333] text-[11px] text-[#999] font-mono truncate">
       {#if session}
-        <span>session {session.sessionId.slice(0, 8)}</span>
+        <!-- aider にはセッションの ID が無い -->
+        {#if session.sessionId}<span>session {session.sessionId.slice(0, 8)}</span>{/if}
         <span>{session.model}</span>
         <span>{session.detail}</span>
       {/if}
@@ -1628,7 +1629,7 @@
             {item.summary}{#if item.at !== null && itemIndex === lastResultIndex}<span data-find-ignore title={new Date(item.at).toLocaleString()}>{' · '}{formatElapsed(item.at, now)}</span>{/if}
           </div>
         {:else if item.kind === 'note'}
-          <div class="text-xs font-mono {item.level === 'error' ? 'text-red-400' : 'text-[#777]'}">{item.text}</div>
+          <div class="text-xs font-mono whitespace-pre-wrap break-words {item.level === 'error' ? 'text-red-400' : 'text-[#777]'}">{item.text}</div>
         {:else if item.kind === 'command'}
           <div class="rounded border border-[#3a3a3a] bg-[#1b1b1b] px-3 py-2 text-xs" data-annotate="command-result">
             <div class="font-mono text-[#9ab]">{item.command}{item.output === null ? ' …' : ''}</div>
