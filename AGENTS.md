@@ -123,6 +123,10 @@ pgrep -P "$(pgrep -f target/debug/beckwell | head -1)"  # アプリの子プロ�
 
 ## 設計上の要点
 
+### ボタンの絵文字 (CYBERNEURA-DEV-1487)
+
+チャットタブの操作ボタンは文字ではなく絵文字 (Send だけは紙ヒコーキの線画 `SendIcon.svelte`。Unicode に紙ヒコーキの絵文字は無い) で出す: Send / Queue 📥 / Stop ⏹️ (止めている間 ⏳) / Move… 🚚 / Reconnect 🔄 / End 🛑 / 列の Resume ▶️ / 権限確認の Allow ✅・Deny 🚫 / 質問の Submit ✅・Decline 🚫。元の名前は `aria-label` と `title` (ホバー) に残す。テストはボタンを `aria-label` で探す。Settings 画面と確認ダイアログ (Close / Cancel / Discard 等) と、Move… のパネルの確定ボタン (Move / Cancel)、⋮ メニューの項目 (Restart など。メニューは文字で選ぶもの)、状態を示すバッヂ (Sandbox / RC / Plan / Persistent) は文字のまま (複数語の操作や状態の名前は絵文字にすると意味が伝わらない)
+
 ### タブ
 
 - タブの一覧はフロントだけが持つ (`tabs: { id, title, kind, target }[]`)。タブ ID は全ての種類で共通の連番

@@ -11,6 +11,7 @@
   import { parsePersistentSessions, type PersistentSummary } from '$lib/chat/persistent';
   import Markdown from '$lib/chat/Markdown.svelte';
   import TerminalIcon from '$lib/TerminalIcon.svelte';
+  import SendIcon from '$lib/SendIcon.svelte';
   import QuestionCard from '$lib/chat/QuestionCard.svelte';
   import MessageQueue from '$lib/chat/MessageQueue.svelte';
   import SessionPicker from '$lib/chat/SessionPicker.svelte';
@@ -1417,18 +1418,20 @@
         class="px-3 py-1 rounded bg-[#333] hover:bg-[#444] text-[#eee] disabled:opacity-40"
         title="Move this session to another target or directory and continue it there"
         disabled={starting || busy || moving || sending || pendingBatches > 0 || sandboxChanging}
+        aria-label="Move…"
         onclick={() => (moveOpen ? (moveOpen = false) : openMove())}
         data-annotate="move-session"
-      >Move…</button>
+      ><span class="text-base leading-none" aria-hidden="true">🚚</span></button>
     {/if}
     {#if canReconnect}
       <button
         type="button"
         class="px-3 py-1 rounded bg-[#2f5d3a] hover:bg-[#3a7148] text-[#eee] disabled:opacity-40"
         title="Connect again to the persistent session and continue"
+        aria-label="Reconnect"
         onclick={reconnect}
         data-annotate="reconnect"
-      >Reconnect</button>
+      ><span class="text-base leading-none" aria-hidden="true">🔄</span></button>
     {/if}
     {#if persistent && persistentId && !persistentEnded}
       <button
@@ -1436,9 +1439,10 @@
         class="px-3 py-1 rounded bg-[#333] hover:bg-[#444] text-[#eee] disabled:opacity-40"
         title="Stop the agent on {target} and end this persistent session"
         disabled={starting || moving}
+        aria-label="End"
         onclick={endPersistent}
         data-annotate="end-persistent"
-      >End</button>
+      ><span class="text-base leading-none" aria-hidden="true">🛑</span></button>
     {/if}
     <!-- ⋮ メニュー (要約バーの表示、モデルの切り替え、Restart)。
          切れている間は Start を出さない (押すと、繋ぎ直せる永続セッションを終わらせて新しく始めてしまう) -->
@@ -1573,8 +1577,8 @@
                 <span class="ms-auto shrink-0 {item.decision === 'allow' ? 'text-emerald-400' : item.decision === 'deny' ? 'text-red-400' : 'text-[#888]'}">{item.decision === 'allow' ? 'allowed' : item.decision === 'deny' ? 'denied' : 'cancelled'}</span>
               {:else}
                 <div class="ms-auto flex gap-2 shrink-0">
-                  <button type="button" class="px-3 py-1 rounded bg-emerald-700 hover:bg-emerald-600 text-white" onclick={() => respondPermission(item, 'allow')}>Allow</button>
-                  <button type="button" class="px-3 py-1 rounded bg-[#444] hover:bg-[#555] text-white" onclick={() => respondPermission(item, 'deny')}>Deny</button>
+                  <button type="button" class="px-3 py-1 rounded bg-emerald-700 hover:bg-emerald-600 text-white" title="Allow" aria-label="Allow" onclick={() => respondPermission(item, 'allow')}><span class="text-base leading-none" aria-hidden="true">✅</span></button>
+                  <button type="button" class="px-3 py-1 rounded bg-[#444] hover:bg-[#555] text-white" title="Deny" aria-label="Deny" onclick={() => respondPermission(item, 'deny')}><span class="text-base leading-none" aria-hidden="true">🚫</span></button>
                 </div>
               {/if}
             </div>
@@ -1659,25 +1663,29 @@
         <button
           type="button"
           class="flex-1 px-4 bg-[#7a2a1e] hover:bg-[#8f3424] text-white disabled:opacity-40"
-          title="Stop the response (Esc)"
+          title={stopping ? 'Stopping…' : 'Stop the response (Esc)'}
+          aria-label={stopping ? 'Stopping…' : 'Stop'}
           disabled={stopping}
           onclick={interrupt}
-        >{stopping ? 'Stopping…' : 'Stop'}</button>
+        ><span class="text-base leading-none" aria-hidden="true">{stopping ? '⏳' : '⏹️'}</span></button>
         <button
           type="button"
           class="flex-1 px-4 bg-[#5a3d14] hover:bg-[#6d4a19] text-white disabled:opacity-40"
           title="Queue the message. It is sent when the agent is idle (⌘Enter)"
+          aria-label="Queue"
           disabled={starting || !input.trim()}
           onclick={send}
-        >Queue</button>
+        ><span class="text-base leading-none" aria-hidden="true">📥</span></button>
       </div>
     {:else}
       <button
         type="button"
-        class="shrink-0 px-4 bg-[#5a3d14] hover:bg-[#6d4a19] text-white disabled:opacity-40"
+        class="shrink-0 flex items-center justify-center px-4 bg-[#5a3d14] hover:bg-[#6d4a19] text-white disabled:opacity-40"
+        title="Send (⌘Enter)"
+        aria-label="Send"
         disabled={!running || !ready || starting || moving || !input.trim()}
         onclick={send}
-      >Send</button>
+      ><SendIcon /></button>
     {/if}
   </div>
 </div>

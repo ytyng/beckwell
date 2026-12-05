@@ -20,7 +20,7 @@ function mountCard(decision: QuestionItem['decision'] = null, answers: Record<st
   const component = mount(QuestionCard, { target, props: { item, onAnswer } });
   flushSync();
   const buttons = () => Array.from(target.querySelectorAll('button'));
-  const button = (text: string) => buttons().find((b) => b.textContent?.includes(text))!;
+  const button = (text: string) => buttons().find((b) => b.getAttribute('aria-label') === text || b.textContent?.includes(text))!;
   return { target, onAnswer, item, component, button };
 }
 
@@ -34,6 +34,18 @@ describe('QuestionCard.svelte', () => {
     expect(target.textContent).toContain('Color');
     expect(target.textContent).toContain('warm');
     expect((button('Submit') as HTMLButtonElement).disabled).toBe(true);
+    unmount(component);
+  });
+
+  it('shows Decline / Submit as emoji, keeping the names for screen readers and the hover title (CYBERNEURA-DEV-1487)', () => {
+    // Arrange
+    const { button, component } = mountCard();
+
+    // Assert
+    for (const [name, emoji] of [['Decline', '🚫'], ['Submit', '✅']]) {
+      expect(button(name).textContent?.trim()).toBe(emoji);
+      expect(button(name).title).toBe(name);
+    }
     unmount(component);
   });
 
@@ -82,7 +94,7 @@ describe('QuestionCard.svelte', () => {
     const component = mount(QuestionCard, { target, props: { item, onAnswer } });
     flushSync();
     const input = target.querySelector('input')!;
-    const submit = () => Array.from(target.querySelectorAll('button')).find((b) => b.textContent?.includes('Submit')) as HTMLButtonElement;
+    const submit = () => Array.from(target.querySelectorAll('button')).find((b) => b.getAttribute('aria-label') === 'Submit') as HTMLButtonElement;
 
     // Act
     const startsWithDefault = input.value;
