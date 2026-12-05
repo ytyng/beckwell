@@ -82,8 +82,8 @@
   {#if !item.decision}
     <!-- 押し間違えないよう、Decline は左端・Submit は右端に離して置く -->
     <div class="mt-2 flex gap-2 justify-between">
-      <button type="button" class="px-3 py-1 rounded bg-[#444] hover:bg-[#555] text-white" onclick={() => onAnswer(null)}>Decline</button>
-      <button type="button" class="px-3 py-1 rounded bg-sky-700 hover:bg-sky-600 text-white disabled:opacity-40 disabled:hover:bg-sky-700" disabled={collectAnswers(item.questions, drafts) === null} onclick={() => submit()}>Submit</button>
+      <button type="button" class="px-3 py-1 rounded bg-[#444] hover:bg-[#555] text-white" title="Decline" aria-label="Decline" onclick={() => onAnswer(null)}><span class="text-base leading-none" aria-hidden="true">🚫</span></button>
+      <button type="button" class="px-3 py-1 rounded bg-sky-700 hover:bg-sky-600 text-white disabled:opacity-40 disabled:hover:bg-sky-700" disabled={collectAnswers(item.questions, drafts) === null} title="Submit" aria-label="Submit" onclick={() => submit()}><span class="text-base leading-none" aria-hidden="true">✅</span></button>
     </div>
   {/if}
 </div>

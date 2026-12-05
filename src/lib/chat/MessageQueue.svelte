@@ -20,7 +20,7 @@
     <span class="font-semibold text-[#c9a56a]">Queued ({queue.length})</span>
     {#if held}
       <span class="text-amber-400">held</span>
-      <button type="button" class="px-2 py-0.5 rounded bg-[#5a3d14] hover:bg-[#6d4a19] text-white" title="Send the queued messages in order when the agent is idle" onclick={onResume}>Resume</button>
+      <button type="button" class="px-2 py-0.5 rounded bg-[#5a3d14] hover:bg-[#6d4a19] text-white" title="Resume: send the queued messages in order when the agent is idle" aria-label="Resume" onclick={onResume}><span class="text-sm leading-none" aria-hidden="true">▶️</span></button>
     {:else}
       <span>sent in order when the agent is idle</span>
     {/if}
