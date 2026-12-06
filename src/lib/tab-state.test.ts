@@ -20,7 +20,6 @@ describe('parseSavedState', () => {
         { kind: 'terminal', target: 'local', agent: 'shell', cwd: '/Users/me', draft: 'ls', autoTitle: 'Build', summary: 'Building', side: { cwd: null } },
         { kind: 'chat', target: 'amedeo', agent: 'opencode', resume: 'ses_1', model: 'openai/gpt-5' },
         { kind: 'chat', target: 'local', agent: 'pi', resume: '01a23b69-9983' },
-        { kind: 'chat', target: 'local', agent: 'aider', cwd: '/repo' },
         { kind: 'terminal', target: 'amedeo', agent: 'pi' },
       ],
     };

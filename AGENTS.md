@@ -5,7 +5,7 @@ Claude Code などの CLI エージェントを快適に使うための Tauri �
 - チャットタブ: エージェント (Claude Code の stream-json、または Codex の app-server) を起動し、JSON でやりとりするチャット画面。起動時は、設定が無ければローカルの Claude のチャットタブが 1 つ開く
 - ターミナルタブ: 上部に xterm.js のターミナル、下部に ACE の入力エリアを置き、Command + Enter で入力内容をターミナルに送る
 
-どちらのタブも、ローカルのほかに SSH のサーバーや Kubernetes の deployment を接続先にできる。新規タブ (Cmd+T) の画面で、接続先・画面 (Chat / Terminal)・起動するもの (Claude / Codex / OpenCode / pi / Aider / Shell) を選ぶ。
+どちらのタブも、ローカルのほかに SSH のサーバーや Kubernetes の deployment を接続先にできる。新規タブ (Cmd+T) の画面で、接続先・画面 (Chat / Terminal)・起動するもの (Claude / Codex / OpenCode / pi / Shell) を選ぶ。
 
 ## 技術スタック
 
@@ -99,7 +99,7 @@ pgrep -P "$(pgrep -f target/debug/beckwell | head -1)"  # アプリの子プロ�
 - `src/lib/NewTab.svelte`: 新規タブの画面。接続先・画面・起動するものを選ぶ (矢印キーと Enter で操作できる)
 - `src/lib/tab-spec.ts`: 新規タブで選ぶ内容 (`TabSpec`) の型、選べる組み合わせ、前回の選択の保存
 - `src/lib/ChatTab.svelte`: チャットタブ 1 つぶんの画面。自分の入力欄とエージェントのプロセスを持つ。通信の解釈は `src/lib/chat/` に任せる
-- `vendor/beckwell-ai-chat/` (git submodule、`cyberneura/beckwell-ai-chat`、import は `$ai-chat/<名前>.ts`): チャットのエンジン。Claude Code の stream-json (`claude.ts`)、Codex の app-server (`codex.ts`)、画面の項目と口の型 (`types.ts`)、AskUserQuestion (`questions.ts`)、過去のセッションの記録の解釈 (`claude-sessions.ts`)、Aider の中継 (`aider-bridge.py`) と解釈 (`aider.ts`)、Markdown の表示 (`markdown.ts`)、コピーボタン (`copy.ts`)、自動スクロールの判定 (`scroll.ts`)、時刻の表示 (`format.ts`)。fm と OpenAI / Anthropic の API のプロトコルもあるが、Beckwell では使っていない。Astragal・Kayoiji・Queryfolio と共有しているので、変える時はエンジンのリポジトリで変えて (README と AGENTS.md がある)、先にそちらを push してから submodule の版を上げる。submodule の中のローカルの `main` ブランチは origin/main と履歴がつながっていない古いものなので、上げる時は `git checkout --detach origin/main` で取る。エンジンのテストは Beckwell の `pnpm test` でも走る。相対 import に `.ts` を付けるので、tsconfig に `allowImportingTsExtensions` がある
+- `vendor/beckwell-ai-chat/` (git submodule、`cyberneura/beckwell-ai-chat`、import は `$ai-chat/<名前>.ts`): チャットのエンジン。Claude Code の stream-json (`claude.ts`)、Codex の app-server (`codex.ts`)、画面の項目と口の型 (`types.ts`)、AskUserQuestion (`questions.ts`)、過去のセッションの記録の解釈 (`claude-sessions.ts`)、Markdown の表示 (`markdown.ts`)、コピーボタン (`copy.ts`)、自動スクロールの判定 (`scroll.ts`)、時刻の表示 (`format.ts`)。fm と OpenAI / Anthropic の API のプロトコルもあるが、Beckwell では使っていない。Astragal・Kayoiji・Queryfolio と共有しているので、変える時はエンジンのリポジトリで変えて (README と AGENTS.md がある)、先にそちらを push してから submodule の版を上げる。submodule の中のローカルの `main` ブランチは origin/main と履歴がつながっていない古いものなので、上げる時は `git checkout --detach origin/main` で取る。エンジンのテストは Beckwell の `pnpm test` でも走る。相対 import に `.ts` を付けるので、tsconfig に `allowImportingTsExtensions` がある
 - `src/lib/chat/`: チャットタブのアプリ側の部品。`ChatMenu.svelte` (ヘッダー右端の ⋮ メニュー: 要約バーの表示、モデルの切り替え、Restart。ヘッダーに並べていたモデルの選択欄と Restart のボタンはここへ移した)、`SessionPicker.svelte` / `session-filter.ts` (続きから始めるセッションの一覧と、その絞り込み)、`slash-commands.ts` (入力欄のスラッシュコマンドの補完)、`attachments.ts` (画像の貼り付け / ドロップの判定と入力欄に入れる印)、`QuestionCard.svelte` (AskUserQuestion の質問の表示。選んでいる途中の答えはこの中に持つ)、`index.ts` (エージェントからのプロトコルの選択)、`Markdown.svelte` (エンジンの `markdown.ts` が作る HTML の表示)、`find.ts` (会話の中の検索)、`transfer.ts` (セッションを移した後の注記と下書き)、`persistent.ts` (永続セッションの一覧の解釈)、`queue.ts` / `MessageQueue.svelte` (応答待ちの間に溜めた指示の列)
 - `src/lib/terminal-session.ts`: ターミナルタブ 1 つぶんの xterm (アダプティブレンダリング、リサイズ、スクロールポーリング、リンク、入力キュー)
 - `src/lib/SideTerminal.svelte`: タブの右に開くサブターミナル。`terminal-find.ts` はその検索のキーの判定と件数の表示。`side-terminal.ts` がウィンドウの広げ方・戻し方と区画の幅を計算する。`TerminalIcon.svelte` はそのアイコン
@@ -234,7 +234,7 @@ targets:
       deployment: york-agent-deployment
       container: main                  # 任意
     workingDirectory: /workspace
-    agents: [claude]                   # 任意。その接続先で使えるエージェント (claude / codex / opencode / pi / aider。省略時は全て)
+    agents: [claude]                   # 任意。その接続先で使えるエージェント (claude / codex / opencode / pi。省略時は全て)
     skipPermissions: true              # 任意。権限確認を飛ばして起動する (既定は false)
     avatar: ~/Pictures/york.png        # 任意。タブと会話の先頭に出すアイコン (http(s) の URL も可)
 ```
@@ -283,9 +283,6 @@ Rust (`agent_process.rs`) はエージェントを子プロセスとして起動
 |---|---|---|
 | Claude | `claude -p --input-format stream-json --output-format stream-json --verbose --include-partial-messages --permission-prompt-tool stdio` (ローカルでは `--chrome` も) | stream-json |
 | Codex | `codex app-server` | stdio の JSON-RPC (改行区切り。`jsonrpc` フィールドは無い) |
-| OpenCode | `opencode acp` | ACP (stdio の JSON-RPC 2.0) |
-| pi | `pi --mode rpc` | stdio の JSONL |
-| Aider | aider の Python で `-c <aider-bridge.py>` | 中継の JSONL |
 
 `ChatTab` は起動のたびに `ChatProtocol` を作り直す (スレッド ID など、プロセスごとの状態を持つため)。`ChatProtocol` に渡す `ChatHost` はプロセス ID を覚えていて、再起動後に届いた前のプロセスの応答では画面の状態を書き換えない。
 
@@ -322,17 +319,6 @@ pi (エンジンの `pi.ts`。`pi --mode rpc`):
 - **ツールの実行に権限の確認が無い** (pi の設計)。接続先の `skipPermissions` も効かない。確認が出るのは拡張が `extension_ui_request` で尋ねた時だけ
 - 過去のセッションの一覧を返す RPC のコマンドが無いので、続きから始める一覧に pi のセッションは出ない (タブの復元の続きは `--session` で戻る)
 - プロバイダーのキーが無いとモデルが無く、起動時に注記を出す
-
-Aider (エンジンの `aider.ts` と `aider-bridge.py`):
-
-- aider (0.86) には機械向けの通信のモードが無いので、aider の Python の中で動く中継 (`aider-bridge.py`) と JSONL で話す。中継は `aider.main.main` をそのまま動かし、`InputOutput` と `Coder.run` を差し替える (プロトコルはエンジンの README)
-- `agent_argv` は `sh -c <AIDER_LAUNCHER> aider-bridge <中継の中身> --no-fancy-input --no-pretty [--yes-always] [--model X]`。中継は `include_str!` でエンジンから埋め込む (submodule が無いと Rust もビルドできない)。`AIDER_LAUNCHER` は `command -v aider` の shebang から Python を探す (`#!<python>` / `#!/usr/bin/env python*`、または pip / uv が長いパスで書く `#!/bin/sh` + `'''exec' <python> "$0" "$@"`。パスの引用符は '...' / "..." / 無し)。pyenv / asdf の shim や Nix のラッパー (bash の shebang) は Python として動かさず、aider を import できる `python3` を探す。接続先の環境変数 `BECKWELL_AIDER_PYTHON` があればそれを使う
-- モデル・API キー・自動コミットなどは相手の `.aider.conf.yml` / `.env` に従う (モデルの選択欄は出さない。切り替えは `/model`)。`skipPermissions` は `--yes-always` (シェルのコマンドの実行には aider が no と答える)
-- 確認 (`confirm_ask`) は yes / no だけなら権限確認、選択肢が多い (Yes to all / Don't ask again) と質問の項目。起動の途中 (git リポジトリの作成など) にも届く。URL を開く提案 (`offer_url`) は URL を出すだけ (接続先でブラウザを開かない)
-- 中止は、中継が aider の中で SIGINT から `KeyboardInterrupt` を起こす (端末の ^C)。2 秒以内の 2 回目で aider が `sys.exit` するのは無効にしてある。実行中の `/run` のコマンドは止まらないことがある
-- セッションの ID も過去のセッションの一覧も無い (ヘッダーに session を出さない)。タブの復元は新しい会話になる
-- 中継のテストはエンジンの `pnpm test:aider-bridge` (偽の aider で、中止の各タイミング・確認・子プロセスの入出力を確かめる。Beckwell の `pnpm test` では走らない)
-- 確かめ方: aider の Python で中継を直接動かし、標準入力に JSON を流す (`python -c "$(cat vendor/beckwell-ai-chat/src/aider-bridge.py)" --no-fancy-input --no-pretty`)。ollama のモデルで、起動・`/add`・編集と自動コミット・中止・確認 (`!echo`) を確かめた
 
 Codex (`codex.ts`):
 
@@ -490,7 +476,7 @@ Tauri 標準メニューの Cmd+W は「ウィンドウを閉じる」で WebVie
 
 ### コマンドライン
 
-`beckwell [-p TEXT | -t] [--target NAME] [--mode chat|terminal] [--agent claude|codex|opencode|pi|aider|shell] [DIRECTORY]`。使い方は README にある。
+`beckwell [-p TEXT | -t] [--target NAME] [--mode chat|terminal] [--agent claude|codex|opencode|pi|shell] [DIRECTORY]`。使い方は README にある。
 
 - `DIRECTORY` は指定した cwd でタブを開く (`--new-tab` が無くても開く。`-t` / `-p` が無ければ標準入力も読む)。ローカルの相対パスはクライアント側で絶対パスに解決してから渡す (`.` は CLI を実行したディレクトリ)。フォルダ引数はローカルだけ。リモートでは接続先の workingDirectory を使う
 - 実行ファイルが symlink 経由で実行された時 (`current_exe()` の最後の要素が symlink。Install beckwell CLI が作る `/usr/local/bin/beckwell`) は、`run()` の先頭でクライアントとして動いて終わる (`cli::run_client`)。引数と config.yaml を検証し、標準入力を `--preset-message` に変え、`open -n <.app> --args ...` で起動させる。`.app` の実行ファイルをシェルから直接動かすと、GUI がターミナルにぶら下がる (閉じると SIGHUP で落ちる) ため
@@ -550,7 +536,6 @@ docker/agent-test/down.sh   # 止める (キーはコンテナごと消える)
 - SIGHUP を無視して端末を握るプロセス (nohup 等) は残り、その場合 PTY の読み書きスレッドが残る
 - ローカルの Shell のターミナルタブを開くたびに `startupCommand` が実行される
 - チャットタブの pi は、ツールの実行に権限の確認が無い。過去のセッションの一覧にも出ない
-- チャットタブの Aider は、過去のセッションの一覧と続きが無い。`/editor` など端末を使うコマンドは動かない
 - チャットタブの OpenCode は、プラン (`plan` の更新)、モードの切り替え、エージェントのファイル・端末の要求 (`fs/*` / `terminal/*`) に未対応
 - チャットタブの Codex は、スラッシュコマンド (`/resume` 以外) と、モデルの選択と、コマンド・ファイル変更以外の要求 (権限の追加、利用者への質問、MCP の入力要求) に未対応
 - macOS の接続先に ssh でチャットを開くと、claude が `Not logged in` になることがある。認証情報が Keychain にあり、ssh のセッションからは読めないため (ターミナルタブで `security unlock-keychain` してから claude を使うことはできる)

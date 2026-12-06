@@ -21,7 +21,7 @@ Options:
   -t, --new-tab                Open a new tab with an empty message input
       --target <NAME>          Target of the new tab (default: local)
       --mode <chat|terminal>   Screen of the new tab (default: chat)
-      --agent <claude|codex|opencode|pi|aider|shell>
+      --agent <claude|codex|opencode|pi|shell>
                                What the new tab starts (default: claude)
   -h, --help                   Show this help
 
@@ -116,9 +116,8 @@ fn parse_agent(value: &str) -> Result<Agent, String> {
         "codex" => Ok(Agent::Codex),
         "opencode" => Ok(Agent::OpenCode),
         "pi" => Ok(Agent::Pi),
-        "aider" => Ok(Agent::Aider),
         "shell" => Ok(Agent::Shell),
-        _ => Err(format!("--agent must be claude, codex, opencode, pi, aider or shell: {}", value)),
+        _ => Err(format!("--agent must be claude, codex, opencode, pi or shell: {}", value)),
     }
 }
 
@@ -313,7 +312,6 @@ fn agent_name(agent: Agent) -> &'static str {
         Agent::Codex => "codex",
         Agent::OpenCode => "opencode",
         Agent::Pi => "pi",
-        Agent::Aider => "aider",
         Agent::Shell => "shell",
     }
 }
