@@ -6,7 +6,7 @@ import type { TargetInfo } from './tab-spec';
 
 const targets: TargetInfo[] = [
   { name: 'local', kind: 'local', agents: ['claude', 'codex'], skipPermissions: false },
-  { name: 'nereid', kind: 'ssh', agents: ['claude', 'codex', 'opencode', 'pi', 'aider'], skipPermissions: true },
+  { name: 'nereid', kind: 'ssh', agents: ['claude', 'codex', 'opencode', 'pi'], skipPermissions: true },
   { name: 'york', kind: 'kubernetes', agents: ['claude'], skipPermissions: true },
 ];
 
@@ -49,8 +49,6 @@ describe('NewTab.svelte', () => {
     // OpenCode は自分の設定に従い、pi には権限の確認が無いので、skipPermissions が効かない
     expect(badge('OpenCode')).toBeNull();
     expect(badge('pi')).toBeNull();
-    // aider は --yes-always で起動する
-    expect(badge('Aider')).toBe('Yolo');
     expect(badge('Shell')).toBeNull();
 
     choose('york');
