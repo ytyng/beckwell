@@ -11,7 +11,7 @@
   import { parsePersistentSessions, type PersistentSummary } from '$lib/chat/persistent';
   import Markdown from '$lib/chat/Markdown.svelte';
   import TerminalIcon from '$lib/TerminalIcon.svelte';
-  import SendIcon from '$lib/SendIcon.svelte';
+  import ChatActionIcon from '$lib/chat/ChatActionIcon.svelte';
   import { addInputTab, initialInputTabs, inputTabsDraft, MAX_INPUT_TABS, switchInputTab, type InputTabs } from '$lib/chat/input-tabs';
   import QuestionCard from '$lib/chat/QuestionCard.svelte';
   import MessageQueue from '$lib/chat/MessageQueue.svelte';
@@ -1455,7 +1455,7 @@
         aria-label="Move…"
         onclick={() => (moveOpen ? (moveOpen = false) : openMove())}
         data-annotate="move-session"
-      ><span class="text-base leading-none" aria-hidden="true">🚚</span></button>
+      ><ChatActionIcon name="move" /></button>
     {/if}
     {#if canReconnect}
       <button
@@ -1465,7 +1465,7 @@
         aria-label="Reconnect"
         onclick={reconnect}
         data-annotate="reconnect"
-      ><span class="text-base leading-none" aria-hidden="true">🔄</span></button>
+      ><ChatActionIcon name="reconnect" /></button>
     {/if}
     {#if persistent && persistentId && !persistentEnded}
       <button
@@ -1476,7 +1476,7 @@
         aria-label="End"
         onclick={endPersistent}
         data-annotate="end-persistent"
-      ><span class="text-base leading-none" aria-hidden="true">🛑</span></button>
+      ><ChatActionIcon name="end" /></button>
     {/if}
     <!-- ⋮ メニュー (要約バーの表示、モデルの切り替え、Restart)。
          切れている間は Start を出さない (押すと、繋ぎ直せる永続セッションを終わらせて新しく始めてしまう) -->
@@ -1611,8 +1611,8 @@
                 <span class="ms-auto shrink-0 {item.decision === 'allow' ? 'text-emerald-400' : item.decision === 'deny' ? 'text-red-400' : 'text-[#888]'}">{item.decision === 'allow' ? 'allowed' : item.decision === 'deny' ? 'denied' : 'cancelled'}</span>
               {:else}
                 <div class="ms-auto flex gap-2 shrink-0">
-                  <button type="button" class="px-3 py-1 rounded bg-emerald-700 hover:bg-emerald-600 text-white" title="Allow" aria-label="Allow" onclick={() => respondPermission(item, 'allow')}><span class="text-base leading-none" aria-hidden="true">✅</span></button>
-                  <button type="button" class="px-3 py-1 rounded bg-[#444] hover:bg-[#555] text-white" title="Deny" aria-label="Deny" onclick={() => respondPermission(item, 'deny')}><span class="text-base leading-none" aria-hidden="true">🚫</span></button>
+                  <button type="button" class="px-3 py-1 rounded bg-emerald-700 hover:bg-emerald-600 text-white" title="Allow" aria-label="Allow" onclick={() => respondPermission(item, 'allow')}><ChatActionIcon name="confirm" /></button>
+                  <button type="button" class="px-3 py-1 rounded bg-[#444] hover:bg-[#555] text-white" title="Deny" aria-label="Deny" onclick={() => respondPermission(item, 'deny')}><ChatActionIcon name="decline" /></button>
                 </div>
               {/if}
             </div>
@@ -1728,7 +1728,7 @@
           aria-label={stopping ? 'Stopping…' : 'Stop'}
           disabled={stopping}
           onclick={interrupt}
-        ><span class="text-base leading-none" aria-hidden="true">{stopping ? '⏳' : '⏹️'}</span></button>
+        ><ChatActionIcon name={stopping ? 'stopping' : 'stop'} /></button>
         <button
           type="button"
           class="flex-1 px-4 bg-[#5a3d14] hover:bg-[#6d4a19] text-white disabled:opacity-40"
@@ -1736,7 +1736,7 @@
           aria-label="Queue"
           disabled={starting || !input.trim()}
           onclick={send}
-        ><span class="text-base leading-none" aria-hidden="true">📥</span></button>
+        ><ChatActionIcon name="queue" /></button>
       </div>
     {:else}
       <button
@@ -1746,7 +1746,7 @@
         aria-label="Send"
         disabled={!running || !ready || starting || moving || !input.trim()}
         onclick={send}
-      ><SendIcon /></button>
+      ><ChatActionIcon name="send" /></button>
     {/if}
   </div>
 </div>

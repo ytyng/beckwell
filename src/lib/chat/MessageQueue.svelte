@@ -1,6 +1,7 @@
 <script lang="ts">
   // 応答待ちの間に送られた指示の列。送られるまで書き換えられ、↑+ で 1 つ上の指示に連結できる。
   // 列は親の状態なので、ここでは書き換えずにコールバックで頼む
+  import ChatActionIcon from './ChatActionIcon.svelte';
   import { rowsFor, type QueuedMessage } from './queue';
 
   type Props = {
@@ -20,7 +21,7 @@
     <span class="font-semibold text-[#c9a56a]">Queued ({queue.length})</span>
     {#if held}
       <span class="text-amber-400">held</span>
-      <button type="button" class="px-2 py-0.5 rounded bg-[#5a3d14] hover:bg-[#6d4a19] text-white" title="Resume: send the queued messages in order when the agent is idle" aria-label="Resume" onclick={onResume}><span class="text-sm leading-none" aria-hidden="true">▶️</span></button>
+      <button type="button" class="px-2 py-0.5 rounded bg-[#5a3d14] hover:bg-[#6d4a19] text-white" title="Resume: send the queued messages in order when the agent is idle" aria-label="Resume" onclick={onResume}><ChatActionIcon name="resume" /></button>
     {:else}
       <span>sent in order when the agent is idle</span>
     {/if}

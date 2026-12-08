@@ -37,13 +37,15 @@ describe('QuestionCard.svelte', () => {
     unmount(component);
   });
 
-  it('shows Decline / Submit as emoji, keeping the names for screen readers and the hover title (CYBERNEURA-DEV-1487)', () => {
+  it('shows Decline / Submit as font icons, keeping the names for screen readers and the hover title', () => {
     // Arrange
     const { button, component } = mountCard();
 
     // Assert
-    for (const [name, emoji] of [['Decline', '🚫'], ['Submit', '✅']]) {
-      expect(button(name).textContent?.trim()).toBe(emoji);
+    for (const [name, glyph] of [['Decline', '\u{F073A}'], ['Submit', '\u{F012C}']]) {
+      expect(button(name).querySelector('[aria-hidden="true"]')?.getAttribute('data-glyph')).toBe(glyph);
+      expect(button(name).textContent?.trim()).toBe('');
+      expect(button(name).getAttribute('aria-label')).toBe(name);
       expect(button(name).title).toBe(name);
     }
     unmount(component);
