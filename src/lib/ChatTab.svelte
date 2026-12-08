@@ -21,6 +21,7 @@
   import { canDispatch, createQueued, mergeUp, takeNext, type QueuedMessage } from '$lib/chat/queue';
   import { isExternalLink, LINK_ATTRIBUTE } from '$ai-chat/markdown.ts';
   import { COPY_BUTTON_CLASS, handleCopyClick } from '$ai-chat/copy.ts';
+  import CopyMarkdownButton from '$lib/chat/CopyMarkdownButton.svelte';
   import { clearHighlights, findMatches, paintHighlights, revealRange } from '$lib/chat/find';
   import { openUrl } from '@tauri-apps/plugin-opener';
   import { commandCompletions, isCommandPrefix, isResumeCommand, matchesCommand, withAppCommands } from '$lib/chat/slash-commands';
@@ -1573,7 +1574,12 @@
             <Markdown text={item.text} class="max-w-[80%] rounded-lg px-3 py-2 bg-[#3a2a12]" />
           </div>
         {:else if item.kind === 'text'}
-          <Markdown text={item.text} streaming={item.streaming} class="leading-relaxed {item.streaming ? 'opacity-80' : ''}" onRender={() => scrollToBottom()} />
+          <!-- 応答を Markdown のままコピーするボタン (CYBERNEURA-DEV-1513)。ストリーミング中も出す (切断で確定の
+               イベントが届かず streaming のまま残った応答もコピーできるように。押した時点までの文をコピーする) -->
+          <div class="reply-block">
+            <Markdown text={item.text} streaming={item.streaming} class="leading-relaxed {item.streaming ? 'opacity-80' : ''}" onRender={() => scrollToBottom()} />
+            <CopyMarkdownButton text={item.text} />
+          </div>
         {:else if item.kind === 'thinking'}
           {#if item.text}
             <details class="text-[#8a8a8a] text-xs">
