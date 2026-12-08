@@ -2,6 +2,7 @@
   // エージェントからの質問 (AskUserQuestion)。選択肢と自由記述欄を出し、全問に答えがそろったら Submit で返す
   import { collectAnswers, emptyDraft, setText, toggleOption } from '$ai-chat/questions.ts';
   import type { QuestionItem } from '$ai-chat/types.ts';
+  import ChatActionIcon from './ChatActionIcon.svelte';
 
   type Props = {
     item: QuestionItem;
@@ -82,8 +83,8 @@
   {#if !item.decision}
     <!-- 押し間違えないよう、Decline は左端・Submit は右端に離して置く -->
     <div class="mt-2 flex gap-2 justify-between">
-      <button type="button" class="px-3 py-1 rounded bg-[#444] hover:bg-[#555] text-white" title="Decline" aria-label="Decline" onclick={() => onAnswer(null)}><span class="text-base leading-none" aria-hidden="true">🚫</span></button>
-      <button type="button" class="px-3 py-1 rounded bg-sky-700 hover:bg-sky-600 text-white disabled:opacity-40 disabled:hover:bg-sky-700" disabled={collectAnswers(item.questions, drafts) === null} title="Submit" aria-label="Submit" onclick={() => submit()}><span class="text-base leading-none" aria-hidden="true">✅</span></button>
+      <button type="button" class="px-3 py-1 rounded bg-[#444] hover:bg-[#555] text-white" title="Decline" aria-label="Decline" onclick={() => onAnswer(null)}><ChatActionIcon name="decline" /></button>
+      <button type="button" class="px-3 py-1 rounded bg-sky-700 hover:bg-sky-600 text-white disabled:opacity-40 disabled:hover:bg-sky-700" disabled={collectAnswers(item.questions, drafts) === null} title="Submit" aria-label="Submit" onclick={() => submit()}><ChatActionIcon name="confirm" /></button>
     </div>
   {/if}
 </div>
