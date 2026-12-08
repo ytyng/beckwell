@@ -392,6 +392,7 @@ Markdown の表示 (`markdown.ts`):
 - リンク先は `href` ではなく `data-href` に入れる (DOMPurify のフックで移す)。`href` のままだと、右クリックのメニューなどクリック以外の経路で WebView がそのページへ移動でき、移動先のページはアプリのコマンドを呼べる。クリックは `ChatTab` が受けて、`http(s):` / `mailto:` だけを `openUrl` で開く。それ以外 (相対パスなど) は何もしない
 - 1 つの改行は改行として見せる (`breaks`)
 - 整形済みテキスト (Markdown のコードブロック、ツールの入出力・権限確認の `<pre>`) には、ホバーで右上に出るコピーボタンを付ける (CYBERNEURA-DEV-1178、`chat/copy.ts`)。`<pre>` とボタンを `div.code-block` に並べ、Markdown は `code` レンダラーで包む (DOMPurify は `button` と `aria-label` を通す。本文中の `<button>` は他の HTML タグと同じく文字になる)。クリックは `ChatTab` の会話の click で受け、`<pre>` の `textContent` を `navigator.clipboard.writeText` (拒まれたら `execCommand('copy')`) でコピーし、3 秒 (`COPIED_MS`) チェックマーク (`.copied`) にする。アイコンは `app.css` の mask で描き、ボタンの中身は空 (会話の検索や選択したテキストに混ざらないように)
+- エージェントの応答 (`text` の項目) は、ホバーで右上に「Copy as Markdown」のボタンを出す (CYBERNEURA-DEV-1513、`chat/CopyMarkdownButton.svelte`)。表示した HTML ではなく項目の元の Markdown (`item.text`) をそのままコピーし、3 秒チェックマークにする。ストリーミング中も出す (切断で `streaming` のまま残った応答もコピーできるように)。見た目は `.copy-code` と同じだがクラスは `.copy-reply` に分ける (`.copy-code` は会話の click でエンジンの `handleCopyClick` が拾い、隣の `<pre>` を探すため)。応答の先頭のコードブロックのボタンと重ならないよう、`.reply-block` は右に 28px の余白を取ってボタンを本文の外に置く。クリップボードへの書き込みは `chat/clipboard.ts` (エンジンの copy.ts と同じ処理。エンジンは他のアプリと共有しているので export を足していない)
 - 見た目は `app.css` の `.markdown`。Tailwind の preflight が見出しやリストの既定の見た目を消すので、自前で付けている
 - 項目 1 つの表示は `Markdown.svelte`。ストリーミング中は全文を解釈し直すことになるので、描画を 100ms に 1 回までに間引く (差分ごとに描画すると、処理量が応答の長さの 2 乗で増える)。ストリーミングが終わった時は、すぐに描画する
 

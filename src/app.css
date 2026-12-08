@@ -218,7 +218,8 @@
   margin: 0;
 }
 
-.copy-code {
+.copy-code,
+.copy-reply {
   position: absolute;
   top: 4px;
   right: 4px;
@@ -232,7 +233,8 @@
   transition: opacity 0.1s;
 }
 
-.copy-code::before {
+.copy-code::before,
+.copy-reply::before {
   content: "";
   position: absolute;
   inset: 3px;
@@ -241,7 +243,8 @@
   mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Crect x='9' y='9' width='13' height='13' rx='2'/%3E%3Cpath d='M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1'/%3E%3C/svg%3E") center / contain no-repeat;
 }
 
-.copy-code.copied::before {
+.copy-code.copied::before,
+.copy-reply.copied::before {
   background-color: #4ade80;
   -webkit-mask-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='3' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M20 6 9 17l-5-5'/%3E%3C/svg%3E");
   mask-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='3' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M20 6 9 17l-5-5'/%3E%3C/svg%3E");
@@ -249,12 +252,29 @@
 
 .code-block:hover > .copy-code,
 .copy-code:focus-visible,
-.copy-code.copied {
+.copy-code.copied,
+.reply-block:hover > .copy-reply,
+.copy-reply:focus-visible,
+.copy-reply.copied {
   opacity: 1;
 }
 
-.copy-code:hover {
+.copy-code:hover,
+.copy-reply:hover {
   background: #333;
+}
+
+/* エージェントの応答を Markdown のままコピーするボタン (CYBERNEURA-DEV-1513、chat/CopyMarkdownButton.svelte)。
+   見た目は .copy-code と同じで、応答全体の右上に置く。応答の先頭がコードブロックでも、そのコピーボタンと重ならないよう、
+   右に余白を取ってボタンを本文の外側に置く */
+.reply-block {
+  position: relative;
+  padding-right: 28px;
+}
+
+.reply-block > .copy-reply {
+  top: 0;
+  right: 0;
 }
 
 /* チャットの会話の中の検索 (Cmd+F) の一致。ChatTab が CSS.highlights に登録する */
