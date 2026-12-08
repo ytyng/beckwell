@@ -29,4 +29,18 @@ describe('session summaries', () => {
     expect(after.get('b')).toEqual(before.get('b'));
     expect(before.get('a')?.summary).toBe('old');
   });
+
+  it('can clear the name, and drops the entry when nothing is left (CYBERNEURA-DEV-1512)', () => {
+    // Arrange
+    const before = toSavedSessionSummaries({ a: { title: '名前', summary: 's', updatedAt: 1 }, b: { title: 'b', summary: '', updatedAt: 1 } });
+
+    // Act
+    const cleared = withSavedSessionSummary(before, 'a', { title: '', summary: 's' }, 9, true);
+    const dropped = withSavedSessionSummary(before, 'b', { title: '', summary: '' }, 9, true);
+
+    // Assert
+    expect(cleared.get('a')).toEqual({ title: '', summary: 's', updatedAt: 9 });
+    expect(dropped.has('b')).toBe(false);
+    expect(before.get('b')?.title).toBe('b');
+  });
 });

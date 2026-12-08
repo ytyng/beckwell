@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 // @ts-expect-error node:fs の型 (@types/node) は入れていない。テストは node で動く
 import { readFileSync } from 'node:fs';
-import { TAB_WORKING_DOT_CLASSES, TAB_WORKING_INDICATOR_CLASS, tabClasses, tabHoverTitle, tabLabel, tabNumberClasses, tabSummaryTitle, tabTitle, WAITING_BADGE, WAITING_TITLE_SUFFIX } from './tab-bar';
+import { normalizeUserTitle, TAB_WORKING_DOT_CLASSES, TAB_WORKING_INDICATOR_CLASS, tabClasses, tabHoverTitle, tabLabel, tabNameOverride, tabNumberClasses, tabSummaryTitle, tabTitle, USER_TITLE_MAX_LENGTH, WAITING_BADGE, WAITING_TITLE_SUFFIX } from './tab-bar';
 
 describe('tabClasses', () => {
   it('keeps the plain colours when nothing is waiting', () => {
@@ -99,5 +99,30 @@ describe('tabNumberClasses (working indicator)', () => {
     expect(reduced).toBeGreaterThanOrEqual(0);
     expect(rule(reduced, `${cls}::before`)).toContain('animation: none');
     expect(rule(reduced, `${cls}::after`)).toContain('animation: none');
+  });
+});
+
+describe('user tab titles (CYBERNEURA-DEV-1512)', () => {
+  it('trims and collapses whitespace and control characters', () => {
+    expect(normalizeUserTitle('  my  tab \n name\t')).toBe('my tab name');
+    expect(normalizeUserTitle('a\u0007b')).toBe('a b');
+  });
+
+  it('treats an empty or blank name as removing the name', () => {
+    expect(normalizeUserTitle('')).toBeUndefined();
+    expect(normalizeUserTitle('  \n ')).toBeUndefined();
+  });
+
+  it('caps the length without splitting surrogate pairs', () => {
+    const long = '😀'.repeat(USER_TITLE_MAX_LENGTH + 10);
+    const result = normalizeUserTitle(long)!;
+    expect(Array.from(result)).toHaveLength(USER_TITLE_MAX_LENGTH);
+    expect(result).toBe('😀'.repeat(USER_TITLE_MAX_LENGTH));
+  });
+
+  it('prefers the user name over the generated one', () => {
+    expect(tabNameOverride('mine', 'auto')).toBe('mine');
+    expect(tabNameOverride(undefined, 'auto')).toBe('auto');
+    expect(tabNameOverride(undefined, undefined)).toBeUndefined();
   });
 });

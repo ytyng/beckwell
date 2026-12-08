@@ -76,3 +76,26 @@ export function tabNumberClasses(working: boolean): string {
 
 /** 番号の無いタブ (10 番目以降) で、動いている間だけ出す丸のクラス */
 export const TAB_WORKING_DOT_CLASSES = `${TAB_WORKING_INDICATOR_CLASS} w-2 h-2`;
+
+// 利用者が付けるタブ名 (CYBERNEURA-DEV-1512)。タブをダブルクリックすると名前を入力できる。
+// 利用者が付けた名前 (`TabInfo.userTitle`) は、LLM のタブ名 (`autoTitle`) やシェル・エージェントが付ける題 (`title`) より
+// 優先して出し、それらが変わっても置き換えない。空にすると自動の名前に戻る
+
+/** 利用者が付ける名前の長さの上限 (文字数。タブの幅は max-w で切るので、これは保存する値の歯止め) */
+export const USER_TITLE_MAX_LENGTH = 100;
+
+/**
+ * 入力された名前を保存する形に整える。前後の空白を落とし、改行・タブなどの制御文字と連続する空白を 1 つの空白にし、
+ * 上限で切る (サロゲートペアを割らないよう文字単位で数える)。空になったら undefined (名前を外す)
+ */
+export function normalizeUserTitle(input: string): string | undefined {
+  // eslint-disable-next-line no-control-regex
+  const cleaned = input.replace(/[\u0000-\u001f\u007f\s]+/gu, ' ').trim();
+  if (!cleaned) return undefined;
+  return Array.from(cleaned).slice(0, USER_TITLE_MAX_LENGTH).join('').trimEnd();
+}
+
+/** タブバーに出す名前。利用者が付けた名前 > LLM が付けた名前。どちらも無ければ undefined (呼び出し側が題から作る) */
+export function tabNameOverride(userTitle: string | undefined, autoTitle: string | undefined): string | undefined {
+  return userTitle ?? autoTitle;
+}

@@ -15,7 +15,7 @@
   import AboutModal from '$lib/AboutModal.svelte';
   import CloseTabConfirm from '$lib/CloseTabConfirm.svelte';
   import { CHAT_AGENTS, DEFAULT_TAB_SPEC, isChatAgent, LOCAL_TARGET, normalizeTabSpec, type Agent, type TabSpec, type TargetInfo } from '$lib/tab-spec';
-  import { TAB_WORKING_DOT_CLASSES, tabClasses, tabHoverTitle, tabLabel, tabNumberClasses, tabSummaryTitle, tabTitle, WAITING_BADGE } from '$lib/tab-bar';
+  import { normalizeUserTitle, TAB_WORKING_DOT_CLASSES, tabClasses, tabHoverTitle, tabLabel, tabNameOverride, tabNumberClasses, tabSummaryTitle, tabTitle, USER_TITLE_MAX_LENGTH, WAITING_BADGE } from '$lib/tab-bar';
   import { CONTENT_LINES, TabSummarizer, type TabSummaryConfig } from '$lib/tab-summary';
   import { needsTargetConfig, parseSavedState, restorableTabs, SaveScheduler, serializeState, TAB_STATE_VERSION, type SavedChatTab, type SavedSide, type SavedTab } from '$lib/tab-state';
   import type { ChatAgent } from '$lib/chat';
@@ -31,10 +31,11 @@
   // resume / notes は別の接続先から移してきたチャットタブが、続きから始めるセッションの ID と最初に出す注記
   // side はタブの右に開いたサブターミナル (shellId は start_shell の ID、width は区画の幅)。開いているかはタブごと
   type SideInfo = { shellId: number; generation: number; cwd: string | null; width: number };
-  // autoTitle / summary は LLM が付けたタブ名と要約 (config.yaml の tabSummary。tab-summary.ts)。名前があれば title の代わりに出す
+  // autoTitle / summary は LLM が付けたタブ名と要約 (config.yaml の tabSummary。tab-summary.ts)。名前があれば title の代わりに出す。
+  // userTitle は利用者がタブのダブルクリックで付けた名前 (CYBERNEURA-DEV-1512)。autoTitle より優先し、自動では書き換えない
   // draftId はチャットタブの下書きの記録 (chat/drafts.ts) の ID。
   // attach は開き直したチャットタブが最初に繋ぐ永続セッションの ID。terminalAgent はターミナルタブが起動したもの (開き直す時に使う)
-  type TabInfo = { id: number; title: string; kind: TabKind; target: string; agent: ChatAgent; presetMessage?: string; cwd?: string; waiting?: boolean; working?: boolean; resume?: string; attach?: string; notes?: TransferNote[]; model?: string; persistent?: boolean; side?: SideInfo; autoTitle?: string; summary?: string; terminalAgent?: Agent; draftId?: string };
+  type TabInfo = { id: number; title: string; kind: TabKind; target: string; agent: ChatAgent; presetMessage?: string; cwd?: string; waiting?: boolean; working?: boolean; resume?: string; attach?: string; notes?: TransferNote[]; model?: string; persistent?: boolean; side?: SideInfo; autoTitle?: string; userTitle?: string; summary?: string; terminalAgent?: Agent; draftId?: string };
   // コマンドラインから開くよう求められたタブ (Rust の cli::TabRequest)
   type CliTabRequest = TabSpec & { message: string | null; cwd: string | null };
   // startPromise: start_shell が登録を終える前に close_shell を送ると空振りして孤児 PTY が残るため、閉じる時に待つ
@@ -206,6 +207,14 @@
     addTab({ id, title: target === LOCAL_TARGET ? `Chat ${id}` : target, kind: 'chat', target, agent, presetMessage, cwd, resume, attach, notes, model, persistent, draftId }, replaceId);
     summarizer?.track(id, () => chatTabs[id]?.summaryText() ?? '', () => !(chatTabs[id]?.isBusy() ?? false), () => chatTabs[id]?.sessionKey() ?? null);
     return id;
+  }
+
+  // Move… でセッションを別の接続先へ移した時は、同じ会話の続きなので利用者が付けた名前を引き継ぐ
+  function moveChatTab(from: TabInfo, move: { target: string; cwd: string; resume: string; notes: TransferNote[]; message: string; model: string }) {
+    const userTitle = from.userTitle;
+    const id = createChatTab(move.target, 'claude', from.id, move.message, move.cwd || undefined, move.resume, move.notes, move.model);
+    const info = tabs.find((t) => t.id === id);
+    if (info && userTitle) info.userTitle = userTitle;
   }
 
   function createTerminalTab(target: string = LOCAL_TARGET, agent: Agent = 'shell', replaceId?: number, presetMessage = '', cwd?: string): number | undefined {
@@ -389,6 +398,102 @@
     if (!destroyed) requests.forEach(openCliRequest);
   }
 
+  // タブ名の編集 (CYBERNEURA-DEV-1512)。タブをダブルクリックすると、タブの中に入力欄を出す。
+  // Enter か入力欄から離れた時に確定し、Esc で取り消す。空にすると利用者の名前を外して自動の名前に戻す
+  let renamingTabId = $state<number | null>(null);
+  let renameValue = $state('');
+  // 入力欄に最初に入れた文字。名前の無いタブで何も変えずに確定した時は、自動の名前を固定しない
+  let renameInitial = '';
+  // 入力欄の外を利用者が押した時刻。blur がそれによるものか、アプリがフォーカスを移したもの
+  // (チャットタブの起動が終わった時に入力欄へ移す等) かを見分ける
+  let renamePointerAt = 0;
+
+  function startRenameTab(id: number) {
+    const tab = tabs.find((t) => t.id === id);
+    // 新規タブの画面は Open で別のタブに入れ替わり、保存もしないので名前を付けない
+    if (!tab || tab.kind === 'launcher') return;
+    renameValue = tab.userTitle ?? shownTitle(id);
+    renameInitial = renameValue;
+    renamingTabId = id;
+  }
+
+  // restoreFocus は Enter / Esc / Tab で終えた時だけ。外を押した時や、確認ダイアログなどがフォーカスを取った時は、
+  // その先からフォーカスを奪わない
+  function finishRenameTab(commit: boolean, restoreFocus = false) {
+    const id = renamingTabId;
+    if (id === null) return;
+    renamingTabId = null;
+    const tab = tabs.find((t) => t.id === id);
+    if (commit && tab && (tab.userTitle !== undefined || renameValue !== renameInitial)) {
+      const previous = tab.userTitle;
+      tab.userTitle = normalizeUserTitle(renameValue);
+      if (tab.kind === 'chat') {
+        if (tab.userTitle) saveUserTitleToSession(tab.id, tab.userTitle);
+        else if (previous) clearUserTitleFromSession(tab.id, previous);
+      }
+    }
+    // 編集の前に使っていたタブの入力欄へ戻す (フォーカスが body に落ちると、キーがどのタブにも届かない)
+    if (restoreFocus && id === activeTabId) {
+      if (tab?.kind === 'chat') chatTabs[id]?.focusInput();
+      else if (tab?.kind === 'terminal') editor?.focus();
+    }
+  }
+
+  // 続きから始めるセッションの一覧にも、付けた名前をすぐ出す (要約の生成を待たない。tabSummary が無効でも出す)。
+  // 要約は覚えているものを残す。最初のメッセージの前はセッション ID が無いので書けず、チャットタブの
+  // onStateChange のたびに呼び直す (ID ができた時・/clear で替わった時に書く)。同じ ID と名前は二度書かない
+  const sessionTitleSaved = new Map<number, string>();
+  function saveUserTitleToSession(id: number, title: string) {
+    const key = chatTabs[id]?.sessionKey();
+    if (!key) return;
+    const mark = `${key}\n${title}`;
+    if (sessionTitleSaved.get(id) === mark) return;
+    sessionTitleSaved.set(id, mark);
+    const summary = sessionSummaries.get(key)?.summary ?? tabs.find((t) => t.id === id)?.summary ?? '';
+    sessionSummaries = withSavedSessionSummary(sessionSummaries, key, { title, summary }, Date.now() / 1000);
+    invoke('session_summary_save', { sessionId: key, title, summary }).catch((e) => console.warn('session summary:', e));
+  }
+
+  // 名前を外した時は、セッションの一覧に書いた利用者の名前も外す (LLM の名前があればそれに戻す)。
+  // 一覧の名前が利用者の名前のままの時だけ (その後に別のタブの要約で書き換わっていれば触らない)
+  function clearUserTitleFromSession(id: number, previous: string) {
+    sessionTitleSaved.delete(id);
+    const key = chatTabs[id]?.sessionKey();
+    if (!key || sessionSummaries.get(key)?.title !== previous) return;
+    const title = tabs.find((t) => t.id === id)?.autoTitle ?? '';
+    const summary = sessionSummaries.get(key)?.summary ?? '';
+    sessionSummaries = withSavedSessionSummary(sessionSummaries, key, { title, summary }, Date.now() / 1000, true);
+    invoke('session_summary_save', { sessionId: key, title, summary, replaceTitle: true }).catch((e) => console.warn('session summary:', e));
+  }
+
+  function focusAndSelect(node: HTMLInputElement) {
+    node.focus();
+    node.select();
+    const onPointerDown = (event: PointerEvent) => {
+      if (event.target !== node) renamePointerAt = Date.now();
+    };
+    window.addEventListener('pointerdown', onPointerDown, true);
+    return { destroy: () => window.removeEventListener('pointerdown', onPointerDown, true) };
+  }
+
+  // 入力欄から離れた時。利用者が外を押した・ウインドウを離れた時は確定する。チャットタブの起動が終わった時のように、
+  // アプリが入力欄 (ACE) へ勝手にフォーカスを移した時だけは、名前の入力欄に戻して続けさせる (入力の途中の名前を確定しない)。
+  // それ以外 (閉じる確認や Settings など、ダイアログがフォーカスを取った時) は確定して、ダイアログに任せる
+  // (戻すとダイアログが取り返し、フォーカスの奪い合いが続く)
+  function onRenameBlur(node: HTMLInputElement) {
+    if (renamingTabId === null) return;
+    if (Date.now() - renamePointerAt < 1000 || !document.hasFocus()) {
+      finishRenameTab(true);
+      return;
+    }
+    setTimeout(() => {
+      if (renamingTabId === null || !node.isConnected) return;
+      const focused = document.activeElement;
+      if (renamingTabId === activeTabId && focused instanceof Element && focused.closest('.ace_editor')) node.focus();
+      else finishRenameTab(true);
+    }, 0);
+  }
+
   function setTabTitle(id: number, title: string) {
     const tab = tabs.find((t) => t.id === id);
     if (tab) tab.title = title;
@@ -397,7 +502,7 @@
   // タブバーに出している名前 (他のタブと重ならない名前を作らせるために渡す)
   function shownTitle(id: number): string {
     const tab = tabs.find((t) => t.id === id);
-    return tab ? (tab.autoTitle ?? tab.title) : '';
+    return tab ? (tabNameOverride(tab.userTitle, tab.autoTitle) ?? tab.title) : '';
   }
 
   function setupSummarizer(config: TabSummaryConfig) {
@@ -415,8 +520,10 @@
         tab.summary = result.summary;
         // セッション ID は中身を取った時点のもの (生成を待つ間の /clear や別のセッションへの切り替えで取り違えない)
         if (!result.error && result.key) {
-          sessionSummaries = withSavedSessionSummary(sessionSummaries, result.key, result, Date.now() / 1000);
-          invoke('session_summary_save', { sessionId: result.key, title: result.title ?? '', summary: result.summary }).catch((e) => console.warn('session summary:', e));
+          // 利用者が名前を付けたタブは、続きから始めるセッションの一覧にもその名前を出す (LLM の名前で上書きしない)
+          const saved = tab.userTitle ? { ...result, title: tab.userTitle } : result;
+          sessionSummaries = withSavedSessionSummary(sessionSummaries, result.key, saved, Date.now() / 1000);
+          invoke('session_summary_save', { sessionId: result.key, title: saved.title ?? '', summary: result.summary }).catch((e) => console.warn('session summary:', e));
         }
       },
       onError: (error) => console.warn('tab summary:', error),
@@ -435,7 +542,7 @@
 
   // タブの並びや前面のタブ、開き直す時に使う項目が変わったら保存を予約する (返事待ちの印などは保存しない)
   $effect(() => {
-    void tabs.map((t) => [t.id, t.kind, t.target, t.cwd, t.autoTitle, t.summary, t.side?.cwd]);
+    void tabs.map((t) => [t.id, t.kind, t.target, t.cwd, t.autoTitle, t.userTitle, t.summary, t.side?.cwd]);
     void activeTabId;
     untrack(() => {
       saver.schedule();
@@ -456,7 +563,7 @@
       // ローカルはシェルが今いるディレクトリ (cd した先)。読めない時とリモートは開いた時の指定
       const current = tab.target === LOCAL_TARGET ? await invoke<string | null>('shell_cwd', { id: tab.id }).catch(() => null) : null;
       const draft = terminalResources.get(tab.id)?.editorSession.getValue() || undefined;
-      return { kind: 'terminal', target: tab.target, agent: tab.terminalAgent ?? 'shell', cwd: current ?? tab.cwd, draft, autoTitle: tab.autoTitle, summary: tab.summary, side };
+      return { kind: 'terminal', target: tab.target, agent: tab.terminalAgent ?? 'shell', cwd: current ?? tab.cwd, draft, autoTitle: tab.autoTitle, userTitle: tab.userTitle, summary: tab.summary, side };
     }
     const snapshot = chatTabs[tab.id]?.snapshot();
     return {
@@ -471,6 +578,7 @@
       draft: snapshot ? snapshot.draft || undefined : tab.presetMessage,
       draftId: tab.draftId,
       autoTitle: tab.autoTitle,
+      userTitle: tab.userTitle,
       summary: tab.summary,
       side,
     };
@@ -508,6 +616,7 @@
         const info = tabs.find((t) => t.id === id);
         if (info) {
           info.autoTitle = tab.autoTitle;
+          info.userTitle = tab.userTitle;
           info.summary = tab.summary;
         }
         return { id, side: tab.side };
@@ -524,6 +633,9 @@
   }
 
   function activateTab(id: number | null) {
+    // 別のタブへ移ったら (Cmd+1〜9、Cmd+Shift+] など)、名前の編集を確定する。移った先の入力欄が取ったフォーカスを
+    // アプリの勝手な移動と見て、名前の入力欄に戻してしまわないように
+    if (renamingTabId !== null && renamingTabId !== id) finishRenameTab(true);
     if (activeTabId !== null && activeTabId !== id) {
       terminalResources.get(activeTabId)?.terminal.setActive(false);
     }
@@ -542,6 +654,8 @@
 
   // タブを閉じる操作 (Cmd+W、タブの ×)。チャットタブの入力欄に書きかけの文字があれば、閉じる前に確かめる
   function requestCloseTab(id: number) {
+    // 名前を編集している途中なら先に確定する (閉じる確認がフォーカスを取る前に終えておく)
+    finishRenameTab(true);
     const tab = tabs.find((t) => t.id === id);
     if (!tab) return;
     if (tab.kind === 'chat' && hasDraft(chatDraft(tab))) {
@@ -603,6 +717,7 @@
   function removeTab(id: number) {
     const index = tabs.findIndex((t) => t.id === id);
     if (index === -1) return;
+    sessionTitleSaved.delete(id);
 
     tabs.splice(index, 1);
     summarizer?.untrack(id);
@@ -897,14 +1012,46 @@
           class="group flex items-center min-w-0 max-w-[200px] border-r border-[#333] cursor-default {tabClasses(tab.id === activeTabId, tab.waiting ?? false)}"
           style={tab.id === activeTabId ? `background-color: ${TERMINAL_BG_COLOR};` : ''}
           title={tabSummaryTitle(
-            tabTitle(tabHoverTitle(tab.title, tab.target, avatar !== undefined), tab.waiting ?? false),
+            tabTitle(
+              // 利用者が付けた名前は省略されても読めるよう、ホバーの説明の先頭に出す
+              tab.userTitle
+                ? `${tab.userTitle}\n${tabHoverTitle(tab.title, tab.target, avatar !== undefined)}`
+                : tabHoverTitle(tab.title, tab.target, avatar !== undefined),
+              tab.waiting ?? false,
+            ),
             summaryBar ? undefined : tab.summary,
           )}
         >
+          {#if renamingTabId === tab.id}
+            <!-- タブ名の入力欄 (CYBERNEURA-DEV-1512)。キーはここで止め、タブや入力欄のショートカットに渡さない
+                 (Cmd+1〜9 は window の capture で拾われるので、編集中も効く) -->
+            <input
+              type="text"
+              class="min-w-0 w-[160px] h-5 ms-2 me-1 px-1 rounded bg-[#1e1e1e] border border-[#555] text-[#e5e5e5] text-xs focus:outline-none focus:border-[#888]"
+              aria-label="Tab name"
+              placeholder="Automatic name"
+              maxlength={USER_TITLE_MAX_LENGTH * 2}
+              bind:value={renameValue}
+              use:focusAndSelect
+              onkeydown={(event) => {
+                event.stopPropagation();
+                if (event.isComposing || event.keyCode === 229) return;
+                if (event.key === 'Enter' || event.key === 'Tab') {
+                  event.preventDefault();
+                  finishRenameTab(true, true);
+                } else if (event.key === 'Escape') {
+                  event.preventDefault();
+                  finishRenameTab(false, true);
+                }
+              }}
+              onblur={(event) => onRenameBlur(event.currentTarget)}
+            />
+          {:else}
           <button
             type="button"
             class="flex items-center gap-1.5 min-w-0 h-full ps-3 pe-1"
             onclick={() => activateTab(tab.id)}
+            ondblclick={() => startRenameTab(tab.id)}
           >
             <!-- 番号は、チャットタブのエージェントが動いている間 (起動中と応答中) は黄色の丸に載せる
                  (CYBERNEURA-DEV-1240)。番号の無いタブは丸だけ出す -->
@@ -930,8 +1077,8 @@
                 onerror={() => (brokenAvatars[avatar] = true)}
               />
             {/if}
-            {#if tab.autoTitle}
-              <span class="truncate">{tab.autoTitle}</span>
+            {#if tabNameOverride(tab.userTitle, tab.autoTitle)}
+              <span class="truncate">{tabNameOverride(tab.userTitle, tab.autoTitle)}</span>
             {:else if tabLabel(tab.title, tab.target, avatar !== undefined)}
               <span class="truncate">{tabLabel(tab.title, tab.target, avatar !== undefined)}</span>
             {/if}
@@ -944,6 +1091,7 @@
               >{WAITING_BADGE}</span>
             {/if}
           </button>
+          {/if}
           <button
             type="button"
             class="shrink-0 w-5 h-5 me-1 rounded text-[#777] hover:bg-[#333] hover:text-[#ddd] {tab.id === activeTabId ? '' : 'opacity-0 group-hover:opacity-100'}"
@@ -1018,8 +1166,9 @@
             onStateChange={() => {
               saver.schedule();
               syncOpenDrafts();
+              if (tab.userTitle) saveUserTitleToSession(tab.id, tab.userTitle);
             }}
-            onMoveSession={(move) => createChatTab(move.target, 'claude', tab.id, move.message, move.cwd || undefined, move.resume, move.notes, move.model)}
+            onMoveSession={(move) => moveChatTab(tab, move)}
             terminalOpen={tab.side !== undefined}
             onToggleTerminal={(cwd) => (tab.side ? closeSideTerminal(tab.id) : openSideTerminal(tab.id, cwd))}
             {summaryBar}
@@ -1084,6 +1233,6 @@
 {#if closeConfirm}
   {@const closing = tabs.find((t) => t.id === closeConfirm?.id)}
   {#if closing}
-    <CloseTabConfirm title={closing.autoTitle ?? closing.title} target={closing.target} unsaved={closeConfirm.unsaved ?? false} onConfirm={confirmCloseTab} onCancel={cancelCloseTab} />
+    <CloseTabConfirm title={tabNameOverride(closing.userTitle, closing.autoTitle) ?? closing.title} target={closing.target} unsaved={closeConfirm.unsaved ?? false} onConfirm={confirmCloseTab} onCancel={cancelCloseTab} />
   {/if}
 {/if}
