@@ -16,8 +16,8 @@ describe('parseSavedState', () => {
       active: 1,
       tabs: [
         { kind: 'launcher' },
-        { kind: 'chat', target: 'amedeo', agent: 'claude', cwd: '~/workspace', resume: 'abc', persistent: true, attach: 'p-1', model: 'opus', draft: 'hi', draftId: 'd-1', autoTitle: 'Fix', summary: 'Fixing', side: { cwd: '/tmp' } },
-        { kind: 'terminal', target: 'local', agent: 'shell', cwd: '/Users/me', draft: 'ls', autoTitle: 'Build', summary: 'Building', side: { cwd: null } },
+        { kind: 'chat', target: 'amedeo', agent: 'claude', cwd: '~/workspace', resume: 'abc', persistent: true, attach: 'p-1', model: 'opus', draft: 'hi', draftId: 'd-1', autoTitle: 'Fix', userTitle: 'Mine', summary: 'Fixing', side: { cwd: '/tmp' } },
+        { kind: 'terminal', target: 'local', agent: 'shell', cwd: '/Users/me', draft: 'ls', autoTitle: 'Build', userTitle: 'Builds', summary: 'Building', side: { cwd: null } },
         { kind: 'chat', target: 'amedeo', agent: 'opencode', resume: 'ses_1', model: 'openai/gpt-5' },
         { kind: 'chat', target: 'local', agent: 'pi', resume: '01a23b69-9983' },
         { kind: 'terminal', target: 'amedeo', agent: 'pi' },
