@@ -66,13 +66,15 @@ fn truncate(text: &str, max: usize) -> String {
     text.trim().chars().take(max).collect()
 }
 
-fn save_entry(path: &Path, id: &str, title: &str, summary: &str, now: u64) -> Result<(), String> {
+// replace_title は、空の名前でも前の名前を残さずにそのまま書く (利用者がタブに付けた名前を外した時。
+// CYBERNEURA-DEV-1512)。名前も要約も空になったら記録ごと消す
+fn save_entry(path: &Path, id: &str, title: &str, summary: &str, now: u64, replace_title: bool) -> Result<(), String> {
     if !valid_id(id) {
         return Err(format!("Invalid session ID: {:?}", id));
     }
     let title = truncate(title, MAX_TITLE_CHARS);
     let summary = truncate(summary, MAX_SUMMARY_CHARS);
-    if title.is_empty() && summary.is_empty() {
+    if title.is_empty() && summary.is_empty() && !replace_title {
         return Ok(());
     }
     let _guard = LOCK.lock().unwrap_or_else(|e| e.into_inner());
@@ -86,8 +88,14 @@ fn save_entry(path: &Path, id: &str, title: &str, summary: &str, now: u64) -> Re
         }),
     };
     // 名前が空なら前の名前を残す (tab_summary.rs は空の名前をエラーにするが、このコマンドは空も受け付けるので消さない)
-    let title = if title.is_empty() { sessions.get(id).map(|entry| entry.title.clone()).unwrap_or_default() } else { title };
-    sessions.insert(id.to_string(), Entry { title, summary, updated_at: now });
+    let title = if title.is_empty() && !replace_title { sessions.get(id).map(|entry| entry.title.clone()).unwrap_or_default() } else { title };
+    if title.is_empty() && summary.is_empty() {
+        if sessions.remove(id).is_none() {
+            return Ok(());
+        }
+    } else {
+        sessions.insert(id.to_string(), Entry { title, summary, updated_at: now });
+    }
     if sessions.len() > MAX_ENTRIES {
         let mut by_age: Vec<(u64, String)> = sessions.iter().map(|(key, entry)| (entry.updated_at, key.clone())).collect();
         by_age.sort();
@@ -112,11 +120,11 @@ pub async fn session_summaries_load() -> Result<BTreeMap<String, Entry>, String>
 }
 
 #[tauri::command]
-pub async fn session_summary_save(session_id: String, title: String, summary: String) -> Result<(), String> {
+pub async fn session_summary_save(session_id: String, title: String, summary: String, replace_title: Option<bool>) -> Result<(), String> {
     let Some(path) = file_path() else {
         return Err("The home directory is unknown".to_string());
     };
-    tauri::async_runtime::spawn_blocking(move || save_entry(&path, &session_id, &title, &summary, now_seconds()))
+    tauri::async_runtime::spawn_blocking(move || save_entry(&path, &session_id, &title, &summary, now_seconds(), replace_title.unwrap_or(false)))
         .await
         .map_err(|e| e.to_string())?
 }
@@ -150,11 +158,11 @@ mod tests {
         // Arrange
         let directory = temporary_directory("roundtrip");
         let path = directory.join("session-summaries.json");
-        save_entry(&path, ID, "最初の名前", "first", 100).unwrap();
-        save_entry(&path, "other", "別のセッション", "other summary", 110).unwrap();
+        save_entry(&path, ID, "最初の名前", "first", 100, false).unwrap();
+        save_entry(&path, "other", "別のセッション", "other summary", 110, false).unwrap();
 
         // Act
-        save_entry(&path, ID, "  ケーブル購入報告 ", " Amazon で USB ケーブルを買った ", 200).unwrap();
+        save_entry(&path, ID, "  ケーブル購入報告 ", " Amazon で USB ケーブルを買った ", 200, false).unwrap();
         let loaded = load_from(&path).unwrap();
 
         // Assert
@@ -176,14 +184,35 @@ mod tests {
         // Arrange
         let directory = temporary_directory("title");
         let path = directory.join("session-summaries.json");
-        save_entry(&path, ID, "ケーブル購入報告", "old", 100).unwrap();
+        save_entry(&path, ID, "ケーブル購入報告", "old", 100, false).unwrap();
 
         // Act
-        save_entry(&path, ID, "", "new", 200).unwrap();
+        save_entry(&path, ID, "", "new", 200, false).unwrap();
 
         // Assert
         let entry = load_from(&path).unwrap().remove(ID).unwrap();
         assert_eq!((entry.title.as_str(), entry.summary.as_str()), ("ケーブル購入報告", "new"));
+        let _ = std::fs::remove_dir_all(&directory);
+    }
+
+    #[test]
+    fn save_can_clear_the_title_when_asked() {
+        // Arrange
+        let directory = temporary_directory("clear");
+        let path = directory.join("session-summaries.json");
+        save_entry(&path, ID, "利用者の名前", "summary", 100, false).unwrap();
+        save_entry(&path, "other", "名前だけ", "", 100, false).unwrap();
+
+        // Act
+        save_entry(&path, ID, "", "summary", 200, true).unwrap();
+        save_entry(&path, "other", "", "", 200, true).unwrap();
+
+        // Assert
+        let mut sessions = load_from(&path).unwrap();
+        let entry = sessions.remove(ID).unwrap();
+        assert_eq!((entry.title.as_str(), entry.summary.as_str()), ("", "summary"));
+        // 名前も要約も無くなった記録は消す
+        assert!(!sessions.contains_key("other"));
         let _ = std::fs::remove_dir_all(&directory);
     }
 
@@ -194,7 +223,7 @@ mod tests {
         let path = directory.join("session-summaries.json");
 
         // Act
-        let results = ["", "../x", "a b", &"a".repeat(129)].map(|id| save_entry(&path, id, "t", "s", 1));
+        let results = ["", "../x", "a b", &"a".repeat(129)].map(|id| save_entry(&path, id, "t", "s", 1, false));
 
         // Assert
         assert!(results.iter().all(|result| result.is_err()), "{:?}", results);
@@ -213,7 +242,7 @@ mod tests {
         crate::tab_state::save_to(&path, &content).unwrap();
 
         // Act
-        save_entry(&path, "newest", "t", "s", 5000).unwrap();
+        save_entry(&path, "newest", "t", "s", 5000, false).unwrap();
         let loaded = load_from(&path).unwrap();
 
         // Assert
@@ -232,7 +261,7 @@ mod tests {
         use std::os::unix::fs::PermissionsExt;
         let directory = temporary_directory("unreadable");
         let path = directory.join("session-summaries.json");
-        save_entry(&path, "other", "残す", "s", 1).unwrap();
+        save_entry(&path, "other", "残す", "s", 1, false).unwrap();
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o000)).unwrap();
         if std::fs::read_to_string(&path).is_ok() {
             // root で動かすと権限を無視して読めるので、この条件を作れない
@@ -241,7 +270,7 @@ mod tests {
         }
 
         // Act
-        let result = save_entry(&path, ID, "t", "s", 2);
+        let result = save_entry(&path, ID, "t", "s", 2, false);
 
         // Assert
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
@@ -259,7 +288,7 @@ mod tests {
         crate::tab_state::save_to(&path, "{ not json").unwrap();
 
         // Act
-        save_entry(&path, ID, "t", "s", 1).unwrap();
+        save_entry(&path, ID, "t", "s", 1, false).unwrap();
 
         // Assert
         assert_eq!(load_from(&path).unwrap().len(), 1);
