@@ -473,7 +473,7 @@
     setTimeout(() => {
       if (renamingTabId === null || !node.isConnected) return;
       const focused = document.activeElement;
-      if (focused instanceof Element && focused.closest('.ace_editor')) node.focus();
+      if (renamingTabId === activeTabId && focused instanceof Element && focused.closest('.ace_editor')) node.focus();
       else finishRenameTab(true);
     }, 0);
   }
@@ -617,6 +617,9 @@
   }
 
   function activateTab(id: number | null) {
+    // 別のタブへ移ったら (Cmd+1〜9、Cmd+Shift+] など)、名前の編集を確定する。移った先の入力欄が取ったフォーカスを
+    // アプリの勝手な移動と見て、名前の入力欄に戻してしまわないように
+    if (renamingTabId !== null && renamingTabId !== id) finishRenameTab(true);
     if (activeTabId !== null && activeTabId !== id) {
       terminalResources.get(activeTabId)?.terminal.setActive(false);
     }
