@@ -425,8 +425,12 @@
     renamingTabId = null;
     const tab = tabs.find((t) => t.id === id);
     if (commit && tab && (tab.userTitle !== undefined || renameValue !== renameInitial)) {
+      const previous = tab.userTitle;
       tab.userTitle = normalizeUserTitle(renameValue);
-      if (tab.userTitle && tab.kind === 'chat') saveUserTitleToSession(tab.id, tab.userTitle);
+      if (tab.kind === 'chat') {
+        if (tab.userTitle) saveUserTitleToSession(tab.id, tab.userTitle);
+        else if (previous) clearUserTitleFromSession(tab.id, previous);
+      }
     }
     // 編集の前に使っていたタブの入力欄へ戻す (フォーカスが body に落ちると、キーがどのタブにも届かない)
     if (restoreFocus && id === activeTabId) {
@@ -448,6 +452,18 @@
     const summary = sessionSummaries.get(key)?.summary ?? tabs.find((t) => t.id === id)?.summary ?? '';
     sessionSummaries = withSavedSessionSummary(sessionSummaries, key, { title, summary }, Date.now() / 1000);
     invoke('session_summary_save', { sessionId: key, title, summary }).catch((e) => console.warn('session summary:', e));
+  }
+
+  // 名前を外した時は、セッションの一覧に書いた利用者の名前も外す (LLM の名前があればそれに戻す)。
+  // 一覧の名前が利用者の名前のままの時だけ (その後に別のタブの要約で書き換わっていれば触らない)
+  function clearUserTitleFromSession(id: number, previous: string) {
+    sessionTitleSaved.delete(id);
+    const key = chatTabs[id]?.sessionKey();
+    if (!key || sessionSummaries.get(key)?.title !== previous) return;
+    const title = tabs.find((t) => t.id === id)?.autoTitle ?? '';
+    const summary = sessionSummaries.get(key)?.summary ?? '';
+    sessionSummaries = withSavedSessionSummary(sessionSummaries, key, { title, summary }, Date.now() / 1000, true);
+    invoke('session_summary_save', { sessionId: key, title, summary, replaceTitle: true }).catch((e) => console.warn('session summary:', e));
   }
 
   function focusAndSelect(node: HTMLInputElement) {

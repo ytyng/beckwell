@@ -8,15 +8,23 @@ export function toSavedSessionSummaries(record: Record<string, SavedSessionSumma
   return new Map(Object.entries(record ?? {}));
 }
 
-// 1 件を差し替えた新しい Map (ページの $state.raw に入れ直して一覧を描き直す)。名前が空なら前の名前を残す (Rust と同じ)
+// 1 件を差し替えた新しい Map (ページの $state.raw に入れ直して一覧を描き直す)。名前が空なら前の名前を残す (Rust と同じ)。
+// replaceTitle は、空の名前でもそのまま書く (利用者がタブに付けた名前を外した時。CYBERNEURA-DEV-1512)。
+// 名前も要約も空になったら消す (Rust の session_summary_save の replaceTitle と同じ)
 export function withSavedSessionSummary(
   summaries: SavedSessionSummaries,
   id: string,
   result: { title?: string; summary: string },
   now: number,
+  replaceTitle = false,
 ): Map<string, SavedSessionSummary> {
   const next = new Map(summaries);
-  const title = result.title?.trim() || summaries.get(id)?.title || '';
-  next.set(id, { title, summary: result.summary.trim(), updatedAt: now });
+  const title = replaceTitle ? (result.title?.trim() ?? '') : result.title?.trim() || summaries.get(id)?.title || '';
+  const summary = result.summary.trim();
+  if (!title && !summary) {
+    if (replaceTitle) next.delete(id);
+    return replaceTitle ? next : new Map(summaries);
+  }
+  next.set(id, { title, summary, updatedAt: now });
   return next;
 }
