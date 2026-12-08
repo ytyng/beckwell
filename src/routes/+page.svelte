@@ -417,7 +417,9 @@
     renamingTabId = id;
   }
 
-  function finishRenameTab(commit: boolean) {
+  // restoreFocus は Enter / Esc / Tab で終えた時だけ。外を押した時や、確認ダイアログなどがフォーカスを取った時は、
+  // その先からフォーカスを奪わない
+  function finishRenameTab(commit: boolean, restoreFocus = false) {
     const id = renamingTabId;
     if (id === null) return;
     renamingTabId = null;
@@ -427,17 +429,22 @@
       if (tab.userTitle && tab.kind === 'chat') saveUserTitleToSession(tab.id, tab.userTitle);
     }
     // 編集の前に使っていたタブの入力欄へ戻す (フォーカスが body に落ちると、キーがどのタブにも届かない)
-    if (id === activeTabId) {
+    if (restoreFocus && id === activeTabId) {
       if (tab?.kind === 'chat') chatTabs[id]?.focusInput();
       else if (tab?.kind === 'terminal') editor?.focus();
     }
   }
 
   // 続きから始めるセッションの一覧にも、付けた名前をすぐ出す (要約の生成を待たない。tabSummary が無効でも出す)。
-  // 要約は覚えているものを残す
+  // 要約は覚えているものを残す。最初のメッセージの前はセッション ID が無いので書けず、チャットタブの
+  // onStateChange のたびに呼び直す (ID ができた時・/clear で替わった時に書く)。同じ ID と名前は二度書かない
+  const sessionTitleSaved = new Map<number, string>();
   function saveUserTitleToSession(id: number, title: string) {
     const key = chatTabs[id]?.sessionKey();
     if (!key) return;
+    const mark = `${key}\n${title}`;
+    if (sessionTitleSaved.get(id) === mark) return;
+    sessionTitleSaved.set(id, mark);
     const summary = sessionSummaries.get(key)?.summary ?? tabs.find((t) => t.id === id)?.summary ?? '';
     sessionSummaries = withSavedSessionSummary(sessionSummaries, key, { title, summary }, Date.now() / 1000);
     invoke('session_summary_save', { sessionId: key, title, summary }).catch((e) => console.warn('session summary:', e));
@@ -453,8 +460,10 @@
     return { destroy: () => window.removeEventListener('pointerdown', onPointerDown, true) };
   }
 
-  // 入力欄から離れた時。利用者が外を押した・ウインドウを離れた時は確定し、アプリが勝手にフォーカスを移した時は
-  // 入力欄に戻して続けさせる (入力の途中の名前を確定しない)
+  // 入力欄から離れた時。利用者が外を押した・ウインドウを離れた時は確定する。チャットタブの起動が終わった時のように、
+  // アプリが入力欄 (ACE) へ勝手にフォーカスを移した時だけは、名前の入力欄に戻して続けさせる (入力の途中の名前を確定しない)。
+  // それ以外 (閉じる確認や Settings など、ダイアログがフォーカスを取った時) は確定して、ダイアログに任せる
+  // (戻すとダイアログが取り返し、フォーカスの奪い合いが続く)
   function onRenameBlur(node: HTMLInputElement) {
     if (renamingTabId === null) return;
     if (Date.now() - renamePointerAt < 1000 || !document.hasFocus()) {
@@ -462,7 +471,10 @@
       return;
     }
     setTimeout(() => {
-      if (renamingTabId !== null && node.isConnected) node.focus();
+      if (renamingTabId === null || !node.isConnected) return;
+      const focused = document.activeElement;
+      if (focused instanceof Element && focused.closest('.ace_editor')) node.focus();
+      else finishRenameTab(true);
     }, 0);
   }
 
@@ -623,6 +635,8 @@
 
   // タブを閉じる操作 (Cmd+W、タブの ×)。チャットタブの入力欄に書きかけの文字があれば、閉じる前に確かめる
   function requestCloseTab(id: number) {
+    // 名前を編集している途中なら先に確定する (閉じる確認がフォーカスを取る前に終えておく)
+    finishRenameTab(true);
     const tab = tabs.find((t) => t.id === id);
     if (!tab) return;
     if (tab.kind === 'chat' && hasDraft(chatDraft(tab))) {
@@ -684,6 +698,7 @@
   function removeTab(id: number) {
     const index = tabs.findIndex((t) => t.id === id);
     if (index === -1) return;
+    sessionTitleSaved.delete(id);
 
     tabs.splice(index, 1);
     summarizer?.untrack(id);
@@ -1002,15 +1017,12 @@
               onkeydown={(event) => {
                 event.stopPropagation();
                 if (event.isComposing || event.keyCode === 229) return;
-                if (event.key === 'Enter') {
+                if (event.key === 'Enter' || event.key === 'Tab') {
                   event.preventDefault();
-                  finishRenameTab(true);
+                  finishRenameTab(true, true);
                 } else if (event.key === 'Escape') {
                   event.preventDefault();
-                  finishRenameTab(false);
-                } else if (event.key === 'Tab') {
-                  event.preventDefault();
-                  finishRenameTab(true);
+                  finishRenameTab(false, true);
                 }
               }}
               onblur={(event) => onRenameBlur(event.currentTarget)}
@@ -1135,6 +1147,7 @@
             onStateChange={() => {
               saver.schedule();
               syncOpenDrafts();
+              if (tab.userTitle) saveUserTitleToSession(tab.id, tab.userTitle);
             }}
             onMoveSession={(move) => moveChatTab(tab, move)}
             terminalOpen={tab.side !== undefined}
