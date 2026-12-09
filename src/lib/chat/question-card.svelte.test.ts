@@ -87,6 +87,24 @@ describe('QuestionCard.svelte', () => {
     unmount(component);
   });
 
+  it('does not submit with the Enter that confirms an IME conversion', () => {
+    // Arrange
+    const { target, button, onAnswer, component } = mountCard();
+    const inputs = target.querySelectorAll('input');
+    button('Red').click();
+    inputs[1].value = 'ふろく';
+    inputs[1].dispatchEvent(new Event('input', { bubbles: true }));
+    flushSync();
+
+    // Act
+    inputs[1].dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', isComposing: true, bubbles: true }));
+    inputs[1].dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', keyCode: 229, bubbles: true }));
+
+    // Assert
+    expect(onAnswer).not.toHaveBeenCalled();
+    unmount(component);
+  });
+
   it('keeps number input as a string and submits it', () => {
     // Arrange
     const raw = { questions: [{ question: 'How many?', header: 'Count', kind: 'number', min: 1, max: 5, defaultValue: 2, unit: 'px' }] };

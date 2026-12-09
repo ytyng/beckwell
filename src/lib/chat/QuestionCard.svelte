@@ -69,7 +69,8 @@
             value={drafts[index].text}
             oninput={(event) => setText(question, drafts[index], event.currentTarget.value)}
             onkeydown={(event) => {
-              if (event.key === 'Enter' && !event.isComposing) {
+              // WKWebView は変換を確定する Enter を isComposing: false (keyCode 229) で送る
+              if (event.key === 'Enter' && !event.isComposing && event.keyCode !== 229) {
                 event.preventDefault();
                 submit();
               }
