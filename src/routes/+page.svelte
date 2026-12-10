@@ -14,6 +14,7 @@
   import SettingsModal from '$lib/SettingsModal.svelte';
   import AboutModal from '$lib/AboutModal.svelte';
   import CloseTabConfirm from '$lib/CloseTabConfirm.svelte';
+  import TabTooltip from '$lib/TabTooltip.svelte';
   import { CHAT_AGENTS, DEFAULT_TAB_SPEC, isChatAgent, LOCAL_TARGET, normalizeTabSpec, type Agent, type TabSpec, type TargetInfo } from '$lib/tab-spec';
   import { normalizeUserTitle, TAB_WORKING_DOT_CLASSES, tabClasses, tabHoverTitle, tabLabel, tabNameOverride, tabNumberClasses, tabSummaryTitle, tabTitle, USER_TITLE_MAX_LENGTH, WAITING_BADGE } from '$lib/tab-bar';
   import { CONTENT_LINES, TabSummarizer, type TabSummaryConfig } from '$lib/tab-summary';
@@ -407,6 +408,36 @@
   // 入力欄の外を利用者が押した時刻。blur がそれによるものか、アプリがフォーカスを移したもの
   // (チャットタブの起動が終わった時に入力欄へ移す等) かを見分ける
   let renamePointerAt = 0;
+  // 裏のタブにポインターを載せた時の吹き出し (TabTooltip.svelte、CYBERNEURA-DEV-1533)。
+  // 前面のタブには出さない (要約は前面のタブを見ていれば分かる。前面のタブは従来の title 属性の説明)。
+  // 名前の入力欄を出している間も出さない
+  let hoveredTab = $state<{ id: number; element: HTMLElement } | null>(null);
+  const tooltipTab = $derived(
+    hoveredTab && hoveredTab.id !== activeTabId && hoveredTab.id !== renamingTabId
+      ? tabs.find((t) => t.id === hoveredTab!.id)
+      : undefined,
+  );
+  // ほかのタブの名前や前面のタブが変わるとタブの幅が変わり、吹き出しが指す位置もずれるので、置き直すきっかけにする
+  const tabBarLayoutKey = $derived(
+    [activeTabId, ...tabs.map((t) => `${t.id}:${tabNameOverride(t.userTitle, t.autoTitle) ?? t.title}:${t.waiting ? 1 : 0}:${t.working ? 1 : 0}`)].join('\u0000'),
+  );
+  /** タブの説明 (前面のタブの title 属性)。利用者が付けた名前は省略されても読めるよう先頭に出す */
+  function tabHoverText(tab: TabInfo, hasAvatar: boolean): string {
+    const hover = tabHoverTitle(tab.title, tab.target, hasAvatar);
+    return tabTitle(tab.userTitle ? `${tab.userTitle}\n${hover}` : hover, tab.waiting ?? false);
+  }
+  /**
+   * 吹き出しの見出し。タブバーに出ている名前 (利用者の名前か LLM の名前) を先頭に、元の題 (接続先付き) を次の行に出す。
+   * title 属性 (tabHoverText) と違い LLM の名前も先頭に出すのは、裏のタブでは省略された名前を読むのが主な用途なため
+   */
+  function tabTooltipTitle(tab: TabInfo, hasAvatar: boolean): string {
+    const hover = tabHoverTitle(tab.title, tab.target, hasAvatar);
+    const name = tabNameOverride(tab.userTitle, tab.autoTitle);
+    return tabTitle(name && name !== hover ? `${name}\n${hover}` : hover, tab.waiting ?? false);
+  }
+  function hideTabTooltip() {
+    hoveredTab = null;
+  }
 
   function startRenameTab(id: number) {
     const tab = tabs.find((t) => t.id === id);
@@ -996,6 +1027,11 @@
   });
 </script>
 
+<!-- 吹き出しはタブを読むためのもの。キーを打つ・タブバーが横にスクロールする・ウィンドウを離れる時は消す
+     (スクロールするとタブの位置がずれて、吹き出しが何も指さなくなる。scroll は泡立たないので document の capture で拾う) -->
+<svelte:window onblur={hideTabTooltip} onresize={hideTabTooltip} onkeydowncapture={hideTabTooltip} />
+<svelte:document onscrollcapture={hideTabTooltip} />
+
 <svelte:head>
   <link
     rel="stylesheet"
@@ -1008,19 +1044,17 @@
     <div class="flex flex-1 min-w-0 overflow-x-auto">
       {#each tabs as tab, index (tab.id)}
         {@const avatar = avatarOf(tab)}
+        <!-- ポインターの出入りは吹き出し (TabTooltip) を出すためだけで、操作は中のボタンが受ける -->
+        <!-- svelte-ignore a11y_no_static_element_interactions -->
         <div
           class="group flex items-center min-w-0 max-w-[200px] border-r border-[#333] cursor-default {tabClasses(tab.id === activeTabId, tab.waiting ?? false)}"
           style={tab.id === activeTabId ? `background-color: ${TERMINAL_BG_COLOR};` : ''}
-          title={tabSummaryTitle(
-            tabTitle(
-              // 利用者が付けた名前は省略されても読めるよう、ホバーの説明の先頭に出す
-              tab.userTitle
-                ? `${tab.userTitle}\n${tabHoverTitle(tab.title, tab.target, avatar !== undefined)}`
-                : tabHoverTitle(tab.title, tab.target, avatar !== undefined),
-              tab.waiting ?? false,
-            ),
-            summaryBar ? undefined : tab.summary,
-          )}
+          title={tab.id === activeTabId ? tabSummaryTitle(tabHoverText(tab, avatar !== undefined), summaryBar ? undefined : tab.summary) : undefined}
+          onmouseenter={(event) => (hoveredTab = { id: tab.id, element: event.currentTarget })}
+          onmouseleave={() => {
+            if (hoveredTab?.id === tab.id) hoveredTab = null;
+          }}
+          onmousedown={() => (hoveredTab = null)}
         >
           {#if renamingTabId === tab.id}
             <!-- タブ名の入力欄 (CYBERNEURA-DEV-1512)。キーはここで止め、タブや入力欄のショートカットに渡さない
@@ -1110,6 +1144,14 @@
       onclick={createLauncherTab}
     >+</button>
   </div>
+  {#if tooltipTab && hoveredTab}
+    <TabTooltip
+      anchor={hoveredTab.element}
+      title={tabTooltipTitle(tooltipTab, avatarOf(tooltipTab) !== undefined)}
+      summary={tooltipTab.summary}
+      layoutKey={tabBarLayoutKey}
+    />
+  {/if}
   {#if summaryConfig?.enabled && summaryBar}
     <!-- 前面のタブの要約。3 行分の高さに固定し、要約の長さで高さを変えない (ターミナルの rows が動くため)。
          3 行に収まらない分は省略記号にして、ホバーで読む -->
