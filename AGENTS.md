@@ -20,6 +20,7 @@ git submodule update --init     # チャットのエンジン (vendor/beckwell-a
 pnpm tauri dev                  # 開発起動
 pnpm tauri build                # リリースビルド (.app / .dmg)
 pnpm tauri build --bundles app  # .app だけ作る
+pnpm tauri build --bundles nsis # Windows のインストーラー (Windows で実行する)
 pnpm check                      # svelte-check
 pnpm test                       # vitest (フロントのユニットテスト)
 cd src-tauri && cargo check
@@ -28,7 +29,7 @@ cd src-tauri && cargo test      # 接続先のコマンド組み立てのテス�
 
 Claude Code の sandbox の中で `cargo test` を走らせると、`persistent_session` のテスト (`ps` を使う) と `op_bridge` のテスト (Unix ソケットを作る) が `PermissionDenied` で落ちる。sandbox の外か CI で確かめる。
 
-リリースは `.github/workflows/release.yml`。`src-tauri/tauri.conf.json` の version が未公開の時だけ、`plan` → `test` (macOS で svelte-check / vitest / cargo test) → `draft` → `build` (universal dmg。tauri CLI が .app に Developer ID 署名 + 公証をし、dmg は `notarytool` で別に公証して staple する。成果物は draft に ID で上げる) → `publish` の順に走る。PR では `test` だけが走る。構成は cyberneura/astragal の release.yml を macOS だけにしたもの。署名と公証の Secret (`APPLE_CERTIFICATE` / `APPLE_CERTIFICATE_PASSWORD` / `APPLE_SIGNING_IDENTITY` / `APPLE_ID` / `APPLE_PASSWORD` / `APPLE_TEAM_ID`) が欠けていると `plan` で落とす (draft を作る前に止め、公証されていない dmg が公開されるのを防ぐ)。version を上げる時は `package.json` / `src-tauri/Cargo.toml` (と `Cargo.lock`・`package-lock.json`) もそろえる。ずれていると `scripts/check-versions.mjs` が `test` (PR でも走る) と `plan` で落とす。
+リリースは `.github/workflows/release.yml`。`src-tauri/tauri.conf.json` の version が未公開の時だけ、`plan` → `test` (macOS と Windows で svelte-check / vitest / cargo test) → `draft` → `build` (macOS は universal dmg。tauri CLI が .app に Developer ID 署名 + 公証をし、dmg は `notarytool` で別に公証して staple する。Windows は署名なしの NSIS インストーラー。成果物はどちらも draft に ID で上げる) → `publish` の順に走る。PR では `test` だけが走る。構成は cyberneura/astragal の release.yml と同じ (Windows の成果物は tauri-action ではなく、dmg と同じ `gh api` で上げる)。署名と公証の Secret (`APPLE_CERTIFICATE` / `APPLE_CERTIFICATE_PASSWORD` / `APPLE_SIGNING_IDENTITY` / `APPLE_ID` / `APPLE_PASSWORD` / `APPLE_TEAM_ID`) が欠けていると `plan` で落とす (draft を作る前に止め、公証されていない dmg が公開されるのを防ぐ)。version を上げる時は `package.json` / `src-tauri/Cargo.toml` (と `Cargo.lock`・`package-lock.json`) もそろえる。ずれていると `scripts/check-versions.mjs` が `test` (PR でも走る) と `plan` で落とす。
 
 `.j-menu.yaml` に dev / build (`.app` だけ、`.app` + `.dmg`) / local deploy を登録してある。
 
@@ -503,6 +504,24 @@ tao は `-[TaoApp sendEvent:]` と `-[TaoWindow sendEvent:]` を Rust の `exter
 - **`objc2::exception::catch` で書き直さないこと。** 閉包を Rust のトランポリン越しに呼ぶので、`panic = "abort"` にするとそこで abort する。Objective-C で書いているのは、どちらの設定でも受け止められるようにするため (astragal は `panic = "abort"`)
 - `.m` は build.rs が macOS ターゲットの時だけ cc でビルドする。例外を受け止めることは Rust のテストでは確かめられない (イベントを流す NSApplication が要る)。確かめる時は、`.m` と一緒に clang でビルドした小さなプログラムで `[NSApp sendEvent:(NSEvent *)[NSObject new]]` と `[window sendEvent:...]` を呼ぶ (unrecognized selector の例外になる)。guard が無ければプロセスが終わり、あれば続いてログに 1 件ずつ残る
 
+### Windows
+
+macOS と同じソースから Windows (x64) 版を作る。OS で分かれる所は `cfg(unix)` / `cfg(windows)` / `cfg(target_os = "macos")` で囲ってあり、macOS の経路は変えていない。利用者向けの違いは README の「Windows での違い」。
+
+- **手元のプログラムはシェルを挟まずに起動する** (`target.rs` の Windows 用の `pipe_command_with` / `pty_command`)。Explorer から起動したアプリは利用者の PATH を引き継ぐので、macOS のような対話ログインシェル (`launch_script`) は要らず、sh があるとも限らない。接続先の側で動かす sh スクリプトは Unix と同じものを `ssh` / `kubectl` の引数で渡す
+- `CreateProcess` は PATH から `.exe` しか探さないので、`windows::resolve_program` が `.exe` / `.cmd` / `.bat` / `.com` を補って探す (npm が入れる `codex.cmd` など。PATH の後に、Claude Code のネイティブ版が入る `~/.local/bin` も見る)。`.cmd` は Rust の `Command` が `cmd.exe /c` で起動する
+- **`sh` は Git for Windows のもの** (`resolve_program("sh")`。PATH に無ければ `CLAUDE_CODE_GIT_BASH_PATH`、`git.exe` の場所、既定のインストール先から `<Git>\bin\sh.exe` を探す。`usr\bin\sh.exe` ではなく `bin\sh.exe` なのは、こちらが `usr\bin` を PATH に足してから起動するため)。ローカルの記録を読む `claude_sessions` / `claude_transfer` のスクリプトがこれで動く。Claude Code は記録のディレクトリ名を Windows のパス (`C:\Users\...` → `C--Users-...`) から作るので、`PROJECT_DIRECTORY` は Windows のビルドでだけ `pwd -W` を先に試す (sh の `pwd -P` は `/c/Users/...` を返す。Unix の接続先では `-W` が失敗して `pwd -P` に戻る)
+- **作業ディレクトリに置かれたプログラムを起動しない。** cmd.exe は名前だけのコマンドを PATH より先に作業ディレクトリ (利用者が開いたプロジェクト) から探すので、`.cmd` のシムが呼ぶ `node` などをそこから拾う。手元の `Command` と PTY のコマンドに `NoDefaultCurrentDirectoryInExePath=1` を付け、`resolve_program` は PATH の相対の項目 (`.` や空) を飛ばす。`target.rs` の `cmd_shim_does_not_run_a_program_planted_in_the_working_directory` が、守りが無いと偽物が動くことまで確かめている
+- GUI アプリからコンソールのプログラムを起動するとコンソールのウィンドウが開くので、`Command` には `target::hide_console` (`CREATE_NO_WINDOW`) を付ける。`Command` を新しく足す時も付ける
+- **終了は `taskkill /T /F`** (`windows::kill_process_tree`)。SIGTERM に当たるものが無く、`.cmd` 経由のエージェントは `cmd.exe` の子なので、子孫ごと止める。実行中のツールのコマンドも一緒に止まる
+- ターミナルタブは ConPTY (portable-pty) で PowerShell を起動する。最初の入力は CR で確定し、sh の構文の `cd -- "$BECKWELL_CWD" &&` は送らない (cwd は起動時に渡す)
+- `canonicalize` は `\\?\C:\...` を返す。ほかのプログラムに渡すパスは `target::plain_path` で外す (cmd.exe が作業ディレクトリとして断り、Claude Code は記録のディレクトリを別の名前にする)
+- `AppHandle::hide` は macOS だけ。それ以外は `hide_application` がウィンドウを最小化する (隠すと戻り口が無い。トレイアイコンは無い)
+- メニューのアクセラレータは `build_menu` で分ける (Ctrl+T / Ctrl+W はシェルの readline が使うので Shift を足す)。Services / Hide / Install beckwell CLI は macOS だけ
+- `tauri-plugin-single-instance` は Windows では引数を `|` でつないで渡すので、`|` を含むメッセージは分かれて届く (astragal は base64 で包んで起動し直している。Beckwell は未対応)
+- sh や Unix のファイル (symlink・FIFO・権限) に依るテストは `cfg(unix)` で外してある (`persistent_session` / `claude_sandbox` / `claude_transfer` / `claude_sessions` はモジュールごと)。Windows だけのテストは `target.rs` と `claude_sessions.rs` の `cfg(windows)`
+- **実機で確かめたのは、Windows 11 でのテスト・インストーラーのビルド・インストール・起動と、チャットタブのエージェントの起動まで。** 画面の表示と操作、ターミナルタブ、リモートの接続先 (ssh / kubectl)、永続セッション、Move…、タブ名と要約は未確認
+
 ### 起動時の白フラッシュ
 
 macOS の WKWebView は初回描画まで白く、wry は `backgroundColor` を WebView に適用する処理が iOS 専用。ウィンドウは `visible: false` で作り、フロントが初回描画後 (2 フレーム後) に `show()` する。Rust 側に 3 秒後のフォールバックあり。`app.html` の背景色はインライン style (CSS 読み込み前から暗くする)。
@@ -556,6 +575,8 @@ docker/agent-test/down.sh   # 止める (キーはコンテナごと消える)
 - リモートの接続先の Codex で応答を中止した時、実行中だったコマンドが残ることがある (起動し直しで止まるのは手元の `ssh` / `kubectl` で、相手の codex がコマンドを終わらせるかは確かめていない)
 - ターミナルタブごとに WebGL コンテキストを使うので、16 枚程度を超えると古いタブの描画が消えることがある
 - タブの復元は、終了の直前 1 秒ほどの変化を取りこぼすことがある。ターミナルタブの中身と、サブターミナルの幅は戻らない。Claude / Codex を起動するターミナルタブは新しい対話セッションになる
+
+- Windows 版の制限は README の「Windows での違い」を参照 (sandbox、op-bridge、シェルの現在のディレクトリの取得、`|` を含むコマンドラインのメッセージ)
 
 ## 参考プロジェクト
 

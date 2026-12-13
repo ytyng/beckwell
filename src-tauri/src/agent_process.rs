@@ -66,7 +66,10 @@ fn send_sigterm(child: &Child) {
     unsafe {
         libc::kill(child.id() as libc::pid_t, libc::SIGTERM);
     }
-    #[cfg(not(unix))]
+    // Windows には終了を促す手段が無いので、すぐに子孫ごと止める (実行中のツールのコマンドも一緒に止まる)
+    #[cfg(windows)]
+    crate::target::windows::kill_process_tree(child.id());
+    #[cfg(not(any(unix, windows)))]
     let _ = child;
 }
 
@@ -230,12 +233,20 @@ pub async fn agent_start(
 
         // リモートの接続先では、子プロセスは ssh / kubectl になる。それを止めると相手のエージェントは
         // stdin の EOF を受け取り、実行中のツールを止めてから自分で終了する (永続セッションでは中継だけが終わる)
-        let mut child = crate::target::agent_pipe_command(&target, cwd.as_deref(), &argv)
+        let mut command = crate::target::agent_pipe_command(&target, cwd.as_deref(), &argv);
+        let mut child = command
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .spawn()
-            .map_err(|e| format!("Failed to start the agent: {}", e))?;
+            .map_err(|e| match e.kind() {
+                // Windows では sh を挟まずに起動するので、コマンドが無いことはここで分かる
+                std::io::ErrorKind::NotFound => format!(
+                    "Failed to start the agent: {} was not found. Install it and make sure it is in PATH",
+                    command.get_program().to_string_lossy()
+                ),
+                _ => format!("Failed to start the agent: {}", e),
+            })?;
 
         let (Some(stdin), Some(stdout), Some(stderr)) =
             (child.stdin.take(), child.stdout.take(), child.stderr.take())

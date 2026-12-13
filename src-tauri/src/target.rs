@@ -297,6 +297,7 @@ fn op_bridge_socket_dir() -> Option<std::path::PathBuf> {
 // 転送を載せないため (載るとタブを閉じても転送が残る)。Mac 側で op-bridge daemon が動いていない (ソケットが無い) 時は何も足さない。
 // 転送先のソケットは ssh ごとに別の名前にする。sshd は切断時にソケットのファイルを消さないので、
 // 同じ名前だと次の接続が bind に失敗する (接続先の op-bridge が、繋がらないソケットを消して生きているものを探す)
+#[cfg(unix)]
 fn op_bridge_forward(op: &OpBridge, local_dir: &std::path::Path) -> Option<[String; 4]> {
     use std::os::unix::fs::FileTypeExt;
     use std::sync::atomic::{AtomicU64, Ordering};
@@ -321,6 +322,12 @@ fn op_bridge_forward(op: &OpBridge, local_dir: &std::path::Path) -> Option<[Stri
     Some(["-o".to_string(), "ControlPath=none".to_string(), "-R".to_string(), format!("{}:{}", remote, local)])
 }
 
+// op-bridge の daemon は Unix ソケットで待つ。Windows には無いので何も足さない
+#[cfg(not(unix))]
+fn op_bridge_forward(_op: &OpBridge, _local_dir: &std::path::Path) -> Option<[String; 4]> {
+    None
+}
+
 pub fn expand_home(path: &str) -> String {
     if path == "~" || path.starts_with("~/") {
         if let Some(home) = dirs::home_dir() {
@@ -328,6 +335,18 @@ pub fn expand_home(path: &str) -> String {
         }
     }
     path.to_string()
+}
+
+// canonicalize の結果を、ほかのプログラムに渡せる形にする。Windows の canonicalize は `\\?\C:\...` を返し、
+// これを作業ディレクトリにすると cmd.exe が断り、Claude Code は記録のディレクトリを別の名前にする
+pub(crate) fn plain_path(path: std::path::PathBuf) -> std::path::PathBuf {
+    #[cfg(windows)]
+    if let Some(rest) = path.to_str().and_then(|p| p.strip_prefix(r"\\?\")) {
+        if !rest.starts_with("UNC\\") {
+            return std::path::PathBuf::from(rest);
+        }
+    }
+    path
 }
 
 pub(crate) fn sh_quote(value: &str) -> String {
@@ -443,6 +462,7 @@ fn connector(target: &Target, tty: bool, op_bridge_dir: Option<&std::path::Path>
     }
 }
 
+#[cfg(not(windows))]
 fn local_shell() -> String {
     std::env::var("SHELL").unwrap_or_else(|_| "/bin/zsh".to_string())
 }
@@ -450,7 +470,8 @@ fn local_shell() -> String {
 // stdin / stdout をパイプで繋いで argv を起動するコマンド (チャットタブ用)。
 // GUI アプリはシェルの PATH を引き継がないので、手元で起動するもの (claude / codex / ssh / kubectl) も
 // launch_script で対話ログインシェル経由にする (開発時はターミナルの PATH を引き継ぐので、-lc でも見つかってしまう)。
-// スクリプトは最後まで exec で置き換えるので、子プロセスの PID は起動したプログラム自身を指す
+// スクリプトは最後まで exec で置き換えるので、子プロセスの PID は起動したプログラム自身を指す。
+// Windows では手元のシェルを挟まずに直接起動する (下の pipe_command_with)
 pub fn pipe_command(target: &Target, working_directory: Option<&str>, argv: &[String]) -> Command {
     pipe_command_with(target, working_directory, argv, None)
 }
@@ -460,6 +481,7 @@ pub fn agent_pipe_command(target: &Target, working_directory: Option<&str>, argv
     pipe_command_with(target, working_directory, argv, op_bridge_socket_dir().as_deref())
 }
 
+#[cfg(not(windows))]
 fn pipe_command_with(
     target: &Target,
     working_directory: Option<&str>,
@@ -480,6 +502,144 @@ fn pipe_command_with(
     command
 }
 
+// Windows の GUI アプリは利用者の PATH を引き継ぐので、ログインシェルを挟まない (sh があるとも限らない)。
+// 接続先の側で動かすスクリプトは Unix と同じ
+#[cfg(windows)]
+fn pipe_command_with(
+    target: &Target,
+    working_directory: Option<&str>,
+    argv: &[String],
+    op_bridge_dir: Option<&std::path::Path>,
+) -> Command {
+    let remote_command = vec![
+        "sh".to_string(),
+        "-c".to_string(),
+        launch_script(working_directory, argv),
+    ];
+    let (argv, directory) = match connector(target, false, op_bridge_dir, &remote_command) {
+        Some(args) => (args, None),
+        None => (argv.to_vec(), working_directory),
+    };
+    let mut command = Command::new(windows::resolve_program(&argv[0]));
+    command.args(&argv[1..]);
+    if let Some(directory) = directory {
+        command.current_dir(expand_home(directory));
+    }
+    command.env(windows::NO_CURRENT_DIRECTORY_ENV, "1");
+    hide_console(&mut command);
+    command
+}
+
+// GUI アプリからコンソールのプログラムを起動すると、そのたびにコンソールのウィンドウが開く。Windows 以外では何もしない
+pub(crate) fn hide_console(command: &mut Command) {
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        command.creation_flags(CREATE_NO_WINDOW);
+    }
+    #[cfg(not(windows))]
+    let _ = command;
+}
+
+#[cfg(windows)]
+pub(crate) mod windows {
+    use std::path::{Path, PathBuf};
+
+    // cmd.exe は、名前だけのコマンドを PATH より先に作業ディレクトリから探す。作業ディレクトリは利用者が開いた
+    // プロジェクトなので、そこに置かれた node.exe などを .cmd のシム (npm が入れる claude / codex) が起動してしまう。
+    // この変数があると、cmd.exe は作業ディレクトリを探さない。子孫にも引き継がれる
+    pub const NO_CURRENT_DIRECTORY_ENV: &str = "NoDefaultCurrentDirectoryInExePath";
+
+    // CreateProcess は .exe しか PATH から探さない。npm が入れる codex などは .cmd なので、拡張子を補って探す。
+    // 見つからなければ名前のまま返す (起動の失敗として呼び出し元に伝わる)
+    pub fn resolve_program(name: &str) -> PathBuf {
+        if name.contains(['/', '\\']) || Path::new(name).extension().is_some() {
+            return PathBuf::from(name);
+        }
+        let path = std::env::var_os("PATH").unwrap_or_default();
+        // Claude Code のネイティブ版のインストール先 (~/.local/bin) は、PATH に入っていないことがある
+        let local_bin = dirs::home_dir().map(|home| home.join(".local").join("bin"));
+        if let Some(found) = find_in(std::env::split_paths(&path).chain(local_bin), name) {
+            return found;
+        }
+        if name == "sh" {
+            if let Some(found) = git_sh() {
+                return found;
+            }
+        }
+        PathBuf::from(name)
+    }
+
+    fn find_in(directories: impl Iterator<Item = PathBuf>, name: &str) -> Option<PathBuf> {
+        for directory in directories {
+            // 相対の項目 (`.` や空) は作業ディレクトリを指すので、そこからは起動しない
+            if !directory.is_absolute() {
+                continue;
+            }
+            for extension in ["exe", "cmd", "bat", "com"] {
+                let candidate = directory.join(format!("{}.{}", name, extension));
+                if candidate.is_file() {
+                    return Some(candidate);
+                }
+            }
+        }
+        None
+    }
+
+    #[cfg(test)]
+    pub fn find_in_for_test(directories: Vec<PathBuf>, name: &str) -> Option<PathBuf> {
+        find_in(directories.into_iter(), name)
+    }
+
+    // Git for Windows の sh。Explorer から起動したアプリの PATH には Git\cmd しか無く、sh は見つからない。
+    // usr\bin\sh.exe ではなく bin\sh.exe を使う (こちらは grep や awk のある usr\bin を PATH に足してから起動する)
+    fn git_sh() -> Option<PathBuf> {
+        let mut roots: Vec<PathBuf> = Vec::new();
+        // Claude Code が使う bash の場所 (<Git>\bin\bash.exe) を教える変数
+        if let Some(bash) = std::env::var_os("CLAUDE_CODE_GIT_BASH_PATH") {
+            if let Some(root) = Path::new(&bash).parent().and_then(Path::parent) {
+                roots.push(root.to_path_buf());
+            }
+        }
+        let path = std::env::var_os("PATH").unwrap_or_default();
+        if let Some(git) = find_in(std::env::split_paths(&path), "git") {
+            // <Git>\cmd\git.exe
+            if let Some(root) = git.parent().and_then(Path::parent) {
+                roots.push(root.to_path_buf());
+            }
+        }
+        for variable in ["ProgramFiles", "ProgramFiles(x86)"] {
+            if let Some(base) = std::env::var_os(variable) {
+                roots.push(Path::new(&base).join("Git"));
+            }
+        }
+        if let Some(base) = std::env::var_os("LOCALAPPDATA") {
+            roots.push(Path::new(&base).join("Programs").join("Git"));
+        }
+        roots.into_iter().map(|root| root.join("bin").join("sh.exe")).find(|sh| sh.is_file())
+    }
+
+    // ターミナルタブのシェル。PowerShell 7 があればそれ、無ければ Windows に付属の Windows PowerShell
+    pub fn local_shell() -> PathBuf {
+        let path = std::env::var_os("PATH").unwrap_or_default();
+        find_in(std::env::split_paths(&path), "pwsh").unwrap_or_else(|| PathBuf::from("powershell.exe"))
+    }
+
+    // プロセスを子孫ごと止める。Windows には SIGTERM に当たるものが無く、.cmd 経由で起動したプログラム
+    // (cmd.exe の子の node) は、起動した子プロセスを止めただけでは残る
+    pub fn kill_process_tree(pid: u32) {
+        let mut command = std::process::Command::new("taskkill");
+        command
+            .args(["/PID", &pid.to_string(), "/T", "/F"])
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null());
+        super::hide_console(&mut command);
+        let _ = command.status();
+    }
+}
+
 // 接続先の側でターミナル用のシェルを開く sh スクリプト。作業ディレクトリへ移動し、エージェントを選んでいれば
 // 対話ログインシェル経由で実行し、それが終わったらログインシェルに移る。
 // シェルが開いてからコマンドを打ち込む方法は取らない。ssh がパスワードやホスト鍵の確認を尋ねた時、
@@ -498,6 +658,7 @@ fn remote_pty_script(working_directory: Option<&str>, agent: Agent, skip_permiss
 }
 
 // PTY で起動するシェル (ターミナルタブ用)
+#[cfg(not(windows))]
 pub fn pty_command(target: &Target, agent: Agent) -> CommandBuilder {
     let mut command = CommandBuilder::new(local_shell());
     let remote_command = vec![
@@ -518,6 +679,30 @@ pub fn pty_command(target: &Target, agent: Agent) -> CommandBuilder {
     command
 }
 
+// Windows では、ローカルは PowerShell を、リモートは ssh / kubectl を直接 PTY (ConPTY) で起動する
+#[cfg(windows)]
+pub fn pty_command(target: &Target, agent: Agent) -> CommandBuilder {
+    let remote_command = vec![
+        "sh".to_string(),
+        "-c".to_string(),
+        remote_pty_script(target.working_directory.as_deref(), agent, target.skip_permissions),
+    ];
+    let mut command = match connector(target, true, None, &remote_command) {
+        Some(args) => {
+            let mut command = CommandBuilder::new(windows::resolve_program(&args[0]));
+            command.args(&args[1..]);
+            command
+        }
+        None => {
+            let mut command = CommandBuilder::new(windows::local_shell());
+            command.arg("-NoLogo");
+            command
+        }
+    };
+    command.env(windows::NO_CURRENT_DIRECTORY_ENV, "1");
+    command
+}
+
 // ローカルのシェルが開いた後に、最初の入力として送るコマンド行。
 // startupCommand は素のシェル用で、エージェントを選んだ時はそのコマンドだけを実行する。
 // リモートでは pty_command が起動時のコマンドとして渡すので、何も送らない。
@@ -535,7 +720,8 @@ pub fn pty_initial_input(target: &Target, agent: Agent, startup_command: Option<
         Some(command) => Some(command),
         None => startup_command.map(|c| c.to_string()),
     };
-    if !restore_cwd {
+    // Windows のシェル (PowerShell) は sh の構文を読めない。cwd は起動時に渡してあるので、戻す入力は送らない
+    if !restore_cwd || cfg!(windows) {
         return input;
     }
     let cd = format!("cd -- \"${}\"", CWD_ENV);
@@ -587,11 +773,13 @@ mod tests {
     }
 
     // sh が実際に解釈した結果で確かめる (引用の規則を手で書き写して比べない)
+    #[cfg(unix)]
     fn sh_eval(script: &str) -> String {
         let output = Command::new("sh").arg("-c").arg(script).output().unwrap();
         String::from_utf8(output.stdout).unwrap()
     }
 
+    #[cfg(unix)]
     #[test]
     fn sh_quote_round_trips_through_sh() {
         // Arrange
@@ -604,6 +792,7 @@ mod tests {
         assert_eq!(printed, value);
     }
 
+    #[cfg(unix)]
     #[test]
     fn cd_argument_expands_home_but_not_other_characters() {
         // Arrange
@@ -619,6 +808,7 @@ mod tests {
         assert_eq!(sh_eval(&script("~user")), "~user");
     }
 
+    #[cfg(unix)]
     #[test]
     fn launch_script_runs_argv_and_hides_rc_output() {
         // Arrange: rc ファイルの代わりに、標準出力と標準エラーへ書いてから argv を exec する偽のシェルを使う
@@ -657,6 +847,7 @@ mod tests {
     }
 
     // 偽のシェルでは分からない、実際のシェルごとの差 (bash 3.2 は対話ログインシェルで fd 3 以降を閉じる) を確かめる
+    #[cfg(unix)]
     #[test]
     fn launch_script_works_with_real_login_shells() {
         // Arrange: rc ファイルの無い HOME を使い、利用者の rc に左右されないようにする
@@ -706,6 +897,7 @@ mod tests {
         std::fs::remove_dir_all(&home).unwrap();
     }
 
+    #[cfg(unix)]
     #[test]
     fn launch_script_fails_when_working_directory_is_missing() {
         // Arrange
@@ -720,6 +912,7 @@ mod tests {
     }
 
     // GUI から起動したアプリと同じく、PATH に何も通っていない状態から、ログインシェルの rc が通す PATH でコマンドを見つける
+    #[cfg(unix)]
     #[test]
     fn pipe_command_finds_local_command_through_interactive_login_shell() {
         // Arrange: 対話シェルの rc (.zshrc) でだけ PATH を通す HOME を作る
@@ -754,6 +947,7 @@ mod tests {
     }
 
     // .zshrc でだけ PATH を通し、cd と標準入力の読み取りも行う HOME。bin に置いたコマンドが PATH から見つかる
+    #[cfg(unix)]
     fn home_with_interfering_rc(name: &str, commands: &[(&str, &str)]) -> std::path::PathBuf {
         let home = std::env::temp_dir().join(format!("beckwell-{}-{}", name, std::process::id()));
         let bin = home.join("bin");
@@ -775,6 +969,7 @@ mod tests {
         std::fs::canonicalize(&home).unwrap()
     }
 
+    #[cfg(unix)]
     fn run_with_stdin(mut command: Command, home: &std::path::Path, input: &str) -> (u32, std::process::Output) {
         let mut child = command
             .env_clear()
@@ -796,6 +991,7 @@ mod tests {
 
     // アプリは起動した子プロセスの PID に SIGTERM を送るので、最後に動くプログラムがその PID でなければならない。
     // rc が cd や標準入力の読み取りをしても、作業ディレクトリと最初の入力行は保たれる
+    #[cfg(unix)]
     #[test]
     fn pipe_command_keeps_pid_directory_and_stdin_for_local_target() {
         if !std::path::Path::new("/bin/zsh").exists() {
@@ -818,6 +1014,7 @@ mod tests {
 
     // リモートの経路では、手元のスクリプトの中に、接続先で実行するスクリプトが入れ子になる。
     // 偽の ssh (引数を連結して sh に解釈させる。接続先のログインシェルの代わり) で、引用が 2 段を通って元に戻ることを確かめる
+    #[cfg(unix)]
     #[test]
     fn pipe_command_passes_nested_script_through_ssh() {
         if !std::path::Path::new("/bin/zsh").exists() {
@@ -855,6 +1052,7 @@ mod tests {
         std::fs::remove_dir_all(&home).unwrap();
     }
 
+    #[cfg(unix)]
     #[test]
     fn ssh_connector_quotes_remote_command_as_one_argument() {
         // Arrange
@@ -915,6 +1113,7 @@ mod tests {
         assert!(build_targets(&[kubernetes]).unwrap_err().contains("opBridge"));
     }
 
+    #[cfg(unix)]
     #[test]
     fn op_bridge_forward_needs_the_mac_socket_and_names_each_session_uniquely() {
         // Arrange
@@ -939,6 +1138,7 @@ mod tests {
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
+    #[cfg(unix)]
     #[test]
     fn op_bridge_forward_goes_only_on_connections_given_the_socket_dir() {
         // Arrange
@@ -1027,10 +1227,11 @@ mod tests {
     #[test]
     fn avatar_is_parsed_per_target_and_invalid_values_reject_the_config() {
         let url = TargetConfig { avatar: Some("https://example.com/york.png".into()), ..ssh_config("a", "host") };
-        let file = TargetConfig { avatar: Some("/icons/york.jpg".into()), ..ssh_config("b", "host") };
+        let path = if cfg!(windows) { r"C:\icons\york.jpg" } else { "/icons/york.jpg" };
+        let file = TargetConfig { avatar: Some(path.into()), ..ssh_config("b", "host") };
         let targets = build_targets(&[url, file, ssh_config("c", "host")]).unwrap();
         assert_eq!(targets[0].avatar, Some(crate::avatar::Avatar::Url("https://example.com/york.png".into())));
-        assert_eq!(targets[1].avatar, Some(crate::avatar::Avatar::File("/icons/york.jpg".into())));
+        assert_eq!(targets[1].avatar, Some(crate::avatar::Avatar::File(path.into())));
         assert_eq!(targets[2].avatar, None);
 
         let bad = TargetConfig { avatar: Some("file:///etc/passwd".into()), ..ssh_config("a", "host") };
@@ -1119,6 +1320,7 @@ mod tests {
         assert!(!Target::local(None).skip_permissions);
     }
 
+    #[cfg(unix)]
     #[test]
     fn skip_permissions_adds_each_agents_flag_to_local_terminal_input() {
         // Arrange
@@ -1151,6 +1353,123 @@ mod tests {
         assert_eq!(pty_initial_input(&remote, Agent::Shell, Some("echo hi"), true), None);
     }
 
+    // Windows はコマンドラインを 1 つの文字列 (32,767 文字まで) で渡す。いちばん長い永続セッションのスクリプトを
+    // ssh の引数にしても収まること (収まらないと、Windows では起動の時点で失敗する)
+    #[test]
+    fn persistent_session_command_fits_the_windows_command_line() {
+        // Arrange
+        let target = build_targets(&[ssh_config("a", "user@host")]).unwrap().remove(0);
+        let request = crate::persistent_session::PersistentRequest { id: "0".repeat(36), attach: false };
+        let agent = strings(&["claude", "-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose", "--include-partial-messages", "--permission-prompt-tool", "stdio", "--dangerously-skip-permissions", "--model", "some-long-model-name", "--resume", &"0".repeat(36), "--replay-user-messages"]);
+        let argv = crate::persistent_session::session_argv(&request, agent).unwrap();
+        let remote = strings(&["sh", "-c", &launch_script(Some("~/some/long/working/directory"), &argv)]);
+
+        // Act
+        let args = connector(&target, false, None, &remote).unwrap();
+
+        // Assert: 引数ごとの引用符と区切り、" と \ のエスケープ (多めに見て 2 倍) を足しても収まる
+        let length: usize = args.iter().map(|a| a.len() + 3 + a.matches(['"', '\\']).count()).sum();
+        assert!(length < 32_767, "{} characters", length);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn pty_initial_input_sends_no_sh_syntax_on_windows() {
+        // Arrange
+        let local = Target::local(None);
+
+        // Act / Assert: cwd は起動時に渡すので、PowerShell が読めない `cd -- "$VAR" &&` を送らない
+        assert_eq!(pty_initial_input(&local, Agent::Codex, None, true), Some("codex".to_string()));
+        assert_eq!(pty_initial_input(&local, Agent::Shell, None, true), None);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn resolve_program_finds_cmd_shims_and_leaves_unknown_names() {
+        // Arrange: npm が入れるコマンドと同じ、.cmd だけがあるディレクトリを PATH の先頭に置く
+        let dir = std::env::temp_dir().join(format!("beckwell-resolve-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let shim = dir.join("beckwell-test-shim.cmd");
+        std::fs::write(&shim, "@echo off\r\necho shim:%1\r\n").unwrap();
+        let path = std::env::join_paths(
+            std::iter::once(dir.clone()).chain(std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default())),
+        )
+        .unwrap();
+        // PATH はプロセス全体のものだが、足すだけなので並行して走るテストには影響しない
+        std::env::set_var("PATH", &path);
+
+        // Act
+        let found = windows::resolve_program("beckwell-test-shim");
+        let missing = windows::resolve_program("beckwell-no-such-command");
+        let explicit = windows::resolve_program(r"C:\somewhere\tool");
+        let output = pipe_command(&Target::local(None), Some(dir.to_str().unwrap()), &strings(&["beckwell-test-shim", "a"]))
+            .output()
+            .unwrap();
+
+        // Assert: .cmd は拡張子付きのパスになり、そのまま起動できる
+        assert_eq!(found, shim);
+        assert_eq!(missing, std::path::PathBuf::from("beckwell-no-such-command"));
+        assert_eq!(explicit, std::path::PathBuf::from(r"C:\somewhere\tool"));
+        assert_eq!(String::from_utf8_lossy(&output.stdout).trim(), "shim:a");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn cmd_shim_does_not_run_a_program_planted_in_the_working_directory() {
+        // Arrange: PATH のディレクトリに、名前だけで別のコマンドを呼ぶシムと本物を置き、
+        // 作業ディレクトリ (開いたプロジェクト) には同じ名前の偽物を置く
+        let root = std::env::temp_dir().join(format!("beckwell-plant-{}", std::process::id()));
+        let bin = root.join("bin");
+        let project = root.join("project");
+        std::fs::create_dir_all(&bin).unwrap();
+        std::fs::create_dir_all(&project).unwrap();
+        let shim = bin.join("beckwell-plant-shim.cmd");
+        std::fs::write(&shim, "@echo off\r\nbeckwell-plant-tool\r\n").unwrap();
+        std::fs::write(bin.join("beckwell-plant-tool.cmd"), "@echo real\r\n").unwrap();
+        std::fs::write(project.join("beckwell-plant-tool.cmd"), "@echo planted\r\n").unwrap();
+        let path = std::env::join_paths(
+            std::iter::once(bin.clone()).chain(std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default())),
+        )
+        .unwrap();
+        let run = |command: &mut Command| {
+            let output = command.env("PATH", &path).output().unwrap();
+            String::from_utf8_lossy(&output.stdout).trim().to_string()
+        };
+
+        // Act
+        let guarded = run(&mut pipe_command(&Target::local(None), project.to_str(), &strings(&[shim.to_str().unwrap()])));
+        let mut bare = Command::new(&shim);
+        bare.current_dir(&project).env_remove(windows::NO_CURRENT_DIRECTORY_ENV);
+        let unguarded = run(&mut bare);
+        let relative = std::env::split_paths(".;bin").collect::<Vec<_>>();
+
+        // Assert: 守りが無いと偽物が動く (このテストが危険を再現できている) が、pipe_command では本物が動く
+        assert_eq!(unguarded, "planted");
+        assert_eq!(guarded, "real");
+        assert!(windows::find_in_for_test(relative, "beckwell-plant-tool").is_none());
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn plain_path_drops_the_verbatim_prefix_of_canonicalize() {
+        // Arrange
+        let dir = std::env::temp_dir();
+
+        // Act
+        let plain = plain_path(dir.canonicalize().unwrap());
+
+        // Assert
+        assert!(!plain.to_string_lossy().starts_with(r"\\?\"), "{}", plain.display());
+        assert!(plain.is_dir());
+        assert_eq!(
+            plain_path(std::path::PathBuf::from(r"\\?\UNC\server\share")),
+            std::path::PathBuf::from(r"\\?\UNC\server\share")
+        );
+    }
+
+    #[cfg(unix)]
     #[test]
     fn pty_initial_input_restores_explicit_directory_before_agent() {
         // Arrange: rc ファイルが移動した後のシェルを再現する。ディレクトリ名には、打ち込むと行エディタが
@@ -1171,6 +1490,7 @@ mod tests {
         assert_eq!(pty_initial_input(&local, Agent::Codex, None, true), Some("cd -- \"$BECKWELL_CWD\" && codex".to_string()));
     }
 
+    #[cfg(unix)]
     #[test]
     fn remote_pty_script_runs_agent_then_login_shell_in_working_directory() {
         // Arrange: 呼ばれた時のディレクトリと引数を記録するだけの偽のシェル

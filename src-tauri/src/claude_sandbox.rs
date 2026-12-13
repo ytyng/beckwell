@@ -240,7 +240,8 @@ fn set_enabled(directory: &Path, home: &Path, enabled: bool) -> Result<PathBuf, 
 // 接続先がローカルの時の、作業ディレクトリ。cwd の解釈は agent_start と同じ
 fn local_project_directory(target: Option<String>, cwd: Option<String>) -> Result<Option<PathBuf>, String> {
     let (target, _config) = super::resolve_target(target.as_deref())?;
-    if !target.is_local() {
+    // Claude Code の sandbox は macOS と Linux の機能で、Windows には無い。リモートと同じく対象外にする
+    if !target.is_local() || cfg!(windows) {
         return Ok(None);
     }
     Ok(crate::agent_process::resolve_cwd(&target, cwd)?.map(PathBuf::from))
@@ -265,7 +266,8 @@ pub async fn claude_sandbox_set(target: Option<String>, cwd: Option<String>, ena
     set_enabled(&project_directory, &home, enabled).map(|_| ())
 }
 
-#[cfg(test)]
+// sh のスクリプトと Unix のファイル (symlink・FIFO・権限) を使うテストなので、Unix でだけ走らせる
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
 

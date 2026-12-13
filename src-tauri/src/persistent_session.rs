@@ -398,7 +398,8 @@ pub async fn persistent_session_stop(target: Option<String>, id: String, only_un
     Ok(output.trim() != "kept")
 }
 
-#[cfg(test)]
+// sh のスクリプトと Unix のファイル (symlink・FIFO・権限) を使うテストなので、Unix でだけ走らせる
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
     use std::io::{BufRead, BufReader, Write};

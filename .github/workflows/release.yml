@@ -8,7 +8,8 @@ name: Release
 # 直 push で diff は変わるが結果は変わらない (冪等)。path フィルターを付けないのも
 # 同じ理由で、bump が想定外の形で入っても取りこぼさないため。
 #
-# 構成は cyberneura/astragal の release.yml を macOS だけにしたもの。
+# 構成は cyberneura/astragal の release.yml と同じ (macOS の universal dmg と、Windows の
+# NSIS インストーラー)。
 on:
   push:
     branches: [main]
@@ -43,7 +44,7 @@ concurrency:
 
 jobs:
   # ビルドに時間をかける前に、その version がまだリリースされていないことだけを
-  # 確かめる。ここが false を返す限り、push のたびに macOS ランナーが動くことはない。
+  # 確かめる。ここが false を返す限り、push のたびに macOS / Windows ランナーが動くことはない。
   # PR ではリリース判定そのものが無意味なので走らせない。この job が skipped に
   # なると、依存している draft / build / publish も (always() を使っていないので)
   # skipped になる — PR では test だけが動く。
@@ -145,13 +146,14 @@ jobs:
   # リリースビルドの門番。方針: cyberneura/cyberneura-github-actions の
   # docs/build-requires-tests.md
   #
-  # runs-on を build と同じ macOS にしてあるのは方針のルール 4 による。このアプリは
-  # macOS 専用の API (AppHandle::hide など) を cfg で囲わずに使っていて、Linux では
-  # cargo test がコンパイルの段階で止まる。
+  # runs-on を build と同じ macOS / Windows にしてあるのは方針のルール 4 による。
+  # cfg で分けた OS ごとのコード (macOS の Objective-C 連携、Windows のプロセスの起動) は
+  # その OS でしかコンパイルされない。sh や Unix のファイルの権限に依るテストは
+  # Windows では cfg(unix) で外れる。
   test:
     # push / dispatch では、実際にリリースする version の時だけ走らせる。plan を
-    # 通さず無条件に走らせると、リリースを伴わない main への push のたびに macOS
-    # ランナーが動く — plan を置いた目的そのものが無くなる。
+    # 通さず無条件に走らせると、リリースを伴わない main への push のたびに macOS /
+    # Windows ランナーが動く — plan を置いた目的そのものが無くなる。
     # PR では plan が skipped になり、既定ではこの job も道連れで skipped になる
     # ので、!cancelled() で自動スキップを外してからイベント名で判定する
     # (plan が失敗した時は needs.plan.result で止まる)。
@@ -161,7 +163,11 @@ jobs:
           && (github.event_name == 'pull_request'
               || (needs.plan.result == 'success'
                   && needs.plan.outputs.release == 'true')) }}
-    runs-on: macos-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        platform: [macos-latest, windows-latest]
+    runs-on: ${{ matrix.platform }}
     timeout-minutes: 45
     permissions:
       contents: read
@@ -201,6 +207,7 @@ jobs:
         run: node scripts/check-versions.mjs
 
       - name: Verify macOS icon rendering
+        if: matrix.platform == 'macos-latest'
         run: swift scripts/macos-icon.swift
 
       - name: Install dependencies
@@ -221,9 +228,9 @@ jobs:
         run: cargo test --manifest-path src-tauri/Cargo.toml
 
   # 成果物を上げる先の draft Release を、ビルドの前に 1 つだけ用意する。
-  # macOS だけなので matrix の重複は起きないが、astragal / queryfolio と同じく
-  # releaseId で渡す形にしておく (Windows などを足した時に draft が 2 つできないように。
-  # CYBERNEURA-DEV-771)。
+  # macOS と Windows のビルドがそれぞれ「その tag の Release が無ければ作る」と、ほぼ同時に
+  # 終わった時に draft が 2 つでき、片方の成果物が Release から欠ける。ここで作った id を
+  # 両方へ渡す (astragal / queryfolio と同じ。CYBERNEURA-DEV-771)。
   #
   # 失敗した run が残した draft は再利用し、target_commitish をこの run の commit に
   # 直す (draft を最初に作った run の commit のまま公開すると、tag が中身と食い違う)。
@@ -288,8 +295,17 @@ jobs:
     needs: [plan, test, draft]
     # PR では成果物を作らない (Apple の証明書を PR のコードに触らせないためでもある)。
     if: github.event_name != 'pull_request' && needs.plan.outputs.release == 'true'
-    # Intel / Apple Silicon 両対応の universal dmg。Developer ID 署名 + 公証 (.app と dmg の両方)。
-    runs-on: macos-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # Intel / Apple Silicon 両対応の universal dmg。Developer ID 署名 + 公証 (.app と dmg の両方)。
+          - platform: macos-latest
+            rust-targets: aarch64-apple-darwin,x86_64-apple-darwin
+          # Windows は署名なしの NSIS インストーラー (.exe) のみ。MSI は作らない。
+          - platform: windows-latest
+            rust-targets: ''
+    runs-on: ${{ matrix.platform }}
     # Rust キャッシュが空の状態での universal (2 アーキ) ビルドに加えて、Apple の
     # 公証サービス待ちが読めないので長めに取る。ハングした時の上限であって通常は
     # ここまで使わない。
@@ -330,7 +346,7 @@ jobs:
         uses: dtolnay/rust-toolchain@2c7215f132e9ebf062739d9130488b56d53c060c # master
         with:
           toolchain: stable
-          targets: aarch64-apple-darwin,x86_64-apple-darwin
+          targets: ${{ matrix.rust-targets }}
 
       - name: Cache Rust (cargo + target)
         uses: Swatinem/rust-cache@e18b497796c12c097a38f9edb9d0641fb99eee32 # v2
@@ -346,6 +362,7 @@ jobs:
       # keychain のパスワードは使い捨てなので Secret にせずその場で生成する。
       # (Secret が揃っていることは plan で確認済み)
       - name: Import Apple Developer certificate
+        if: matrix.platform == 'macos-latest'
         env:
           APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
           APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
@@ -381,6 +398,7 @@ jobs:
       # APPLE_* を渡すと tauri CLI が .app に Developer ID 署名 + 公証 + staple を行い、
       # dmg にも署名する。dmg の公証はしないので次のステップで行う。
       - name: Build (sign and notarize the app)
+        if: matrix.platform == 'macos-latest'
         env:
           APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
           APPLE_ID: ${{ secrets.APPLE_ID }}
@@ -391,6 +409,7 @@ jobs:
       # dmg を公証しないと、ダウンロードした dmg が Gatekeeper の検査 (spctl --type open) で
       # rejected (Unnotarized Developer ID) になる。中の .app は公証済みでも、dmg は別に要る。
       - name: Notarize the dmg
+        if: matrix.platform == 'macos-latest'
         id: dmg
         env:
           APPLE_ID: ${{ secrets.APPLE_ID }}
@@ -429,11 +448,31 @@ jobs:
           spctl --assess --type open --context context:primary-signature -vv "$DMG"
           echo "dmg=$DMG" >> "$GITHUB_OUTPUT"
 
+      # Windows は署名しない。Secret は渡さない。
+      - name: Build the Windows installer
+        if: matrix.platform == 'windows-latest'
+        id: nsis
+        shell: bash
+        env:
+          VERSION: ${{ needs.plan.outputs.version }}
+        run: |
+          pnpm exec tauri build --bundles nsis
+          # target/ は rust-cache で復元されるので、前の version のインストーラーを拾わないよう
+          # version で絞り、ちょうど 1 つであることを確かめる。
+          shopt -s nullglob
+          installers=(src-tauri/target/release/bundle/nsis/*_"${VERSION}"_x64-setup.exe)
+          if [ ${#installers[@]} -ne 1 ]; then
+            echo "::error::expected exactly one installer for ${VERSION}, found ${#installers[@]}: ${installers[*]}"
+            exit 1
+          fi
+          echo "installer=${installers[0]}" >> "$GITHUB_OUTPUT"
+
       # 上げる直前に、draft がまだ draft のままで、この run の commit を指していることを確かめる。
       # 失敗した古い run の「Re-run failed jobs」は plan / draft をやり直さず、保存済みの
       # releaseId に古い commit の成果物を上げる。その間に別の run が同じ version を公開して
       # いると、公開済みの Release の asset を差し替えてしまう。
       - name: Confirm the draft still belongs to this run
+        shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
@@ -449,6 +488,7 @@ jobs:
       # ビルドが途中で失敗しても不完全な Release が公開されないよう、成功後に publish
       # ジョブで公開する。
       - name: Upload the dmg to the draft release
+        if: matrix.platform == 'macos-latest'
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
@@ -465,6 +505,26 @@ jobs:
           done
           gh api -X POST "https://uploads.github.com/repos/${GH_REPO}/releases/${RELEASE_ID}/assets?name=${NAME}" \
             -H "Content-Type: application/x-apple-diskimage" --input "$DMG" --jq '.browser_download_url'
+
+      - name: Upload the Windows installer to the draft release
+        if: matrix.platform == 'windows-latest'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RELEASE_ID: ${{ needs.draft.outputs.release_id }}
+          INSTALLER: ${{ steps.nsis.outputs.installer }}
+        run: |
+          NAME=$(basename "$INSTALLER")
+          export NAME
+          # 再実行では前の run が上げた同名の asset が残っていて、同じ名前では上げられない。
+          for id in $(gh api "repos/${GH_REPO}/releases/${RELEASE_ID}/assets?per_page=100" \
+            --jq '.[] | select(.name == env.NAME) | .id'); do
+            gh api -X DELETE "repos/${GH_REPO}/releases/assets/${id}"
+            echo "Deleted the previous asset ${id} (${NAME})."
+          done
+          gh api -X POST "https://uploads.github.com/repos/${GH_REPO}/releases/${RELEASE_ID}/assets?name=${NAME}" \
+            -H "Content-Type: application/vnd.microsoft.portable-executable" --input "$INSTALLER" --jq '.browser_download_url'
 
   # ビルド・アップロードが成功した時のみ draft を公開する。
   # 失敗した場合は draft のまま残る (不完全な Release は公開されない)。

@@ -254,7 +254,9 @@
   }
 
   function setTitle(cwd: string | null) {
-    const directory = cwd ? cwd.replace(/\/+$/, '').split('/').pop() || cwd : '';
+    // Windows の手元のパス (C:\...) は \ で区切る
+    const separator = cwd && /^[A-Za-z]:[\\/]/.test(cwd) ? /[\\/]+/ : /\/+/;
+    const directory = cwd ? cwd.split(separator).filter(Boolean).pop() || cwd : '';
     if (remote) onTitleChange(directory ? `${target}: ${directory}` : target);
     else if (directory) onTitleChange(directory);
   }
@@ -1738,7 +1740,7 @@
         <button
           type="button"
           class="flex-1 px-4 bg-[#5a3d14] hover:bg-[#6d4a19] text-white disabled:opacity-40"
-          title="Queue the message. It is sent when the agent is idle (⌘Enter)"
+          title={`Queue the message. It is sent when the agent is idle (${isMac ? '⌘' : 'Ctrl+'}Enter)`}
           aria-label="Queue"
           disabled={starting || !input.trim()}
           onclick={send}
@@ -1748,7 +1750,7 @@
       <button
         type="button"
         class="shrink-0 flex items-center justify-center px-4 bg-[#5a3d14] hover:bg-[#6d4a19] text-white disabled:opacity-40"
-        title="Send (⌘Enter)"
+        title={`Send (${isMac ? '⌘' : 'Ctrl+'}Enter)`}
         aria-label="Send"
         disabled={!running || !ready || starting || moving || !input.trim()}
         onclick={send}

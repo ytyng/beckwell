@@ -41,6 +41,7 @@ fn ensure_private_dir(dir: &Path) -> Result<(), String> {
             Ok(())
         }
         Err(_) => {
+            #[cfg_attr(not(unix), allow(unused_mut))]
             let mut builder = std::fs::DirBuilder::new();
             #[cfg(unix)]
             {

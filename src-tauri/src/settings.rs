@@ -338,7 +338,7 @@ pub fn validate_command(value: &str) -> Result<(), String> {
 /// の書き込み先。リンク切れでもリンク先に作る。
 pub fn resolve_write_target(path: &Path) -> Result<PathBuf, String> {
     if let Ok(real) = std::fs::canonicalize(path) {
-        return Ok(real);
+        return Ok(crate::target::plain_path(real));
     }
     // リンク切れ。最後のリンク先まで辿る (1 段だけだと、多段のリンクの途中のリンクを
     // rename で普通のファイルに置き換えてしまう)。循環は段数の上限で止める

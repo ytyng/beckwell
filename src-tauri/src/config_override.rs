@@ -198,6 +198,7 @@ pub fn run_override_command(command: &str, timeout: Duration) -> Result<String, 
     };
 
     let mut cmd = Command::new(program);
+    crate::target::hide_console(&mut cmd);
     cmd.args(args)
         // Finder / Dock から起動した GUI の PATH は最小構成で、Homebrew の op 等が見つからない
         .env("PATH", supplemented_path())
@@ -318,9 +319,12 @@ fn supplemented_path() -> String {
     supplement_path(&std::env::var("PATH").unwrap_or_default())
 }
 
-/// macOS の GUI アプリの PATH に Homebrew の定番パスを足す。
+/// macOS の GUI アプリの PATH に Homebrew の定番パスを足す。Windows は区切りが `;` で、足すものも無い。
 fn supplement_path(base: &str) -> String {
     let mut path = base.to_string();
+    if cfg!(windows) {
+        return path;
+    }
     for extra in ["/opt/homebrew/bin", "/usr/local/bin"] {
         if base.split(':').any(|entry| entry == extra) {
             continue;
@@ -412,6 +416,7 @@ mod tests {
         assert!(err.contains("no output"), "{err}");
     }
 
+    #[cfg(not(windows))]
     #[test]
     fn supplement_path_appends_missing_entries_only() {
         assert_eq!(
