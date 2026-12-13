@@ -11,7 +11,8 @@ const json = (path) => JSON.parse(read(path));
 // TOML の [package] / Cargo.lock の [[package]] から version を拾う (依存の version と混ざらないよう、表の中だけを見る)
 function tomlVersion(text, isTarget) {
   let table = [];
-  for (const line of text.split('\n')) {
+  // Windows の checkout は改行を CRLF にする
+  for (const line of text.split(/\r?\n/)) {
     if (/^\[/.test(line)) {
       table = [line.trim()];
     } else {
