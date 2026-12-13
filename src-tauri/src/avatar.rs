@@ -111,7 +111,8 @@ mod tests {
             Avatar::Url("https://example.com/york.png".into())
         );
         assert_eq!(parse("a", "HTTP://example.com/x").unwrap(), Avatar::Url("HTTP://example.com/x".into()));
-        assert_eq!(parse("a", "/icons/York.PNG").unwrap(), Avatar::File(PathBuf::from("/icons/York.PNG")));
+        let absolute = if cfg!(windows) { r"C:\icons\York.PNG" } else { "/icons/York.PNG" };
+        assert_eq!(parse("a", absolute).unwrap(), Avatar::File(PathBuf::from(absolute)));
         match parse("a", "~/icons/york.webp").unwrap() {
             Avatar::File(path) => assert!(path.is_absolute() && path.ends_with("icons/york.webp")),
             other => panic!("unexpected {:?}", other),

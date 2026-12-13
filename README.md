@@ -22,6 +22,27 @@ Claude Code などの CLI エージェントを使いやすくするための Ta
 - **コマンドライン**: `beckwell -p "メッセージ"` で、入力欄にメッセージを入れたタブを開く
 - **動的なリサイズ対応**: ResizeObserver によるターミナルサイズの自動調整
 
+## 対応 OS
+
+macOS (Intel / Apple Silicon) と Windows (x64) で動きます。Windows 版は署名していない NSIS インストーラー (`Beckwell_<version>_x64-setup.exe`) で、利用者ごと (`%LOCALAPPDATA%\Beckwell`) に入ります。
+
+### Windows での違い
+
+- **エージェントの起動**: チャットタブの `claude` / `codex` / `opencode` / `pi` と、リモートの接続先に使う `ssh` / `kubectl` は、PATH (と `%USERPROFILE%\.local\bin`) から直接起動します (`.exe` と、npm が入れる `.cmd`)。ログインシェルは経由しません。Claude Desktop に同梱の Claude Code は PATH に無いので、Claude Code を別に入れてください
+- **Git for Windows が要る機能**: ローカルの Claude の過去のセッションの一覧と続き、Move… は、Git for Windows の `sh` で記録を読みます (PATH か、既定のインストール先から探します)
+- **ターミナルタブ**: ローカルのシェルは PowerShell 7 (`pwsh`)、無ければ Windows PowerShell です。`startupCommand` はそのシェルに入力されます
+- **キー**: New Tab は Ctrl+Shift+T、New Terminal Tab は Ctrl+Shift+N、Close Tab は Ctrl+Shift+W です (Ctrl+T / Ctrl+W はシェルが使います)。そのほかは macOS の Cmd を Ctrl に読み替えます
+- **ウィンドウの閉じるボタン**: アプリを隠す代わりに最小化します。終了はメニューの Beckwell → Quit です
+- **設定ファイル**: `%USERPROFILE%\.config\beckwell\config.yaml`
+- **コマンドライン**: Install beckwell CLI はありません。`beckwell.exe` に同じ引数を直接渡します。標準入力は読みません。`|` を含むメッセージは渡せません (起動済みのアプリへ引数を渡す時に `|` で区切られます)
+
+Windows では使えないもの:
+
+- Claude の sandbox の表示と切り替え (Claude Code の sandbox が Windows に無い)。タブ名と要約の `claude-code` provider も、sandbox を必須にして起動するので使えません (未確認)。`fm` provider は macOS だけです
+- op-bridge の逆トンネル (`opBridge` は無視されます)
+- サブターミナルを「シェルが今いるディレクトリ」で開くこと (タブを開いた時のディレクトリで開きます)。タブの復元も、シェルの中で `cd` した先ではなく開いた時のディレクトリに戻ります
+- Objective-C の例外の記録 (`exceptions.log`)
+
 ## 技術スタック
 
 ### フロントエンド
@@ -66,6 +87,9 @@ pnpm tauri dev
 ```bash
 # プロダクションビルド
 pnpm tauri build
+
+# Windows のインストーラー (src-tauri/target/release/bundle/nsis/ にできる)
+pnpm tauri build --bundles nsis
 ```
 
 手元で常用する `.app` は、`pnpm local-deploy` でビルド・署名・Apple 公証・staple を行って `/Applications` に置きます (Developer ID の証明書が必要です)。置き場所が変わるので、メニューの Install beckwell CLI をやり直してください。
@@ -79,7 +103,7 @@ cd src-tauri && cargo test   # Rust のユニットテスト
 
 ### リリース
 
-`src-tauri/tauri.conf.json` の `version` を上げて main に載せると、GitHub Actions (`.github/workflows/release.yml`) が macOS の universal `.dmg` をビルドし、Developer ID で署名・公証 (`.app` と `.dmg` の両方) して GitHub Release に公開します。`package.json` と `src-tauri/Cargo.toml` の `version` も同じ値にそろえてください。version を変えない push では何も起きません。
+`src-tauri/tauri.conf.json` の `version` を上げて main に載せると、GitHub Actions (`.github/workflows/release.yml`) が macOS の universal `.dmg` (Developer ID で署名・公証。`.app` と `.dmg` の両方) と Windows の NSIS インストーラー (`.exe`、署名なし) をビルドして GitHub Release に公開します。テスト (svelte-check / vitest / cargo test) は macOS と Windows の両方で走ります。`package.json` と `src-tauri/Cargo.toml` の `version` も同じ値にそろえてください。version を変えない push では何も起きません。
 
 リポジトリの Secrets に次の 6 つが必要です。1 つでも欠けていると、リリースは draft を作る前に失敗します。登録した後は Actions の Release ワークフローを `Run workflow` (workflow_dispatch) で再実行してください。
 
@@ -299,10 +323,10 @@ beckwell -p "ls -la" --mode terminal --agent shell
 
 ### 落ちた時
 
-macOS では、落ちた理由を `~/Library/Logs/Beckwell/` に残す。不具合を報告する時は、クラッシュレポートと一緒に送ってほしい。
+落ちた理由を、macOS では `~/Library/Logs/Beckwell/`、Windows では `%LOCALAPPDATA%\beckwell\logs\` に残す。不具合を報告する時は、クラッシュレポートと一緒に送ってほしい。
 
 - `panic.log`: Rust の panic のメッセージとバックトレース
-- `exceptions.log`: AppKit がイベントの処理中に投げた Objective-C の例外。アプリは落ちずに続くが、記録は残る
+- `exceptions.log` (macOS だけ): AppKit がイベントの処理中に投げた Objective-C の例外。アプリは落ちずに続くが、記録は残る
 
 ## 設定
 

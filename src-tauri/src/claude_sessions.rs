@@ -18,8 +18,15 @@ const HISTORY_LINES: usize = 800;
 
 // 作業ディレクトリに対応する記録のディレクトリを d に入れる。
 // Claude Code は、作業ディレクトリの絶対パスの英数字以外を - に置き換えた名前を使う
+#[cfg(not(windows))]
 pub(crate) const PROJECT_DIRECTORY: &str =
     "d=\"${CLAUDE_CONFIG_DIR:-$HOME/.claude}/projects/$(pwd -P | sed 's/[^a-zA-Z0-9]/-/g')\"\n";
+
+// Windows の手元では Git for Windows の sh で動く。Claude Code は Windows のパス (C:\Users\...) から名前を作るので、
+// sh が見せる /c/Users/... ではなく pwd -W (C:/Users/...) を使う。接続先 (Unix) の sh は -W を知らないので pwd -P に戻る
+#[cfg(windows)]
+pub(crate) const PROJECT_DIRECTORY: &str =
+    "d=\"${CLAUDE_CONFIG_DIR:-$HOME/.claude}/projects/$( (pwd -W 2>/dev/null || pwd -P) | sed 's/[^a-zA-Z0-9]/-/g')\"\n";
 
 // セッション ID はファイル名と claude の引数に使うので、オプションやパスとして解釈される文字を通さない
 pub fn check_session_id(id: &str) -> Result<(), String> {
@@ -147,7 +154,42 @@ pub async fn claude_sessions(
         .map_err(|e| e.to_string())?
 }
 
-#[cfg(test)]
+// Windows の手元の sh (Git for Windows) が、Claude Code と同じ名前の記録のディレクトリを指すこと
+#[cfg(all(test, windows))]
+mod windows_tests {
+    use super::*;
+
+    #[test]
+    fn project_directory_is_named_after_the_windows_path() {
+        // Arrange
+        let sh = crate::target::windows::resolve_program("sh");
+        if !sh.is_file() {
+            eprintln!("skipped: Git for Windows (sh) is not installed");
+            return;
+        }
+        let work = std::env::temp_dir().join(format!("beckwell-sessions-win.dir-{}", std::process::id()));
+        std::fs::create_dir_all(&work).unwrap();
+        let work = crate::target::plain_path(work.canonicalize().unwrap());
+        let encoded: String =
+            work.to_str().unwrap().chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '-' }).collect();
+
+        // Act
+        let output = Command::new(sh)
+            .arg("-c")
+            .arg(format!("{}printf %s \"$d\"", PROJECT_DIRECTORY))
+            .current_dir(&work)
+            .env("CLAUDE_CONFIG_DIR", "/config")
+            .output()
+            .unwrap();
+
+        // Assert: C:\Users\... は C--Users-... になる (/c/Users/... から作った -c-Users-... ではない)
+        assert_eq!(String::from_utf8_lossy(&output.stdout), format!("/config/projects/{}", encoded));
+        std::fs::remove_dir_all(&work).unwrap();
+    }
+}
+
+// sh のスクリプトを Unix のパスの記録に対して動かすテストなので、Unix でだけ走らせる
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
 

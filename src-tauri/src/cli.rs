@@ -153,7 +153,7 @@ pub fn resolve_request(
         .as_ref()
         .map(|cwd| {
             let path = PathBuf::from(target::expand_home(cwd));
-            let path = path.canonicalize().map_err(|e| format!("Invalid working directory {}: {}", cwd, e))?;
+            let path = path.canonicalize().map(target::plain_path).map_err(|e| format!("Invalid working directory {}: {}", cwd, e))?;
             if !path.is_dir() {
                 return Err(format!("Not a directory: {}", cwd));
             }
@@ -564,7 +564,7 @@ mod tests {
     fn new_tab_resolves_dot_to_callers_directory() {
         let options = parse_args(args(&["--new-tab", "."])).unwrap();
         let request = resolve_request(&options, || Ok(vec![])).unwrap().unwrap();
-        let expected = std::env::current_dir().unwrap().canonicalize().unwrap();
+        let expected = target::plain_path(std::env::current_dir().unwrap().canonicalize().unwrap());
         assert_eq!(request.cwd.as_deref(), expected.to_str());
         let forwarded = parse_args(request_args(&request)).unwrap();
         assert_eq!(resolve_request(&forwarded, || Ok(vec![])).unwrap(), Some(request));
@@ -574,7 +574,7 @@ mod tests {
     fn directory_without_new_tab_opens_a_tab() {
         let options = parse_args(args(&["."])).unwrap();
         let request = resolve_request(&options, || Ok(vec![])).unwrap().unwrap();
-        let expected = std::env::current_dir().unwrap().canonicalize().unwrap();
+        let expected = target::plain_path(std::env::current_dir().unwrap().canonicalize().unwrap());
         assert_eq!(request.cwd.as_deref(), expected.to_str());
         assert_eq!(request.message, None);
         assert!(options.reads_stdin());
@@ -583,7 +583,7 @@ mod tests {
     #[test]
     fn second_instance_resolves_relative_path_from_caller() {
         // Arrange: アプリと呼び出し元の cwd が違う
-        let base = std::env::temp_dir().canonicalize().unwrap();
+        let base = target::plain_path(std::env::temp_dir().canonicalize().unwrap());
 
         // Act
         let request = request_from_args(args(&["--new-tab", "."]), base.to_str()).unwrap();

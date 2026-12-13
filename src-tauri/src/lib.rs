@@ -283,7 +283,9 @@ async fn spawn_shell(
     // plain (サブターミナル) は、startupCommand を実行しない素のシェル
     let startup_command = if plain { None } else { config.startup_command.as_deref() };
     if let Some(input) = target::pty_initial_input(&target, agent, startup_command, restore_cwd) {
-        let _ = input_tx.send(format!("{}\n", input).into_bytes());
+        // ConPTY の先の PowerShell は、Enter として CR を待つ
+        let enter = if cfg!(windows) { "\r" } else { "\n" };
+        let _ = input_tx.send(format!("{}{}", input, enter).into_bytes());
     }
 
     let session = PtySession {
@@ -427,15 +429,37 @@ fn process_cwd(pid: u32) -> Option<String> {
     (end > 0).then(|| std::path::Path::new(std::ffi::OsStr::from_bytes(&bytes[..end])).to_string_lossy().into_owned())
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(not(any(target_os = "macos", windows)))]
 fn process_cwd(pid: u32) -> Option<String> {
     std::fs::read_link(format!("/proc/{}/cwd", pid)).ok().map(|path| path.to_string_lossy().into_owned())
+}
+
+// Windows では、ほかのプロセスの作業ディレクトリを読む公開の API が無い
+#[cfg(windows)]
+fn process_cwd(_pid: u32) -> Option<String> {
+    None
+}
+
+// アプリを隠す (ウィンドウの閉じるボタンと、タブが 1 つも無い時の Cmd+W)。タブのプロセスは動かしたままにする。
+// macOS 以外にはアプリを隠す操作が無い。ウィンドウを隠すと Dock に当たる戻り口も無くなるので、最小化してタスクバーに残す
+fn hide_application(app_handle: &AppHandle) -> Result<(), String> {
+    #[cfg(target_os = "macos")]
+    {
+        app_handle.hide().map_err(|e| e.to_string())
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        match app_handle.get_webview_window("main") {
+            Some(window) => window.minimize().map_err(|e| e.to_string()),
+            None => Ok(()),
+        }
+    }
 }
 
 // タブが 1 つも無い時の Cmd+W で呼ばれる
 #[tauri::command]
 async fn hide_app(app_handle: AppHandle) -> Result<(), String> {
-    app_handle.hide().map_err(|e| e.to_string())
+    hide_application(&app_handle)
 }
 
 // フロントの初期化時に呼ぶ。ページの再読み込み (dev の依存最適化や HMR) をまたぐと、
@@ -509,14 +533,16 @@ async fn terminal_resize(id: u32, cols: u16, rows: u16, app_handle: AppHandle) -
 // Tauri 標準メニューの Cmd+W は「ウィンドウを閉じる」で、WebView より先に処理されてしまうため、
 // タブ操作のショートカットはメニューのアクセラレータとして定義する
 fn build_menu(app: &tauri::App) -> tauri::Result<tauri::menu::Menu<tauri::Wry>> {
+    // macOS 以外では Ctrl+T / Ctrl+W をターミナルのシェル (readline) が使うので、Shift を足したキーにする
+    let mac = cfg!(target_os = "macos");
     let new_tab = MenuItemBuilder::with_id("new_tab", "New Tab")
-        .accelerator("CmdOrCtrl+T")
+        .accelerator(if mac { "Cmd+T" } else { "Ctrl+Shift+T" })
         .build(app)?;
     let new_terminal_tab = MenuItemBuilder::with_id("new_terminal_tab", "New Terminal Tab")
-        .accelerator("CmdOrCtrl+Shift+T")
+        .accelerator(if mac { "Cmd+Shift+T" } else { "Ctrl+Shift+N" })
         .build(app)?;
     let close_tab = MenuItemBuilder::with_id("close_tab", "Close Tab")
-        .accelerator("CmdOrCtrl+W")
+        .accelerator(if mac { "Cmd+W" } else { "Ctrl+Shift+W" })
         .build(app)?;
     let next_tab = MenuItemBuilder::with_id("next_tab", "Show Next Tab")
         .accelerator("CmdOrCtrl+Shift+]")
@@ -525,7 +551,6 @@ fn build_menu(app: &tauri::App) -> tauri::Result<tauri::menu::Menu<tauri::Wry>> 
         .accelerator("CmdOrCtrl+Shift+[")
         .build(app)?;
 
-    let install_cli = MenuItemBuilder::with_id("install_cli", "Install beckwell CLI").build(app)?;
     // 設定のフォーム (CYBERNEURA-DEV-1302)。Cmd+, は macOS の Settings の定番
     let open_settings = MenuItemBuilder::with_id("open_settings", "Settings…")
         .accelerator("CmdOrCtrl+,")
@@ -539,17 +564,19 @@ fn build_menu(app: &tauri::App) -> tauri::Result<tauri::menu::Menu<tauri::Wry>> 
         .item(&open_about)
         .separator()
         .item(&open_settings)
-        .separator()
-        .item(&install_cli)
+        .separator();
+    // CLI の symlink・Services・アプリを隠す項目は macOS のもの
+    #[cfg(target_os = "macos")]
+    let app_menu = app_menu
+        .item(&MenuItemBuilder::with_id("install_cli", "Install beckwell CLI").build(app)?)
         .separator()
         .services()
         .separator()
         .hide()
         .hide_others()
         .show_all()
-        .separator()
-        .quit()
-        .build()?;
+        .separator();
+    let app_menu = app_menu.quit().build()?;
     let shell_menu = SubmenuBuilder::new(app, "Shell")
         .item(&new_tab)
         .item(&new_terminal_tab)
@@ -1034,8 +1061,7 @@ pub fn run() {
                         // クローズをキャンセル
                         api.prevent_close();
 
-                        // アプリケーションを隠す
-                        let _ = app_handle.hide();
+                        let _ = hide_application(&app_handle);
 
                         println!("App hidden via close button");
                     }
@@ -1107,8 +1133,10 @@ pub fn run() {
 
 #[cfg(test)]
 mod tests {
+    #[cfg(unix)]
     use super::process_cwd;
 
+    #[cfg(unix)]
     #[test]
     fn process_cwd_reads_the_working_directory_of_a_running_process() {
         // Arrange: ASCII 以外の文字を含むディレクトリ

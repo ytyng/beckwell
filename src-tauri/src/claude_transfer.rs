@@ -173,7 +173,8 @@ pub async fn claude_session_transfer(
     .map_err(|e| e.to_string())?
 }
 
-#[cfg(test)]
+// sh のスクリプトと Unix のファイル (symlink・FIFO・権限) を使うテストなので、Unix でだけ走らせる
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
     use std::path::{Path, PathBuf};

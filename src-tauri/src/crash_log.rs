@@ -197,7 +197,8 @@ mod tests {
         assert!(!status.success());
         let log = std::fs::read_to_string(&path).unwrap();
         assert!(log.contains(&format!("Beckwell {}", env!("CARGO_PKG_VERSION"))), "{log}");
-        assert!(log.contains("): boom 42\n  at src/crash_log.rs:"), "{log}");
+        let location = format!("): boom 42\n  at src{}crash_log.rs:", std::path::MAIN_SEPARATOR);
+        assert!(log.contains(&location), "{log}");
         assert!(log.contains("panicking_child"), "backtrace is missing: {log}");
         let _ = std::fs::remove_dir_all(path.parent().unwrap().parent().unwrap());
     }

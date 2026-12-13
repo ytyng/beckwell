@@ -42,6 +42,9 @@
   // startPromise: start_shell が登録を終える前に close_shell を送ると空振りして孤児 PTY が残るため、閉じる時に待つ
   type TerminalResources = { terminal: TerminalSession; editorSession: any; startPromise: Promise<void> };
 
+  // メニューのアクセラレータは macOS とそれ以外で違う (Rust の build_menu)
+  const isMac = typeof navigator !== 'undefined' && /Mac|iPhone|iPad/.test(navigator.platform);
+
   let terminalHost: HTMLDivElement;
   // タブの中身を置く左の列 (サブターミナルを除いた幅)
   let mainElement: HTMLDivElement;
@@ -1139,7 +1142,7 @@
       type="button"
       class="shrink-0 w-8 text-base text-[#8a8a8a] hover:text-[#e5e5e5] hover:bg-[#1d1d1d]"
       aria-label="New tab"
-      title="New Tab (⌘T)"
+      title={`New Tab (${isMac ? '⌘T' : 'Ctrl+Shift+T'})`}
       disabled={!ready}
       onclick={createLauncherTab}
     >+</button>
