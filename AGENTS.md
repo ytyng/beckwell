@@ -71,6 +71,18 @@ pgrep -P "$(pgrep -f target/debug/beckwell | head -1)"  # アプリの子プロ�
 
 ## 構成
 
+### Windows アプリアイコン
+
+`src-tauri/icons/icon.ico` は透明な余白を付けない (Windows は余白を足さないので、余白があるとタスクバーで小さく見える)。
+`resources/app-icons/windows-source.png` (`mac-source.png` の背景の矩形だけを切り出して 1024px にしたもの) から作る。
+
+```bash
+pnpm tauri icon "$PWD/resources/app-icons/windows-source.png" -o /tmp/beckwell-icons-windows
+cp /tmp/beckwell-icons-windows/icon.ico src-tauri/icons/
+```
+
+`-o` を付けずに実行しない。`src-tauri/icons/` の macOS 用の画像が上書きされる。
+
 ### macOS アプリアイコン
 
 `src-tauri/icons/Assets.car` にサイズ別画像を登録し、`src-tauri/Info.plist` の
