@@ -433,7 +433,7 @@ Markdown の表示 (`markdown.ts`):
 指示の列 (`queue.ts`、`MessageQueue.svelte`):
 
 - 応答待ち (`busy`) の間に Cmd+Enter か Queue ボタンで送った文は、送らずに `queue` に積む (`send` が分岐する)。添付の保存を待つ間に応答が終わっていても、送られる前の列が残っていればその後ろに積む (直接送ると先に積んだ指示を追い越す)。列は入力欄の上に `MessageQueue` が出し、各項目は textarea で送られるまで書き換えられる。`↑+` はその項目を 1 つ上の項目の末尾に空行を挟んで連結する (`mergeUp`)、`✕` は取り除く
-- 送るのは `ChatTab` の `$effect` で、`canDispatch` (列が空でない / 保留でない / `busy` でない / `ready` / `running` / `starting` でない) が通るたびに `takeNext` で先頭を 1 つ取り出して `dispatch` に渡す。送ると `busy` になるので、次は応答が終わってから。空にされた項目は送らずに捨てる。`dispatch` は入力欄から直接送る時と同じ処理 (`/resume` の横取りを含む) で、`send` もこれを呼ぶ。`/resume` は busy にならないので、`dispatch` は列を保留にしてから一覧を出す (そうしないと列の続きがすぐ送られ、`sessionPickerRequest` が進んで一覧が消える)
+- 送るのは `ChatTab` の `$effect` で、`canDispatch` (列が空でない / 保留でない / `busy` でない / `ready` / `responded` (今のプロセスから出力が届いた。Claude は最初の要求を書けただけで `ready` になるので、起動に失敗する時に指示を列から取り出して失わないため) / `running` / `starting` でない) が通るたびに `takeNext` で先頭を 1 つ取り出して `dispatch` に渡す。送ると `busy` になるので、次は応答が終わってから。空にされた項目は送らずに捨てる。`dispatch` は入力欄から直接送る時と同じ処理 (`/resume` の横取りを含む) で、`send` もこれを呼ぶ。`/resume` は busy にならないので、`dispatch` は列を保留にしてから一覧を出す (そうしないと列の続きがすぐ送られ、`sessionPickerRequest` が進んで一覧が消える)
 - Stop (`interrupt`) と Start / Restart (`startSession`) は `queueHeld` を立て、列を自動では送らない (止めたのは次の指示を差し込むためなので、ターンの終わりで溜まっていた指示が走り出すと困る)。列の見出しに `held` と Resume ボタンが出る。解くのは Resume か、入力欄から直接送った時。空の列に積む時も解く (前の Stop の保留を、次に溜め始めた列が引きずらないように)。ただし `send` は押した時点の `busy` と保留の回数 (`holdSerial`) を控えていて、添付を待つ間に応答が終わっても列に積み、待つ間に Stop / Restart されていれば保留を解かない (Stop の前に書いた指示を、止まった直後に送らない)
 - 列は画面の状態だけで、プロセスを起動し直しても (`/clear` でも) 消えない。項目は `MessageQueue` の中では書き換えず、コールバックで `ChatTab` が書き換える
 
@@ -492,12 +492,13 @@ Tauri 標準メニューの Cmd+W は「ウィンドウを閉じる」で WebVie
 
 ### コマンドライン
 
-`beckwell [-p TEXT | -t] [--target NAME] [--mode chat|terminal] [--agent claude|codex|opencode|pi|shell] [DIRECTORY]`。使い方は README にある。
+`beckwell [-p TEXT | -t] [-s] [--target NAME] [--mode chat|terminal] [--agent claude|codex|opencode|pi|shell] [DIRECTORY]`。使い方は README にある。
 
 - `DIRECTORY` は指定した cwd でタブを開く (`--new-tab` が無くても開く。`-t` / `-p` が無ければ標準入力も読む)。ローカルの相対パスはクライアント側で絶対パスに解決してから渡す (`.` は CLI を実行したディレクトリ)。フォルダ引数はローカルだけ。リモートでは接続先の workingDirectory を使う
 - 実行ファイルが symlink 経由で実行された時 (`current_exe()` の最後の要素が symlink。Install beckwell CLI が作る `/usr/local/bin/beckwell`) は、`run()` の先頭でクライアントとして動いて終わる (`cli::run_client`)。引数と config.yaml を検証し、標準入力を `--preset-message` に変え、`open -n <.app> --args ...` で起動させる。`.app` の実行ファイルをシェルから直接動かすと、GUI がターミナルにぶら下がる (閉じると SIGHUP で落ちる) ため
 - 起動済みのインスタンスには、`tauri-plugin-single-instance` が 2 つ目のプロセスの引数と cwd を渡す。相対パスはその cwd から解決する。標準入力は渡らないので、クライアントが読んで引数にする。`open` は起動済みのアプリに引数を渡さず前面に出すだけなので、引数がある時は `-n` で新しいプロセスを起動させ、それが plugin 経由で引数を渡して終わる。引数が無い時は `open <.app>` だけ (起動済みなら前面に出す)
 - 標準入力は、`-p` も `-t` も無く、パイプか通常のファイルの時だけ読む。ほかのプログラムから起動されると、閉じられないソケットが標準入力に付いていることがあり (Claude Code の Bash ツールで起きた)、読むと終わらない
+- `-s` / `--submit` は、メッセージを入力欄に入れる代わりに送信する (cron などから作業を始めさせる用途)。チャットの画面だけで、メッセージが無ければエラー。ページは `presetMessage` (下書き) ではなく `TabInfo.submitMessage` に持ち、`ChatTab` が最初の `startSession` の後に指示の列へ積んで保留を解く (`canDispatch` が通ると列の仕組みが送る。起動できなければ列に残る)。`tabs.json` には書かない (開き直した時に二重に送らない)
 - 引数で渡すので、メッセージは ARG_MAX (macOS は 1MB) 程度まで。超えると `open` が E2BIG で失敗する
 - 受け取った側 (`cli::request_from_args`) は、要求を `CliState` に溜め、`cli_request` イベントで知らせる。フロントは `take_cli_requests` で取り出して開く (取り出すと消えるので、通知が重なっても二重に開かない)。起動時の引数も同じ経路で、フロントは初期化の時に要求があれば、起動時のタブ (`startupTab`) の代わりにそれを開く
 - 接続先が `local` の時は config.yaml を読まない (設定が壊れていてもローカルは開ける。新規タブの画面と同じ)

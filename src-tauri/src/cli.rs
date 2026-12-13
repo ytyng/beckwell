@@ -18,6 +18,8 @@ DIRECTORY opens a new tab in that local working directory (relative to the calle
 
 Options:
   -p, --preset-message <TEXT>  Open a new tab with TEXT in the message input
+  -s, --submit                 Send the message right away instead of leaving it in
+                               the input (chat only; needs a message)
   -t, --new-tab                Open a new tab with an empty message input
       --target <NAME>          Target of the new tab (default: local)
       --mode <chat|terminal>   Screen of the new tab (default: chat)
@@ -33,6 +35,7 @@ If standard input is a pipe or a file and neither --preset-message nor
 pub struct Options {
     pub help: bool,
     pub new_tab: bool,
+    pub submit: bool,
     pub message: Option<String>,
     pub cwd: Option<String>,
     pub target: Option<String>,
@@ -54,13 +57,14 @@ impl Options {
     }
 }
 
-// フロントが開くタブ。message は入力欄に入れておく文字
+// フロントが開くタブ。message は入力欄に入れておく文字 (submit なら、エージェントの準備ができ次第送る文字)
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct TabRequest {
     pub target: String,
     pub mode: TabMode,
     pub agent: Agent,
     pub message: Option<String>,
+    pub submit: bool,
     pub cwd: Option<String>,
 }
 
@@ -79,9 +83,14 @@ pub fn parse_args<I: IntoIterator<Item = String>>(args: I) -> Result<Options, St
             Some((name, value)) if name.starts_with("--") => (name.to_string(), Some(value.to_string())),
             _ => (arg.clone(), None),
         };
+        // --submit=false を「送信する」と読まない
+        if inline_value.is_some() && matches!(name.as_str(), "--help" | "--new-tab" | "--submit") {
+            return Err(format!("{} does not take a value", name));
+        }
         match name.as_str() {
             "-h" | "--help" => options.help = true,
             "-t" | "--new-tab" => options.new_tab = true,
+            "-s" | "--submit" => options.submit = true,
             "-p" | "--preset-message" | "--target" | "--mode" | "--agent" | "--cwd" => {
                 let value = match inline_value {
                     Some(value) => value,
@@ -128,6 +137,10 @@ pub fn resolve_request(
     options: &Options,
     targets: impl FnOnce() -> Result<Vec<Target>, String>,
 ) -> Result<Option<TabRequest>, String> {
+    // cron などから使うので、送るものが無いまま空のタブを開いて成功したことにしない
+    if options.submit && options.message.as_deref().unwrap_or_default().trim().is_empty() {
+        return Err("--submit requires a message (--preset-message or standard input)".to_string());
+    }
     if !options.opens_tab() {
         return Ok(None);
     }
@@ -137,6 +150,9 @@ pub fn resolve_request(
 
     if matches!(mode, TabMode::Chat) && agent == Agent::Shell {
         return Err("--agent shell can be used only with --mode terminal".to_string());
+    }
+    if options.submit && !matches!(mode, TabMode::Chat) {
+        return Err("--submit can be used only with --mode chat".to_string());
     }
     if target_name != target::LOCAL_TARGET && options.cwd.is_some() {
         return Err("DIRECTORY is supported only for --target local; configure workingDirectory for remote targets".to_string());
@@ -165,6 +181,7 @@ pub fn resolve_request(
         mode,
         agent,
         message: options.message.clone(),
+        submit: options.submit,
         cwd,
     }))
 }
@@ -290,6 +307,9 @@ fn request_args(request: &TabRequest) -> Vec<String> {
         format!("--mode={}", mode_name(request.mode)),
         format!("--agent={}", agent_name(request.agent)),
     ];
+    if request.submit {
+        args.push("--submit".to_string());
+    }
     if let Some(cwd) = &request.cwd {
         args.push(format!("--cwd={}", cwd));
     }
@@ -458,6 +478,7 @@ mod tests {
             Options {
                 help: false,
                 new_tab: true,
+                submit: false,
                 message: Some("hello".to_string()),
                 cwd: None,
                 target: Some("york".to_string()),
@@ -486,6 +507,7 @@ mod tests {
         assert!(parse_args(args(&["--unknown"])).is_err());
         assert!(parse_args(args(&["-p"])).is_err());
         assert!(parse_args(args(&["--mode=window"])).is_err());
+        assert!(parse_args(args(&["--submit=false", "-p", "hi"])).is_err());
         assert!(parse_args(args(&["--agent", "gemini"])).is_err());
     }
 
@@ -517,6 +539,7 @@ mod tests {
                 mode: TabMode::Chat,
                 agent: Agent::Claude,
                 message: None,
+                submit: false,
                 cwd: None,
             })
         );
@@ -549,6 +572,7 @@ mod tests {
             mode: TabMode::Terminal,
             agent: Agent::Shell,
             message: Some("--agent=codex\nline 2 = x".to_string()),
+            submit: false,
             cwd: None,
         };
 
@@ -558,6 +582,38 @@ mod tests {
 
         // Assert
         assert_eq!(resolved, Some(request));
+    }
+
+    #[test]
+    fn submit_survives_the_round_trip_to_the_app() {
+        // Arrange
+        let options = parse_args(args(&["-s", "-p", "run the daily task", "--agent", "codex"])).unwrap();
+
+        // Act: クライアントが作った引数を、起動したアプリが読み直す
+        let request = resolve_request(&options, || Ok(vec![])).unwrap().unwrap();
+        let forwarded = parse_args(request_args(&request)).unwrap();
+        let received = resolve_request(&forwarded, || Ok(vec![])).unwrap().unwrap();
+
+        // Assert
+        assert!(received.submit);
+        assert_eq!(received.message.as_deref(), Some("run the daily task"));
+        assert_eq!(received.agent, Agent::Codex);
+    }
+
+    #[test]
+    fn submit_is_rejected_without_a_message_or_outside_chat() {
+        let resolve = |values: &[&str]| resolve_request(&parse_args(args(values)).unwrap(), || Ok(vec![]));
+
+        assert!(resolve(&["--submit"]).is_err());
+        assert!(resolve(&["--submit", "-t"]).is_err());
+        assert!(resolve(&["--submit", "-p", " \n"]).is_err());
+        assert!(resolve(&["--submit", "-p", "ls", "--mode", "terminal", "--agent", "shell"]).is_err());
+    }
+
+    #[test]
+    fn submit_still_reads_the_message_from_stdin() {
+        assert!(parse_args(args(&["--submit"])).unwrap().reads_stdin());
+        assert!(parse_args(args(&["--submit", "."])).unwrap().reads_stdin());
     }
 
     #[test]

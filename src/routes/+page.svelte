@@ -36,9 +36,10 @@
   // userTitle は利用者がタブのダブルクリックで付けた名前 (CYBERNEURA-DEV-1512)。autoTitle より優先し、自動では書き換えない
   // draftId はチャットタブの下書きの記録 (chat/drafts.ts) の ID。
   // attach は開き直したチャットタブが最初に繋ぐ永続セッションの ID。terminalAgent はターミナルタブが起動したもの (開き直す時に使う)
-  type TabInfo = { id: number; title: string; kind: TabKind; target: string; agent: ChatAgent; presetMessage?: string; cwd?: string; waiting?: boolean; working?: boolean; resume?: string; attach?: string; notes?: TransferNote[]; model?: string; persistent?: boolean; side?: SideInfo; autoTitle?: string; userTitle?: string; summary?: string; terminalAgent?: Agent; draftId?: string };
+  // submitMessage は開いた後に自動で送る文字 (--submit)。開き直した時に二重に送らないよう、tabs.json には書かない
+  type TabInfo = { id: number; title: string; kind: TabKind; target: string; agent: ChatAgent; presetMessage?: string; submitMessage?: string; cwd?: string; waiting?: boolean; working?: boolean; resume?: string; attach?: string; notes?: TransferNote[]; model?: string; persistent?: boolean; side?: SideInfo; autoTitle?: string; userTitle?: string; summary?: string; terminalAgent?: Agent; draftId?: string };
   // コマンドラインから開くよう求められたタブ (Rust の cli::TabRequest)
-  type CliTabRequest = TabSpec & { message: string | null; cwd: string | null };
+  type CliTabRequest = TabSpec & { message: string | null; submit: boolean; cwd: string | null };
   // startPromise: start_shell が登録を終える前に close_shell を送ると空振りして孤児 PTY が残るため、閉じる時に待つ
   type TerminalResources = { terminal: TerminalSession; editorSession: any; startPromise: Promise<void> };
 
@@ -197,12 +198,12 @@
     return id;
   }
 
-  function openTab(spec: TabSpec, replaceId?: number, message?: string, cwd?: string) {
+  function openTab(spec: TabSpec, replaceId?: number, message?: string, cwd?: string): number | undefined {
     if (spec.mode === 'chat') {
       const agent = isChatAgent(spec.agent) ? spec.agent : 'claude';
-      createChatTab(spec.target, agent, replaceId, message, cwd, undefined, undefined, undefined, spec.persistent);
+      return createChatTab(spec.target, agent, replaceId, message, cwd, undefined, undefined, undefined, spec.persistent);
     }
-    else createTerminalTab(spec.target, spec.agent, replaceId, message, cwd);
+    return createTerminalTab(spec.target, spec.agent, replaceId, message, cwd);
   }
 
   function createChatTab(target: string, agent: ChatAgent, replaceId?: number, presetMessage?: string, cwd?: string, resume?: string, notes?: TransferNote[], model?: string, persistent?: boolean, attach?: string, draftId: string = newDraftId()): number | undefined {
@@ -393,7 +394,10 @@
   }
 
   function openCliRequest(request: CliTabRequest) {
-    openTab(request, undefined, request.message ?? undefined, request.cwd ?? undefined);
+    const message = request.message ?? undefined;
+    const id = openTab(request, undefined, request.submit ? undefined : message, request.cwd ?? undefined);
+    const info = tabs.find((t) => t.id === id);
+    if (info && request.submit) info.submitMessage = message;
   }
 
   // 要求は Rust が溜めていて、取り出すと消える。通知 (cli_request) が何度届いても、同じタブを二重に開かない
@@ -1196,6 +1200,7 @@
             avatar={avatarOf(tab)}
             agent={tab.agent}
             presetMessage={tab.presetMessage}
+            initialSubmit={tab.submitMessage}
             initialCwd={tab.cwd}
             initialResume={tab.resume}
             initialAttach={tab.attach}

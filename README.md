@@ -19,7 +19,7 @@ Claude Code などの CLI エージェントを使いやすくするための Ta
 - **ダークテーマ**: 起動時の白フラッシュなし
 - **Tailwind CSS 4 によるモダンな UI**
 - **シングルインスタンス**: 複数起動を防止し、既存のウィンドウを前面に表示
-- **コマンドライン**: `beckwell -p "メッセージ"` で、入力欄にメッセージを入れたタブを開く
+- **コマンドライン**: `beckwell -p "メッセージ"` で、入力欄にメッセージを入れたタブを開く。`--submit` を付けると、そのまま送信して作業を始めさせる (cron など)
 - **動的なリサイズ対応**: ResizeObserver によるターミナルサイズの自動調整
 
 ## 対応 OS
@@ -302,13 +302,16 @@ beckwell ~/workspace/my-project            # 指定したディレクトリで�
 beckwell                                   # ウィンドウを前面に出すだけ
 beckwell -p "この PR をレビューして"          # 新しいタブを開き、入力欄にメッセージを入れる
 git diff | beckwell                        # 標準入力の内容をメッセージにする
+beckwell --submit -p "依存ライブラリを更新して" ~/workspace/my-project  # 送信まで行う
+beckwell --submit ~/workspace/my-project < prompt.md                  # 標準入力の内容を送信する
 beckwell -t --target amedeo --agent codex  # 入力欄が空の新しいタブを開く
 beckwell -p "ls -la" --mode terminal --agent shell
 ```
 
 | オプション | 内容 |
 |---|---|
-| `-p`, `--preset-message <TEXT>` | 新しいタブを開き、入力欄に TEXT を入れる (送信はしない) |
+| `-p`, `--preset-message <TEXT>` | 新しいタブを開き、入力欄に TEXT を入れる (`--submit` が無ければ送信はしない) |
+| `-s`, `--submit` | メッセージ (`-p` か標準入力) を、エージェントの準備ができ次第送信する。チャットの画面だけ |
 | `-t`, `--new-tab` | 入力欄が空の新しいタブを開く |
 | `--target <NAME>` | 接続先 (既定は `local`) |
 | `--mode <chat\|terminal>` | 画面 (既定は `chat`) |
@@ -320,6 +323,19 @@ beckwell -p "ls -la" --mode terminal --agent shell
 - 接続先が `targets` に無い時や、その接続先で使えないエージェントを指定した時は、エラーを表示して終了します
 - アプリが起動していなければ、起動時のタブの代わりに指定したタブを開きます
 - メッセージは 1MB 程度までです
+
+#### cron から作業を始めさせる
+
+`--submit` を付けると、タブを開いて最初のメッセージを送るところまで自動で行います。権限の確認や質問が届いたタブには `!` が付くので、画面で答えます。
+
+```
+0 9 * * 1-5 /usr/local/bin/beckwell --submit --agent claude /Users/me/workspace/my-project < /Users/me/prompts/daily.md
+```
+
+- cron の PATH には `/usr/local/bin` が無いので、フルパスで書きます。crontab の中の `%` は改行として扱われるので、長いプロンプトはファイルから渡してください
+- アプリを画面に出すので、Mac にログインしている必要があります。実行のたびに新しいタブを開き、ウィンドウが前面に出ます
+- メッセージが空の時は、タブを開かずに終了コード 2 で終わります。成功 (終了コード 0) はアプリに渡したことだけを表し、エージェントの作業の結果は分かりません
+- エージェントを起動できなかった時は、メッセージが入力欄の上の列に残ります。Start の後に Resume を押すと送信します
 
 ### 落ちた時
 

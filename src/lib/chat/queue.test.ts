@@ -86,7 +86,7 @@ describe('takeNext', () => {
 });
 
 describe('canDispatch', () => {
-  const idle: DispatchState = { queued: 1, held: false, busy: false, ready: true, running: true, starting: false };
+  const idle: DispatchState = { queued: 1, held: false, busy: false, ready: true, responded: true, running: true, starting: false };
 
   it('sends when the agent is running, ready and idle', () => {
     expect(canDispatch(idle)).toBe(true);
@@ -97,6 +97,7 @@ describe('canDispatch', () => {
     ['the queue is held after Stop or Restart', { held: true }],
     ['the agent is busy', { busy: true }],
     ['the agent is not ready yet', { ready: false }],
+    ['nothing has arrived from the process yet', { responded: false }],
     ['the process is not running', { running: false }],
     ['the process is being restarted', { starting: true }],
   ])('does not send while %s', (_label, change) => {
