@@ -36,6 +36,8 @@
     agent: ChatAgent;
     // 入力欄に最初から入れておく文字
     presetMessage?: string;
+    // 最初に起動した後、エージェントの準備ができ次第送る文字 (コマンドラインの --submit)。入力欄には入れない
+    initialSubmit?: string;
     initialCwd?: string;
     // 最初に起動する時に続きから始めるセッションの ID (別の接続先から移してきたセッション、開き直したタブ)
     initialResume?: string;
@@ -77,7 +79,7 @@
     // セッションごとに覚えておいたタブ名と要約。続きから始めるセッションの一覧に出す
     sessionSummaries?: SavedSessionSummaries;
   };
-  let { active, target, avatar, agent, presetMessage, initialCwd, initialResume, initialAttach, initialNotes, initialModel, persistent = false, generation, allocateProcessId, onTitleChange, onWaitingChange, onWorkingChange, onMoveSession, terminalOpen = false, onToggleTerminal, onActivity, onStateChange, summaryBar = false, summaryAvailable = false, onToggleSummaryBar, sessionSummaries }: Props = $props();
+  let { active, target, avatar, agent, presetMessage, initialSubmit, initialCwd, initialResume, initialAttach, initialNotes, initialModel, persistent = false, generation, allocateProcessId, onTitleChange, onWaitingChange, onWorkingChange, onMoveSession, terminalOpen = false, onToggleTerminal, onActivity, onStateChange, summaryBar = false, summaryAvailable = false, onToggleSummaryBar, sessionSummaries }: Props = $props();
   const remote = target !== LOCAL_TARGET;
   const agentLabel = AGENT_LABELS[agent];
   // 起動するとエージェントが報告した一覧に置き換わる (Claude)
@@ -118,6 +120,8 @@
   let running = $state(false);
   // エージェントがメッセージを受け付けられる状態か (Codex はスレッドの開始を待つ)
   let ready = $state(false);
+  // 今のプロセスから出力が届いたか (列の自動送信の条件。queue.ts の DispatchState)
+  let responded = $state(false);
   // agent_stop / agent_start の往復中。この間の再実行は、止める人のいないプロセスを作るので弾く
   let starting = $state(false);
   let session = $state<SessionInfo | null>(null);
@@ -420,6 +424,7 @@
       session = null;
       busy = false;
       ready = false;
+      responded = false;
       pastSessions = [];
       sessionPickerOpen = false;
       // 前のプロセスが報告したコマンド (作業ディレクトリごとのスキルを含む) を、新しいプロセスの報告が届くまで残さない
@@ -839,7 +844,7 @@
 
   // エージェントが受け付けられる状態になったら、列の先頭を送る。送ると busy になるので、次は応答が終わってから
   $effect(() => {
-    if (moving || sandboxChanging || commandsRunning > 0 || !canDispatch({ queued: queue.length, held: queueHeld, busy, ready, running, starting })) return;
+    if (moving || sandboxChanging || commandsRunning > 0 || !canDispatch({ queued: queue.length, held: queueHeld, busy, ready, responded, running, starting })) return;
     const text = takeNext(queue);
     if (text) untrack(() => dispatch(text));
   });
@@ -1305,6 +1310,7 @@
           note(`Unparseable line: ${event.payload.line.slice(0, 200)}`, 'error');
           return;
         }
+        responded = true;
         // 永続セッションの中継が、エージェントの終了を知らせる行 (この後に agent_exit が届く)
         if (message?.type === 'beckwell_session_ended') {
           persistentEnded = true;
@@ -1356,6 +1362,13 @@
 
     // listen の登録後に起動する (起動直後のプロセスの出力を取りこぼさない順)
     await startSession(untrack(() => initialResume) ?? null, untrack(() => (persistent ? initialAttach : undefined)) ?? null);
+
+    // startSession が列を保留にするので、その後に積んで解く。起動できなかった時は列に残り、利用者が送り直せる
+    const submit = untrack(() => initialSubmit);
+    if (submit && !destroyed) {
+      queue.push(createQueued(submit));
+      queueHeld = false;
+    }
   });
 
   onDestroy(() => {

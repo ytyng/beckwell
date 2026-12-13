@@ -31,18 +31,21 @@ export function takeNext(queue: QueuedMessage[]): string | null {
   return null;
 }
 
-// 列の先頭を送ってよい状態か。held は Stop / Restart の後に、利用者が Resume するまで送らない印
+// 列の先頭を送ってよい状態か。held は Stop / Restart の後に、利用者が Resume するまで送らない印。
+// responded は今のプロセスから出力が 1 つでも届いたか。Claude は最初の要求を書けただけで ready になるので、
+// これを見ないと、起動できない時 (claude が無い、ssh が繋がらない) に、届かない指示を列から取り出して失う
 export type DispatchState = {
   queued: number;
   held: boolean;
   busy: boolean;
   ready: boolean;
+  responded: boolean;
   running: boolean;
   starting: boolean;
 };
 
 export function canDispatch(state: DispatchState): boolean {
-  return state.queued > 0 && !state.held && !state.busy && state.ready && state.running && !state.starting;
+  return state.queued > 0 && !state.held && !state.busy && state.ready && state.responded && state.running && !state.starting;
 }
 
 // textarea の高さ (行数)。1 行の指示が多いので小さく始め、長いものは 6 行で止めてスクロールさせる
