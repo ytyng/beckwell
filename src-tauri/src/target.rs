@@ -525,6 +525,7 @@ fn pipe_command_with(
     if let Some(directory) = directory {
         command.current_dir(expand_home(directory));
     }
+    command.env(windows::NO_CURRENT_DIRECTORY_ENV, "1");
     hide_console(&mut command);
     command
 }
@@ -544,6 +545,11 @@ pub(crate) fn hide_console(command: &mut Command) {
 #[cfg(windows)]
 pub(crate) mod windows {
     use std::path::{Path, PathBuf};
+
+    // cmd.exe は、名前だけのコマンドを PATH より先に作業ディレクトリから探す。作業ディレクトリは利用者が開いた
+    // プロジェクトなので、そこに置かれた node.exe などを .cmd のシム (npm が入れる claude / codex) が起動してしまう。
+    // この変数があると、cmd.exe は作業ディレクトリを探さない。子孫にも引き継がれる
+    pub const NO_CURRENT_DIRECTORY_ENV: &str = "NoDefaultCurrentDirectoryInExePath";
 
     // CreateProcess は .exe しか PATH から探さない。npm が入れる codex などは .cmd なので、拡張子を補って探す。
     // 見つからなければ名前のまま返す (起動の失敗として呼び出し元に伝わる)
@@ -567,7 +573,8 @@ pub(crate) mod windows {
 
     fn find_in(directories: impl Iterator<Item = PathBuf>, name: &str) -> Option<PathBuf> {
         for directory in directories {
-            if directory.as_os_str().is_empty() {
+            // 相対の項目 (`.` や空) は作業ディレクトリを指すので、そこからは起動しない
+            if !directory.is_absolute() {
                 continue;
             }
             for extension in ["exe", "cmd", "bat", "com"] {
@@ -578,6 +585,11 @@ pub(crate) mod windows {
             }
         }
         None
+    }
+
+    #[cfg(test)]
+    pub fn find_in_for_test(directories: Vec<PathBuf>, name: &str) -> Option<PathBuf> {
+        find_in(directories.into_iter(), name)
     }
 
     // Git for Windows の sh。Explorer から起動したアプリの PATH には Git\cmd しか無く、sh は見つからない。
@@ -675,7 +687,7 @@ pub fn pty_command(target: &Target, agent: Agent) -> CommandBuilder {
         "-c".to_string(),
         remote_pty_script(target.working_directory.as_deref(), agent, target.skip_permissions),
     ];
-    match connector(target, true, None, &remote_command) {
+    let mut command = match connector(target, true, None, &remote_command) {
         Some(args) => {
             let mut command = CommandBuilder::new(windows::resolve_program(&args[0]));
             command.args(&args[1..]);
@@ -686,7 +698,9 @@ pub fn pty_command(target: &Target, agent: Agent) -> CommandBuilder {
             command.arg("-NoLogo");
             command
         }
-    }
+    };
+    command.env(windows::NO_CURRENT_DIRECTORY_ENV, "1");
+    command
 }
 
 // ローカルのシェルが開いた後に、最初の入力として送るコマンド行。
@@ -1398,6 +1412,43 @@ mod tests {
         assert_eq!(explicit, std::path::PathBuf::from(r"C:\somewhere\tool"));
         assert_eq!(String::from_utf8_lossy(&output.stdout).trim(), "shim:a");
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn cmd_shim_does_not_run_a_program_planted_in_the_working_directory() {
+        // Arrange: PATH のディレクトリに、名前だけで別のコマンドを呼ぶシムと本物を置き、
+        // 作業ディレクトリ (開いたプロジェクト) には同じ名前の偽物を置く
+        let root = std::env::temp_dir().join(format!("beckwell-plant-{}", std::process::id()));
+        let bin = root.join("bin");
+        let project = root.join("project");
+        std::fs::create_dir_all(&bin).unwrap();
+        std::fs::create_dir_all(&project).unwrap();
+        let shim = bin.join("beckwell-plant-shim.cmd");
+        std::fs::write(&shim, "@echo off\r\nbeckwell-plant-tool\r\n").unwrap();
+        std::fs::write(bin.join("beckwell-plant-tool.cmd"), "@echo real\r\n").unwrap();
+        std::fs::write(project.join("beckwell-plant-tool.cmd"), "@echo planted\r\n").unwrap();
+        let path = std::env::join_paths(
+            std::iter::once(bin.clone()).chain(std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default())),
+        )
+        .unwrap();
+        let run = |command: &mut Command| {
+            let output = command.env("PATH", &path).output().unwrap();
+            String::from_utf8_lossy(&output.stdout).trim().to_string()
+        };
+
+        // Act
+        let guarded = run(&mut pipe_command(&Target::local(None), project.to_str(), &strings(&[shim.to_str().unwrap()])));
+        let mut bare = Command::new(&shim);
+        bare.current_dir(&project).env_remove(windows::NO_CURRENT_DIRECTORY_ENV);
+        let unguarded = run(&mut bare);
+        let relative = std::env::split_paths(".;bin").collect::<Vec<_>>();
+
+        // Assert: 守りが無いと偽物が動く (このテストが危険を再現できている) が、pipe_command では本物が動く
+        assert_eq!(unguarded, "planted");
+        assert_eq!(guarded, "real");
+        assert!(windows::find_in_for_test(relative, "beckwell-plant-tool").is_none());
+        std::fs::remove_dir_all(&root).unwrap();
     }
 
     #[cfg(windows)]
