@@ -28,3 +28,17 @@ export function withSavedSessionSummary(
   next.set(id, { title, summary, updatedAt: now });
   return next;
 }
+
+// 起動時に読み込んだ記録に、読み込みが届く前に覚えたものを重ねる (覚えた側が新しい)。覚えた側の名前が空なら
+// 読み込んだ名前を残す: 要約だけを指定したタブは空の名前で保存し、Rust は前の名前を残すので、ファイルの中身と揃える
+export function mergeLoadedSessionSummaries(loaded: SavedSessionSummaries, remembered: SavedSessionSummaries): Map<string, SavedSessionSummary> {
+  const merged = new Map(loaded);
+  for (const [id, entry] of remembered) merged.set(id, entry.title ? entry : { ...entry, title: loaded.get(id)?.title ?? '' });
+  return merged;
+}
+
+// LLM が作った名前と要約のうち、利用者が指定したもの (タブに付けた名前、コマンドラインの --title / --summary) がある方を
+// それに替える。利用者が指定したタブは、続きから始めるセッションの一覧にもその名前と要約を出す
+export function preferUserNaming<T extends { title?: string; summary: string }>(result: T, user: { userTitle?: string; userSummary?: string }): T {
+  return { ...result, title: user.userTitle ?? result.title, summary: user.userSummary ?? result.summary };
+}

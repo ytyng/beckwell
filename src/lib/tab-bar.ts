@@ -89,13 +89,33 @@ export const USER_TITLE_MAX_LENGTH = 100;
  * 上限で切る (サロゲートペアを割らないよう文字単位で数える)。空になったら undefined (名前を外す)
  */
 export function normalizeUserTitle(input: string): string | undefined {
+  return normalizeOneLine(input, USER_TITLE_MAX_LENGTH);
+}
+
+function normalizeOneLine(input: string, maxLength: number): string | undefined {
   // eslint-disable-next-line no-control-regex
   const cleaned = input.replace(/[\u0000-\u001f\u007f\s]+/gu, ' ').trim();
   if (!cleaned) return undefined;
-  return Array.from(cleaned).slice(0, USER_TITLE_MAX_LENGTH).join('').trimEnd();
+  return Array.from(cleaned).slice(0, maxLength).join('').trimEnd();
 }
 
 /** タブバーに出す名前。利用者が付けた名前 > LLM が付けた名前。どちらも無ければ undefined (呼び出し側が題から作る) */
 export function tabNameOverride(userTitle: string | undefined, autoTitle: string | undefined): string | undefined {
   return userTitle ?? autoTitle;
+}
+
+// 利用者が指定する要約。コマンドラインの `--summary` で付ける (`TabInfo.userSummary`)。名前と同じく LLM の要約 (`summary`) より
+// 優先して出し、LLM の要約が変わっても置き換えない。画面から変える・外す手段は無い (タブを閉じるまで残る)
+
+/** 利用者が指定する要約の長さの上限 (文字数。LLM の要約は 200 文字ほど。これは保存する値の歯止め) */
+export const USER_SUMMARY_MAX_LENGTH = 500;
+
+/** 指定された要約を保存する形に整える (名前と同じく 1 行にして上限で切る)。空になったら undefined */
+export function normalizeUserSummary(input: string): string | undefined {
+  return normalizeOneLine(input, USER_SUMMARY_MAX_LENGTH);
+}
+
+/** 画面に出す要約。利用者が指定した要約 > LLM の要約 */
+export function tabSummaryOverride(userSummary: string | undefined, summary: string | undefined): string | undefined {
+  return userSummary ?? summary;
 }

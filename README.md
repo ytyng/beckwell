@@ -19,7 +19,7 @@ Claude Code などの CLI エージェントを使いやすくするための Ta
 - **ダークテーマ**: 起動時の白フラッシュなし
 - **Tailwind CSS 4 によるモダンな UI**
 - **シングルインスタンス**: 複数起動を防止し、既存のウィンドウを前面に表示
-- **コマンドライン**: `beckwell -p "メッセージ"` で、入力欄にメッセージを入れたタブを開く。`--submit` を付けると、そのまま送信して作業を始めさせる (cron など)
+- **コマンドライン**: `beckwell -p "メッセージ"` で、入力欄にメッセージを入れたタブを開く。`--submit` を付けると、そのまま送信して作業を始めさせる (cron など)。`--title` / `--summary` でタブの名前と要約を指定できる
 - **動的なリサイズ対応**: ResizeObserver によるターミナルサイズの自動調整
 
 ## 対応 OS
@@ -34,7 +34,7 @@ macOS (Intel / Apple Silicon) と Windows (x64) で動きます。Windows 版は
 - **キー**: New Tab は Ctrl+Shift+T、New Terminal Tab は Ctrl+Shift+N、Close Tab は Ctrl+Shift+W です (Ctrl+T / Ctrl+W はシェルが使います)。そのほかは macOS の Cmd を Ctrl に読み替えます
 - **ウィンドウの閉じるボタン**: アプリを隠す代わりに最小化します。終了はメニューの Beckwell → Quit です
 - **設定ファイル**: `%USERPROFILE%\.config\beckwell\config.yaml`
-- **コマンドライン**: Install beckwell CLI はありません。`beckwell.exe` に同じ引数を直接渡します。標準入力は読みません。`|` を含むメッセージは渡せません (起動済みのアプリへ引数を渡す時に `|` で区切られます)
+- **コマンドライン**: Install beckwell CLI はありません。`beckwell.exe` に同じ引数を直接渡します。標準入力は読みません。`|` を含むメッセージ・タブの名前・要約は渡せません (起動済みのアプリへ引数を渡す時に `|` で区切られます)
 
 Windows では使えないもの:
 
@@ -149,6 +149,7 @@ beckwell/
 │   └── tauri.conf.json     # Tauri の設定
 ├── static/                  # 静的ファイル
 │   └── fonts/              # フォントファイル
+├── skills/beckwell/         # コマンドラインの使い方を AI エージェントに教えるスキル
 └── package.json            # Node.js の依存関係
 ```
 
@@ -304,6 +305,7 @@ beckwell -p "この PR をレビューして"          # 新しいタブを開�
 git diff | beckwell                        # 標準入力の内容をメッセージにする
 beckwell --submit -p "依存ライブラリを更新して" ~/workspace/my-project  # 送信まで行う
 beckwell --submit ~/workspace/my-project < prompt.md                  # 標準入力の内容を送信する
+beckwell -t --title "日報" --summary "毎朝の日報を作る" ~/workspace/my-project  # タブの名前と要約を指定する
 beckwell -t --target amedeo --agent codex  # 入力欄が空の新しいタブを開く
 beckwell -p "ls -la" --mode terminal --agent shell
 ```
@@ -316,26 +318,40 @@ beckwell -p "ls -la" --mode terminal --agent shell
 | `--target <NAME>` | 接続先 (既定は `local`) |
 | `--mode <chat\|terminal>` | 画面 (既定は `chat`) |
 | `--agent <claude\|codex\|opencode\|pi\|shell>` | 起動するもの (既定は `claude`) |
+| `--title <TEXT>` | タブの名前。タブをダブルクリックして付けた名前と同じ扱いで、自動の名前に置き換わりません |
+| `--summary <TEXT>` | タブの要約。自動の要約 (`tabSummary`) に置き換わらず、タブを閉じるまで残ります |
 
 - `DIRECTORY` を指定すると、そのディレクトリを cwd にした新しいタブを開きます (`-t` は要りません)。ローカルの相対パスは CLI を実行したディレクトリから解決するため、`beckwell .` は `beckwell "${PWD}"` と同じです。`-t` が無ければ、標準入力のメッセージと組み合わせられます (`git diff | beckwell .`)。ローカルのチャット・ターミナル両方で使えます。リモートの接続先にはフォルダ引数を指定できません。接続先の `workingDirectory` を設定してください
 - `-p` も `-t` も無い時、標準入力がパイプかファイルなら、その内容をメッセージにします。端末からの入力は読みません
-- `--target` / `--mode` / `--agent` は、新しいタブを開く時だけ使います
+- `--target` / `--mode` / `--agent` / `--title` / `--summary` は、新しいタブを開く時だけ使います (`-p` / `-t` / `DIRECTORY` / 標準入力のどれも無ければ、警告を出して無視します)
+- `--title` と `--summary` は 1 行にまとめ (改行は空白になります)、名前は 100 文字、要約は 500 文字で切ります。空白だけの値は指定なしとして扱います。チャット・ターミナルのどちらのタブにも付けられます
+- 指定した名前は、タブをダブルクリックして変える・外すことができます。指定した要約を画面から変える・外す手段はありません。要約は、要約バー (`tabSummary` が有効で `display: bar` の時) か、タブにマウスを乗せた時の説明に出ます。チャットタブでは、過去のセッションの一覧にも名前と要約が出ます
 - 接続先が `targets` に無い時や、その接続先で使えないエージェントを指定した時は、エラーを表示して終了します
 - アプリが起動していなければ、起動時のタブの代わりに指定したタブを開きます
-- メッセージは 1MB 程度までです
+- メッセージ・名前・要約は、合わせて 1MB 程度までです
 
 #### cron から作業を始めさせる
 
 `--submit` を付けると、タブを開いて最初のメッセージを送るところまで自動で行います。権限の確認や質問が届いたタブには `!` が付くので、画面で答えます。
 
 ```
-0 9 * * 1-5 /usr/local/bin/beckwell --submit --agent claude /Users/me/workspace/my-project < /Users/me/prompts/daily.md
+0 9 * * 1-5 /usr/local/bin/beckwell --submit --agent claude --title "Daily report" /Users/me/workspace/my-project < /Users/me/prompts/daily.md
 ```
 
+- `--title` / `--summary` を付けておくと、何のために開かれたタブかが、タブバーの名前と要約で分かります
 - cron の PATH には `/usr/local/bin` が無いので、フルパスで書きます。crontab の中の `%` は改行として扱われるので、長いプロンプトはファイルから渡してください
 - アプリを画面に出すので、Mac にログインしている必要があります。実行のたびに新しいタブを開き、ウィンドウが前面に出ます
 - メッセージが空の時は、タブを開かずに終了コード 2 で終わります。成功 (終了コード 0) はアプリに渡したことだけを表し、エージェントの作業の結果は分かりません
 - エージェントを起動できなかった時は、メッセージが入力欄の上の列に残ります。Start の後に Resume を押すと送信します
+
+#### エージェント用のスキル
+
+このコマンドラインの使い方を AI エージェントに教えるスキル (`skills/beckwell/SKILL.md`) を同梱しています。エージェントが、作業を別のタブに任せる時や、利用者に見せるタブを開く時に使います。
+
+```bash
+npx skills add ytyng/beckwell --skill beckwell      # ./<agent>/skills へ (このプロジェクト)
+npx skills add ytyng/beckwell --skill beckwell -g   # ~/<agent>/skills へ (全プロジェクト)
+```
 
 ### 落ちた時
 
@@ -457,6 +473,7 @@ tabSummary:
 - **CLI はツールを使えない状態で起動します**: タブの中身には指示のような文も混ざりうるので、`claude` は `--tools ""` で MCP と設定ファイルも読まずに、`codex` はコマンドの実行・画像の読み込み・ブラウザ・アプリ連携・サブエージェントを切り `~/.codex/config.toml` も読まずに、空の一時ディレクトリで起動します。CLI は常に手元で、チャットタブのエージェントと同じく対話ログインシェル経由で起動します (リモートの接続先のタブでも、要約は手元の CLI が作ります)
 - **要約用の Claude Code / Codex はサンドボックスを必須にします**: Claude Code は有効化に加え、利用できない場合の続行とサンドボックス外での再実行を禁止します。Codex は `read-only` と `approval_policy=never` を指定します。Claude Code に管理者配布設定 (managed settings) がある場合は、起動引数よりその設定が優先されます。
 - 失敗した時 (CLI が無い、ログインしていない、API キーが無い等) は、名前はそのままで、要約の場所に理由が出ます
+- 利用者が付けた名前 (タブのダブルクリック、コマンドラインの `--title`) と、コマンドラインの `--summary` で指定した要約があるタブでは、そちらを出します。LLM への送信は続きます (自動の名前と要約は裏で更新され、名前を外すと自動の名前に戻ります)。要約を指定したタブでは、失敗した理由は出ません
 - 設定はアプリの起動時に読みます (有効 / 無効と表示の場所)。`provider` などは生成のたびに読み直します
 - チャットタブの名前と要約は、セッション ID ごとに設定ファイルと同じディレクトリの `session-summaries.json` (自分だけが読める権限。新しい 1000 件) に残り、過去のセッションの一覧に出ます。続きから始めた会話は、開いた時に並べた会話から作り直します。ターミナルタブの `claude` / `codex` のセッションには付きません。要約を作った後にターミナルで続けた会話は、要約に入りません
 - 表示の場所は、チャットタブのヘッダー右端の `⋮` メニューの Show summary bar で、起動している間だけ切り替えられます (config.yaml は書き換えません)。バーを隠している間は、要約はタブにマウスを乗せた時の説明に出ます

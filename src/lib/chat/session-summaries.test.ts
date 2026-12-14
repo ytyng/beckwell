@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { toSavedSessionSummaries, withSavedSessionSummary } from './session-summaries';
+import { mergeLoadedSessionSummaries, preferUserNaming, toSavedSessionSummaries, withSavedSessionSummary } from './session-summaries';
 
 describe('session summaries', () => {
   it('reads the loaded record into a map, including keys that are names of Object properties', () => {
@@ -42,5 +42,50 @@ describe('session summaries', () => {
     expect(cleared.get('a')).toEqual({ title: '', summary: 's', updatedAt: 9 });
     expect(dropped.has('b')).toBe(false);
     expect(before.get('b')?.title).toBe('b');
+  });
+});
+
+describe('preferUserNaming', () => {
+  it('keeps the name and the summary the user gave over the generated ones', () => {
+    // Arrange
+    const generated = { title: 'Auto', summary: 'Generated', key: 'session-1' };
+
+    // Act
+    const both = preferUserNaming(generated, { userTitle: 'Mine', userSummary: 'Given' });
+    const summaryOnly = preferUserNaming(generated, { userSummary: 'Given' });
+    const neither = preferUserNaming(generated, {});
+
+    // Assert: 指定が無い方は LLM のものが残り、ほかの項目 (key) は変わらない
+    expect(both).toEqual({ title: 'Mine', summary: 'Given', key: 'session-1' });
+    expect(summaryOnly).toEqual({ title: 'Auto', summary: 'Given', key: 'session-1' });
+    expect(neither).toEqual(generated);
+  });
+});
+
+describe('mergeLoadedSessionSummaries', () => {
+  it('keeps the loaded name when a summary was saved without a name before the load arrived', () => {
+    // Arrange: 要約だけを指定したタブが、読み込みより先に空の名前で保存した
+    const remembered = withSavedSessionSummary(new Map(), 'a', { title: '', summary: 'Given' }, 9);
+    const loaded = toSavedSessionSummaries({ a: { title: 'Auto', summary: 'old', updatedAt: 1 }, b: { title: 'b', summary: 'b', updatedAt: 1 } });
+
+    // Act
+    const merged = mergeLoadedSessionSummaries(loaded, remembered);
+
+    // Assert: 読み込みの後に保存した時と同じ結果になる
+    expect(merged.get('a')).toEqual(withSavedSessionSummary(loaded, 'a', { title: '', summary: 'Given' }, 9).get('a'));
+    expect(merged.get('a')).toEqual({ title: 'Auto', summary: 'Given', updatedAt: 9 });
+    expect(merged.get('b')).toEqual(loaded.get('b'));
+  });
+
+  it('prefers what was saved before the load arrived', () => {
+    // Arrange
+    const remembered = toSavedSessionSummaries({ a: { title: 'Mine', summary: 'new', updatedAt: 9 } });
+    const loaded = toSavedSessionSummaries({ a: { title: 'Auto', summary: 'old', updatedAt: 1 } });
+
+    // Act
+    const merged = mergeLoadedSessionSummaries(loaded, remembered);
+
+    // Assert
+    expect(merged.get('a')).toEqual({ title: 'Mine', summary: 'new', updatedAt: 9 });
   });
 });
