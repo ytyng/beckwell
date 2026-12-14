@@ -25,11 +25,14 @@ Options:
       --mode <chat|terminal>   Screen of the new tab (default: chat)
       --agent <claude|codex|opencode|pi|shell>
                                What the new tab starts (default: claude)
+      --title <TEXT>           Name of the new tab (kept until you rename the tab)
+      --summary <TEXT>         Summary of the new tab (kept; the generated summary
+                               does not replace it)
   -h, --help                   Show this help
 
 If standard input is a pipe or a file and neither --preset-message nor
 --new-tab is given, its contents are used as the preset message (also with DIRECTORY).
---target / --mode / --agent are ignored unless a new tab is opened.";
+--target / --mode / --agent / --title / --summary are ignored unless a new tab is opened.";
 
 #[derive(Debug, Default, PartialEq)]
 pub struct Options {
@@ -41,6 +44,8 @@ pub struct Options {
     pub target: Option<String>,
     pub mode: Option<TabMode>,
     pub agent: Option<Agent>,
+    pub title: Option<String>,
+    pub summary: Option<String>,
 }
 
 impl Options {
@@ -53,11 +58,12 @@ impl Options {
     }
 
     fn has_tab_spec(&self) -> bool {
-        self.target.is_some() || self.mode.is_some() || self.agent.is_some()
+        self.target.is_some() || self.mode.is_some() || self.agent.is_some() || self.title.is_some() || self.summary.is_some()
     }
 }
 
-// フロントが開くタブ。message は入力欄に入れておく文字 (submit なら、エージェントの準備ができ次第送る文字)
+// フロントが開くタブ。message は入力欄に入れておく文字 (submit なら、エージェントの準備ができ次第送る文字)。
+// title / summary はタブに固定する名前と要約 (1 行にして上限で切るのはフロント。tab-bar.ts)
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct TabRequest {
     pub target: String,
@@ -66,6 +72,8 @@ pub struct TabRequest {
     pub message: Option<String>,
     pub submit: bool,
     pub cwd: Option<String>,
+    pub title: Option<String>,
+    pub summary: Option<String>,
 }
 
 // フロントが受け取る前に届いた要求 (起動時の引数と、起動済みのインスタンスに渡された引数)
@@ -91,7 +99,7 @@ pub fn parse_args<I: IntoIterator<Item = String>>(args: I) -> Result<Options, St
             "-h" | "--help" => options.help = true,
             "-t" | "--new-tab" => options.new_tab = true,
             "-s" | "--submit" => options.submit = true,
-            "-p" | "--preset-message" | "--target" | "--mode" | "--agent" | "--cwd" => {
+            "-p" | "--preset-message" | "--target" | "--mode" | "--agent" | "--cwd" | "--title" | "--summary" => {
                 let value = match inline_value {
                     Some(value) => value,
                     None => args.next().ok_or_else(|| format!("{} requires a value", name))?,
@@ -101,6 +109,8 @@ pub fn parse_args<I: IntoIterator<Item = String>>(args: I) -> Result<Options, St
                     "--target" => options.target = Some(value),
                     "--mode" => options.mode = Some(parse_mode(&value)?),
                     "--agent" => options.agent = Some(parse_agent(&value)?),
+                    "--title" => options.title = Some(value),
+                    "--summary" => options.summary = Some(value),
                     _ => options.message = Some(value),
                 }
             }
@@ -183,7 +193,14 @@ pub fn resolve_request(
         message: options.message.clone(),
         submit: options.submit,
         cwd,
+        title: non_blank(&options.title),
+        summary: non_blank(&options.summary),
     }))
+}
+
+// スクリプトが空の変数を渡した時 (--title "$NAME") は、指定が無いものとして扱う
+fn non_blank(value: &Option<String>) -> Option<String> {
+    value.clone().filter(|text| !text.trim().is_empty())
 }
 
 fn configured_targets() -> Result<Vec<Target>, String> {
@@ -272,7 +289,7 @@ fn client_main() -> Result<(), String> {
         }
     }
     if !options.opens_tab() && options.has_tab_spec() {
-        eprintln!("beckwell: --target / --mode / --agent are ignored without --preset-message or --new-tab");
+        eprintln!("beckwell: --target / --mode / --agent / --title / --summary are ignored without --preset-message, --new-tab or DIRECTORY");
     }
 
     let request = resolve_request(&options, configured_targets)?;
@@ -312,6 +329,12 @@ fn request_args(request: &TabRequest) -> Vec<String> {
     }
     if let Some(cwd) = &request.cwd {
         args.push(format!("--cwd={}", cwd));
+    }
+    if let Some(title) = &request.title {
+        args.push(format!("--title={}", title));
+    }
+    if let Some(summary) = &request.summary {
+        args.push(format!("--summary={}", summary));
     }
     if let Some(message) = &request.message {
         args.push(format!("--preset-message={}", message));
@@ -363,9 +386,9 @@ fn launch_app(args: &[String]) -> Result<(), String> {
     if !args.is_empty() {
         command.arg("--args").args(args);
     }
-    // メッセージは引数で渡すので、引数の長さの上限 (macOS は 1MB) を超えると起動できない
+    // メッセージも名前も要約も引数で渡すので、引数の長さの上限 (macOS は 1MB) を超えると起動できない
     let status = command.status().map_err(|e| match e.kind() {
-        std::io::ErrorKind::ArgumentListTooLong => "The preset message is too long (about 1 MB at most)".to_string(),
+        std::io::ErrorKind::ArgumentListTooLong => "The message, title and summary are too long (about 1 MB in total at most)".to_string(),
         _ => format!("Failed to run open: {}", e),
     })?;
     if !status.success() {
@@ -484,6 +507,8 @@ mod tests {
                 target: Some("york".to_string()),
                 mode: Some(TabMode::Terminal),
                 agent: Some(Agent::Codex),
+                title: None,
+                summary: None,
             }
         );
     }
@@ -541,6 +566,8 @@ mod tests {
                 message: None,
                 submit: false,
                 cwd: None,
+                title: None,
+                summary: None,
             })
         );
     }
@@ -574,6 +601,8 @@ mod tests {
             message: Some("--agent=codex\nline 2 = x".to_string()),
             submit: false,
             cwd: None,
+            title: Some("--mode=chat = daily".to_string()),
+            summary: Some("-t\nline 2".to_string()),
         };
 
         // Act
@@ -614,6 +643,47 @@ mod tests {
     fn submit_still_reads_the_message_from_stdin() {
         assert!(parse_args(args(&["--submit"])).unwrap().reads_stdin());
         assert!(parse_args(args(&["--submit", "."])).unwrap().reads_stdin());
+    }
+
+    #[test]
+    fn title_and_summary_reach_the_tab_request() {
+        // Arrange: 値は 1 つ後ろの引数でも `=` の後ろでも渡せる。- で始まる値も値として読む
+        let options = parse_args(args(&["-t", "--title", "-daily-", "--summary=Runs the daily report"])).unwrap();
+
+        // Act
+        let request = resolve_request(&options, || Ok(vec![])).unwrap().unwrap();
+
+        // Assert
+        assert_eq!(request.title.as_deref(), Some("-daily-"));
+        assert_eq!(request.summary.as_deref(), Some("Runs the daily report"));
+    }
+
+    #[test]
+    fn blank_title_and_summary_count_as_not_given() {
+        // Arrange
+        let options = parse_args(args(&["-t", "--title", " \n", "--summary="])).unwrap();
+
+        // Act
+        let request = resolve_request(&options, || Ok(vec![])).unwrap().unwrap();
+
+        // Assert
+        assert_eq!(request.title, None);
+        assert_eq!(request.summary, None);
+    }
+
+    #[test]
+    fn title_and_summary_alone_open_no_tab() {
+        // Arrange: --target などと同じく、タブを開く指定 (-t / -p / DIRECTORY) が要る
+        let options = parse_args(args(&["--title", "daily", "--summary", "report"])).unwrap();
+
+        // Act
+        let request = resolve_request(&options, || Ok(vec![])).unwrap();
+
+        // Assert
+        assert_eq!(request, None);
+        assert!(parse_args(args(&["--title", "daily"])).unwrap().has_tab_spec());
+        assert!(parse_args(args(&["--summary", "report"])).unwrap().has_tab_spec());
+        assert!(parse_args(args(&["--title"])).is_err());
     }
 
     #[test]

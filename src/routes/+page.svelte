@@ -16,13 +16,13 @@
   import CloseTabConfirm from '$lib/CloseTabConfirm.svelte';
   import TabTooltip from '$lib/TabTooltip.svelte';
   import { CHAT_AGENTS, DEFAULT_TAB_SPEC, isChatAgent, LOCAL_TARGET, normalizeTabSpec, type Agent, type TabSpec, type TargetInfo } from '$lib/tab-spec';
-  import { normalizeUserTitle, TAB_WORKING_DOT_CLASSES, tabClasses, tabHoverTitle, tabLabel, tabNameOverride, tabNumberClasses, tabSummaryTitle, tabTitle, USER_TITLE_MAX_LENGTH, WAITING_BADGE } from '$lib/tab-bar';
+  import { normalizeUserSummary, normalizeUserTitle, TAB_WORKING_DOT_CLASSES, tabClasses, tabHoverTitle, tabLabel, tabNameOverride, tabNumberClasses, tabSummaryOverride, tabSummaryTitle, tabTitle, USER_TITLE_MAX_LENGTH, WAITING_BADGE } from '$lib/tab-bar';
   import { CONTENT_LINES, TabSummarizer, type TabSummaryConfig } from '$lib/tab-summary';
   import { needsTargetConfig, parseSavedState, restorableTabs, SaveScheduler, serializeState, TAB_STATE_VERSION, type SavedChatTab, type SavedSide, type SavedTab } from '$lib/tab-state';
   import type { ChatAgent } from '$lib/chat';
   import { draftStorageKey, DRAFT_STORAGE_KEY, emptyDraftStore, hasDraft, loadDraftStore, newDraftId, pushClosedDraft, reconcileDrafts, saveDraftStore, serializeDraftStore, takeClosedDraft, withOpenDrafts, type DraftStore } from '$lib/chat/drafts';
   import type { TransferNote } from '$lib/chat/transfer';
-  import { toSavedSessionSummaries, withSavedSessionSummary, type SavedSessionSummary } from '$lib/chat/session-summaries';
+  import { mergeLoadedSessionSummaries, preferUserNaming, toSavedSessionSummaries, withSavedSessionSummary, type SavedSessionSummary } from '$lib/chat/session-summaries';
 
   // launcher: 何を開くかを選ぶ画面 / chat: Claude Code と JSON でやりとりするチャット / terminal: xterm のシェル
   type TabKind = 'launcher' | 'chat' | 'terminal';
@@ -33,13 +33,14 @@
   // side はタブの右に開いたサブターミナル (shellId は start_shell の ID、width は区画の幅)。開いているかはタブごと
   type SideInfo = { shellId: number; generation: number; cwd: string | null; width: number };
   // autoTitle / summary は LLM が付けたタブ名と要約 (config.yaml の tabSummary。tab-summary.ts)。名前があれば title の代わりに出す。
-  // userTitle は利用者がタブのダブルクリックで付けた名前 (CYBERNEURA-DEV-1512)。autoTitle より優先し、自動では書き換えない
+  // userTitle は利用者がタブのダブルクリックで付けた名前 (CYBERNEURA-DEV-1512)。autoTitle より優先し、自動では書き換えない。
+  // コマンドラインの --title もここに入る。userSummary は --summary で指定した要約で、summary より優先し、自動では書き換えない
   // draftId はチャットタブの下書きの記録 (chat/drafts.ts) の ID。
   // attach は開き直したチャットタブが最初に繋ぐ永続セッションの ID。terminalAgent はターミナルタブが起動したもの (開き直す時に使う)
   // submitMessage は開いた後に自動で送る文字 (--submit)。開き直した時に二重に送らないよう、tabs.json には書かない
-  type TabInfo = { id: number; title: string; kind: TabKind; target: string; agent: ChatAgent; presetMessage?: string; submitMessage?: string; cwd?: string; waiting?: boolean; working?: boolean; resume?: string; attach?: string; notes?: TransferNote[]; model?: string; persistent?: boolean; side?: SideInfo; autoTitle?: string; userTitle?: string; summary?: string; terminalAgent?: Agent; draftId?: string };
+  type TabInfo = { id: number; title: string; kind: TabKind; target: string; agent: ChatAgent; presetMessage?: string; submitMessage?: string; cwd?: string; waiting?: boolean; working?: boolean; resume?: string; attach?: string; notes?: TransferNote[]; model?: string; persistent?: boolean; side?: SideInfo; autoTitle?: string; userTitle?: string; summary?: string; userSummary?: string; terminalAgent?: Agent; draftId?: string };
   // コマンドラインから開くよう求められたタブ (Rust の cli::TabRequest)
-  type CliTabRequest = TabSpec & { message: string | null; submit: boolean; cwd: string | null };
+  type CliTabRequest = TabSpec & { message: string | null; submit: boolean; cwd: string | null; title: string | null; summary: string | null };
   // startPromise: start_shell が登録を終える前に close_shell を送ると空振りして孤児 PTY が残るため、閉じる時に待つ
   type TerminalResources = { terminal: TerminalSession; editorSession: any; startPromise: Promise<void> };
 
@@ -68,6 +69,7 @@
   let brokenAvatars = $state<Record<string, true>>({});
   let activeTabId = $state<number | null>(null);
   const activeTab = $derived(tabs.find((t) => t.id === activeTabId));
+  const activeSummary = $derived(tabSummaryOverride(activeTab?.userSummary, activeTab?.summary));
   // ACE・イベント購読・reset_shells / agent_reset が終わるまでタブを作らせない
   let ready = $state(false);
   let destroyed = false;
@@ -88,6 +90,8 @@
   // チャットタブの ⋮ メニューでこの起動の間だけ切り替えられる (config.yaml は書き換えない)。
   // 隠している間は、要約はタブのホバーの説明に出す
   let summaryBar = $state(false);
+  // 欄を実際に出しているか。tabSummary が無効なら欄は出さないので、コマンドラインで指定した要約はホバーの説明に出す
+  const summaryBarShown = $derived((summaryConfig?.enabled ?? false) && summaryBar);
   let summarizer: TabSummarizer | null = null;
   // チャットタブに付いたタブ名と要約を、セッション ID ごとに覚えたもの (session-summaries.json)。
   // 続きから始めるセッションの一覧に出す。tabSummary を無効にした後も、前に覚えたものは出す
@@ -214,12 +218,13 @@
     return id;
   }
 
-  // Move… でセッションを別の接続先へ移した時は、同じ会話の続きなので利用者が付けた名前を引き継ぐ
+  // Move… でセッションを別の接続先へ移した時は、同じ会話の続きなので利用者が付けた名前と要約を引き継ぐ
   function moveChatTab(from: TabInfo, move: { target: string; cwd: string; resume: string; notes: TransferNote[]; message: string; model: string }) {
-    const userTitle = from.userTitle;
+    const { userTitle, userSummary } = from;
     const id = createChatTab(move.target, 'claude', from.id, move.message, move.cwd || undefined, move.resume, move.notes, move.model);
     const info = tabs.find((t) => t.id === id);
     if (info && userTitle) info.userTitle = userTitle;
+    if (info && userSummary) info.userSummary = userSummary;
   }
 
   function createTerminalTab(target: string = LOCAL_TARGET, agent: Agent = 'shell', replaceId?: number, presetMessage = '', cwd?: string): number | undefined {
@@ -397,7 +402,10 @@
     const message = request.message ?? undefined;
     const id = openTab(request, undefined, request.submit ? undefined : message, request.cwd ?? undefined);
     const info = tabs.find((t) => t.id === id);
-    if (info && request.submit) info.submitMessage = message;
+    if (!info) return;
+    if (request.submit) info.submitMessage = message;
+    info.userTitle = normalizeUserTitle(request.title ?? '');
+    info.userSummary = normalizeUserSummary(request.summary ?? '');
   }
 
   // 要求は Rust が溜めていて、取り出すと消える。通知 (cli_request) が何度届いても、同じタブを二重に開かない
@@ -466,7 +474,7 @@
       const previous = tab.userTitle;
       tab.userTitle = normalizeUserTitle(renameValue);
       if (tab.kind === 'chat') {
-        if (tab.userTitle) saveUserTitleToSession(tab.id, tab.userTitle);
+        if (tab.userTitle) saveUserNamingToSession(tab.id);
         else if (previous) clearUserTitleFromSession(tab.id, previous);
       }
     }
@@ -477,17 +485,21 @@
     }
   }
 
-  // 続きから始めるセッションの一覧にも、付けた名前をすぐ出す (要約の生成を待たない。tabSummary が無効でも出す)。
-  // 要約は覚えているものを残す。最初のメッセージの前はセッション ID が無いので書けず、チャットタブの
-  // onStateChange のたびに呼び直す (ID ができた時・/clear で替わった時に書く)。同じ ID と名前は二度書かない
+  // 続きから始めるセッションの一覧にも、利用者が付けた名前と指定した要約をすぐ出す (要約の生成を待たない。
+  // tabSummary が無効でも出す)。指定した要約が無ければ、覚えている要約を残す。名前が無く要約だけの時は空の名前で書く
+  // (前の名前が残る)。最初のメッセージの前はセッション ID が無いので書けず、チャットタブの onStateChange のたびに
+  // 呼び直す (ID ができた時・/clear で替わった時に書く)。同じ ID と名前と要約は二度書かない
   const sessionTitleSaved = new Map<number, string>();
-  function saveUserTitleToSession(id: number, title: string) {
+  function saveUserNamingToSession(id: number) {
+    const tab = tabs.find((t) => t.id === id);
+    if (!tab || (!tab.userTitle && !tab.userSummary)) return;
     const key = chatTabs[id]?.sessionKey();
     if (!key) return;
-    const mark = `${key}\n${title}`;
+    const title = tab.userTitle ?? '';
+    const mark = `${key}\n${title}\n${tab.userSummary ?? ''}`;
     if (sessionTitleSaved.get(id) === mark) return;
     sessionTitleSaved.set(id, mark);
-    const summary = sessionSummaries.get(key)?.summary ?? tabs.find((t) => t.id === id)?.summary ?? '';
+    const summary = tab.userSummary ?? sessionSummaries.get(key)?.summary ?? tab.summary ?? '';
     sessionSummaries = withSavedSessionSummary(sessionSummaries, key, { title, summary }, Date.now() / 1000);
     invoke('session_summary_save', { sessionId: key, title, summary }).catch((e) => console.warn('session summary:', e));
   }
@@ -558,10 +570,10 @@
         tab.summary = result.summary;
         // セッション ID は中身を取った時点のもの (生成を待つ間の /clear や別のセッションへの切り替えで取り違えない)
         if (!result.error && result.key) {
-          // 利用者が名前を付けたタブは、続きから始めるセッションの一覧にもその名前を出す (LLM の名前で上書きしない)
-          const saved = tab.userTitle ? { ...result, title: tab.userTitle } : result;
+          // 利用者が名前や要約を指定したタブは、続きから始めるセッションの一覧にもそれを出す (LLM のもので上書きしない)
+          const saved = preferUserNaming(result, tab);
           sessionSummaries = withSavedSessionSummary(sessionSummaries, result.key, saved, Date.now() / 1000);
-          invoke('session_summary_save', { sessionId: result.key, title: saved.title ?? '', summary: result.summary }).catch((e) => console.warn('session summary:', e));
+          invoke('session_summary_save', { sessionId: result.key, title: saved.title ?? '', summary: saved.summary }).catch((e) => console.warn('session summary:', e));
         }
       },
       onError: (error) => console.warn('tab summary:', error),
@@ -580,7 +592,7 @@
 
   // タブの並びや前面のタブ、開き直す時に使う項目が変わったら保存を予約する (返事待ちの印などは保存しない)
   $effect(() => {
-    void tabs.map((t) => [t.id, t.kind, t.target, t.cwd, t.autoTitle, t.userTitle, t.summary, t.side?.cwd]);
+    void tabs.map((t) => [t.id, t.kind, t.target, t.cwd, t.autoTitle, t.userTitle, t.summary, t.userSummary, t.side?.cwd]);
     void activeTabId;
     untrack(() => {
       saver.schedule();
@@ -601,7 +613,7 @@
       // ローカルはシェルが今いるディレクトリ (cd した先)。読めない時とリモートは開いた時の指定
       const current = tab.target === LOCAL_TARGET ? await invoke<string | null>('shell_cwd', { id: tab.id }).catch(() => null) : null;
       const draft = terminalResources.get(tab.id)?.editorSession.getValue() || undefined;
-      return { kind: 'terminal', target: tab.target, agent: tab.terminalAgent ?? 'shell', cwd: current ?? tab.cwd, draft, autoTitle: tab.autoTitle, userTitle: tab.userTitle, summary: tab.summary, side };
+      return { kind: 'terminal', target: tab.target, agent: tab.terminalAgent ?? 'shell', cwd: current ?? tab.cwd, draft, autoTitle: tab.autoTitle, userTitle: tab.userTitle, summary: tab.summary, userSummary: tab.userSummary, side };
     }
     const snapshot = chatTabs[tab.id]?.snapshot();
     return {
@@ -618,6 +630,7 @@
       autoTitle: tab.autoTitle,
       userTitle: tab.userTitle,
       summary: tab.summary,
+      userSummary: tab.userSummary,
       side,
     };
   }
@@ -656,6 +669,7 @@
           info.autoTitle = tab.autoTitle;
           info.userTitle = tab.userTitle;
           info.summary = tab.summary;
+          info.userSummary = tab.userSummary;
         }
         return { id, side: tab.side };
       });
@@ -955,7 +969,7 @@
     const tabSummary = await invoke<TabSummaryConfig>('get_tab_summary_config').catch(() => null);
     // 待たない (一覧は過去のセッションを読み終えてから出るので、たいていそれより先に届く)。届く前に覚えたものを優先する
     invoke<Record<string, SavedSessionSummary>>('session_summaries_load').then(
-      (loaded) => (sessionSummaries = new Map([...toSavedSessionSummaries(loaded), ...sessionSummaries])),
+      (loaded) => (sessionSummaries = mergeLoadedSessionSummaries(toSavedSessionSummaries(loaded), sessionSummaries)),
       (e) => console.warn('session summaries:', e),
     );
     if (destroyed) return;
@@ -1056,7 +1070,7 @@
         <div
           class="group flex items-center min-w-0 max-w-[200px] border-r border-[#333] cursor-default {tabClasses(tab.id === activeTabId, tab.waiting ?? false)}"
           style={tab.id === activeTabId ? `background-color: ${TERMINAL_BG_COLOR};` : ''}
-          title={tab.id === activeTabId ? tabSummaryTitle(tabHoverText(tab, avatar !== undefined), summaryBar ? undefined : tab.summary) : undefined}
+          title={tab.id === activeTabId ? tabSummaryTitle(tabHoverText(tab, avatar !== undefined), summaryBarShown ? undefined : tabSummaryOverride(tab.userSummary, tab.summary)) : undefined}
           onmouseenter={(event) => (hoveredTab = { id: tab.id, element: event.currentTarget })}
           onmouseleave={() => {
             if (hoveredTab?.id === tab.id) hoveredTab = null;
@@ -1155,19 +1169,19 @@
     <TabTooltip
       anchor={hoveredTab.element}
       title={tabTooltipTitle(tooltipTab, avatarOf(tooltipTab) !== undefined)}
-      summary={tooltipTab.summary}
+      summary={tabSummaryOverride(tooltipTab.userSummary, tooltipTab.summary)}
       layoutKey={tabBarLayoutKey}
     />
   {/if}
-  {#if summaryConfig?.enabled && summaryBar}
+  {#if summaryBarShown}
     <!-- 前面のタブの要約。3 行分の高さに固定し、要約の長さで高さを変えない (ターミナルの rows が動くため)。
          3 行に収まらない分は省略記号にして、ホバーで読む -->
     <div
-      class="h-14 shrink-0 px-3 py-1 text-[11px] bg-[#141414] border-b border-[#333] select-text {activeTab?.summary ? 'text-[#9a9a9a]' : 'text-[#555]'}"
-      title={activeTab?.summary ?? ''}
+      class="h-14 shrink-0 px-3 py-1 text-[11px] bg-[#141414] border-b border-[#333] select-text {activeSummary ? 'text-[#9a9a9a]' : 'text-[#555]'}"
+      title={activeSummary ?? ''}
       aria-live="polite"
     >
-      <div class="line-clamp-3 leading-4 wrap-anywhere">{activeTab?.summary || 'No summary yet'}</div>
+      <div class="line-clamp-3 leading-4 wrap-anywhere">{activeSummary || 'No summary yet'}</div>
     </div>
   {/if}
   <!-- ターミナルと入力エリアは常に同じ大きさで置いたままにし、チャットタブと新規タブの画面はその上に重ねる。
@@ -1216,7 +1230,7 @@
             onStateChange={() => {
               saver.schedule();
               syncOpenDrafts();
-              if (tab.userTitle) saveUserTitleToSession(tab.id, tab.userTitle);
+              saveUserNamingToSession(tab.id);
             }}
             onMoveSession={(move) => moveChatTab(tab, move)}
             terminalOpen={tab.side !== undefined}

@@ -19,8 +19,9 @@ export type SavedSide = { cwd: string | null };
 
 export type SavedLauncherTab = { kind: 'launcher' };
 // cwd はローカルならシェルが今いるディレクトリ、リモートなら開いた時の指定。draft は入力エリアの下書き。
-// autoTitle / summary は LLM が付けたタブ名と要約。userTitle は利用者が付けたタブ名 (CYBERNEURA-DEV-1512)
-export type SavedTerminalTab = { kind: 'terminal'; target: string; agent: Agent; cwd?: string; draft?: string; autoTitle?: string; userTitle?: string; summary?: string; side?: SavedSide };
+// autoTitle / summary は LLM が付けたタブ名と要約。userTitle は利用者が付けたタブ名 (CYBERNEURA-DEV-1512)、
+// userSummary は利用者がコマンドラインの --summary で指定した要約
+export type SavedTerminalTab = { kind: 'terminal'; target: string; agent: Agent; cwd?: string; draft?: string; autoTitle?: string; userTitle?: string; summary?: string; userSummary?: string; side?: SavedSide };
 // resume は続きにするセッションの ID (記録がディスクにあると分かる時だけ)。persistent は永続セッションのタブで、
 // attach は繋ぎ直す永続セッションの ID
 export type SavedChatTab = {
@@ -38,6 +39,7 @@ export type SavedChatTab = {
   autoTitle?: string;
   userTitle?: string;
   summary?: string;
+  userSummary?: string;
   side?: SavedSide;
 };
 export type SavedTab = SavedLauncherTab | SavedTerminalTab | SavedChatTab;
@@ -75,6 +77,7 @@ function parseTab(value: unknown): SavedTab | null {
       autoTitle: optionalString(tab.autoTitle),
       userTitle: optionalString(tab.userTitle),
       summary: optionalString(tab.summary),
+      userSummary: optionalString(tab.userSummary),
       side: parseSide(tab.side),
     };
   }
@@ -94,6 +97,7 @@ function parseTab(value: unknown): SavedTab | null {
       autoTitle: optionalString(tab.autoTitle),
       userTitle: optionalString(tab.userTitle),
       summary: optionalString(tab.summary),
+      userSummary: optionalString(tab.userSummary),
       side: parseSide(tab.side),
     };
   }

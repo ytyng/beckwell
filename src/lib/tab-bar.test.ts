@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 // @ts-expect-error node:fs の型 (@types/node) は入れていない。テストは node で動く
 import { readFileSync } from 'node:fs';
-import { normalizeUserTitle, TAB_WORKING_DOT_CLASSES, TAB_WORKING_INDICATOR_CLASS, tabClasses, tabHoverTitle, tabLabel, tabNameOverride, tabNumberClasses, tabSummaryTitle, tabTitle, USER_TITLE_MAX_LENGTH, WAITING_BADGE, WAITING_TITLE_SUFFIX } from './tab-bar';
+import { normalizeUserSummary, normalizeUserTitle, TAB_WORKING_DOT_CLASSES, TAB_WORKING_INDICATOR_CLASS, tabClasses, tabHoverTitle, tabLabel, tabNameOverride, tabNumberClasses, tabSummaryOverride, tabSummaryTitle, tabTitle, USER_SUMMARY_MAX_LENGTH, USER_TITLE_MAX_LENGTH, WAITING_BADGE, WAITING_TITLE_SUFFIX } from './tab-bar';
 
 describe('tabClasses', () => {
   it('keeps the plain colours when nothing is waiting', () => {
@@ -124,5 +124,43 @@ describe('user tab titles (CYBERNEURA-DEV-1512)', () => {
     expect(tabNameOverride('mine', 'auto')).toBe('mine');
     expect(tabNameOverride(undefined, 'auto')).toBe('auto');
     expect(tabNameOverride(undefined, undefined)).toBeUndefined();
+  });
+});
+
+describe('user tab summaries (--summary)', () => {
+  it('makes one line out of a multi-line summary', () => {
+    // Arrange
+    const input = '  Daily report\n\tfor the  sales team \u0007';
+
+    // Act
+    const summary = normalizeUserSummary(input);
+
+    // Assert
+    expect(summary).toBe('Daily report for the sales team');
+  });
+
+  it('treats a blank summary as not given', () => {
+    expect(normalizeUserSummary('')).toBeUndefined();
+    expect(normalizeUserSummary(' \n ')).toBeUndefined();
+  });
+
+  it('caps the length at its own limit, not at the limit of a title', () => {
+    // Arrange
+    const long = '😀'.repeat(USER_SUMMARY_MAX_LENGTH + 10);
+    const longerThanTitle = 'a'.repeat(USER_TITLE_MAX_LENGTH + 1);
+
+    // Act
+    const capped = normalizeUserSummary(long)!;
+    const kept = normalizeUserSummary(longerThanTitle);
+
+    // Assert
+    expect(Array.from(capped)).toHaveLength(USER_SUMMARY_MAX_LENGTH);
+    expect(kept).toBe(longerThanTitle);
+  });
+
+  it('shows the given summary instead of the generated one', () => {
+    expect(tabSummaryOverride('given', 'generated')).toBe('given');
+    expect(tabSummaryOverride(undefined, 'generated')).toBe('generated');
+    expect(tabSummaryOverride(undefined, undefined)).toBeUndefined();
   });
 });
