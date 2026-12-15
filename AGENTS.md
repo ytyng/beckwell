@@ -63,7 +63,7 @@ pgrep -P "$(pgrep -f target/debug/beckwell | head -1)"  # アプリの子プロ�
 
 キー入力は前面のアプリに届くので、利用者が別のアプリを使っていると外れる。前面に出すと、利用者が打っている文字がこちらのウィンドウに入るので、利用者が作業中の時は前面に出さず、触って確かめてもらう。WebView の中のボタンは、System Events の `click at {x, y}` (ウィンドウの位置 + スクリーンショットの座標 / 2) か、`entire contents of window 1` から `class of e is button and name of e is "Submit"` のように名前で探して `click e` すれば、前面に出さずに押せる。
 
-アプリは起動しただけで前面に出る (`open -g` で起動しても、フロントの `show()` で前面になる)。利用者が作業中に起動する時は、直後に `osascript -e 'tell application "System Events" to set frontmost of (first process whose unix id is <利用者のアプリの PID>) to true'` で戻す。
+アプリは起動しただけで前面に出る (`open -g` で起動しても、フロントの `show()` で前面になる)。利用者が作業中に起動する時は、直後に `osascript -e 'tell application "System Events" to set frontmost of (first process whose unix id is <利用者のアプリの PID>) to true'` で戻す。前面のアプリの PID は、起動する前に `lsappinfo info -only pid "$(lsappinfo front)" | grep -oE '^ *"?pid"? *= *[0-9]+' | grep -oE '[0-9]+' | head -1` で控える (macOS 27.0 では、ほかの項目を `[ NULL ]` にした複数行の中に `pid = 123` と出る。行頭の `pid` の項目だけを拾うのは、項目が埋まった出力にはバージョンやパスなど PID 以外の数字があるため。取れた値を表示して確かめてから使う)。起動済みのインスタンスへコマンドラインで要求を渡した時 (`open -n ... --args`、symlink 経由の `beckwell`。引数なしの `beckwell` も) も前面に出るので、同じように戻す。
 
 キーもクリックも使わずに確かめるには、別の識別子の debug `.app` を作り (`pnpm tauri build --debug --bundles app --config '{"identifier":"com.ytyng.beckwell.<名前>"}'`。dev サーバーもポート 1420 も要らない)、`open -g --env BECKWELL_CONFIG=<パス> <.app>` で起動する。開くタブは、`BECKWELL_CONFIG` の隣の `tabs.json` を手で書いて決める (「タブの復元」の節。実在するセッションの ID は `claude -p ... --output-format json` の `session_id` で作れる)。起動済みのそのインスタンスには `open -g -n <.app> --args -t --mode terminal` でタブを足せる。終了は `osascript -e 'tell application id "com.ytyng.beckwell.<名前>" to quit'`。結果は、子プロセス (`pgrep -lP <PID>`。claude の引数に `--resume <ID>` があるか)、アプリが書き直した `tabs.json`、ウィンドウ ID でのスクリーンショットで見る。
 
