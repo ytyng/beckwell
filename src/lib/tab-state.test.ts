@@ -4,7 +4,7 @@ import type { TargetInfo } from './tab-spec';
 
 const targets: TargetInfo[] = [
   { name: 'local', kind: 'local', agents: ['claude', 'codex'], skipPermissions: false },
-  { name: 'amedeo', kind: 'ssh', agents: ['claude', 'codex', 'opencode', 'pi'], skipPermissions: true },
+  { name: 'amedeo', kind: 'ssh', agents: ['claude', 'codex', 'opencode'], skipPermissions: true },
   { name: 'york', kind: 'kubernetes', agents: ['claude'], skipPermissions: true },
 ];
 
@@ -19,8 +19,6 @@ describe('parseSavedState', () => {
         { kind: 'chat', target: 'amedeo', agent: 'claude', cwd: '~/workspace', resume: 'abc', persistent: true, attach: 'p-1', model: 'opus', draft: 'hi', draftId: 'd-1', autoTitle: 'Fix', userTitle: 'Mine', summary: 'Fixing', userSummary: 'Given', side: { cwd: '/tmp' } },
         { kind: 'terminal', target: 'local', agent: 'shell', cwd: '/Users/me', draft: 'ls', autoTitle: 'Build', userTitle: 'Builds', summary: 'Building', userSummary: 'Given too', side: { cwd: null } },
         { kind: 'chat', target: 'amedeo', agent: 'opencode', resume: 'ses_1', model: 'openai/gpt-5' },
-        { kind: 'chat', target: 'local', agent: 'pi', resume: '01a23b69-9983' },
-        { kind: 'terminal', target: 'amedeo', agent: 'pi' },
       ],
     };
 
@@ -29,6 +27,32 @@ describe('parseSavedState', () => {
 
     // Assert
     expect(parsed).toEqual(state);
+  });
+
+  it('drops chat tabs of the removed pi agent and reopens its terminal tabs as a shell', () => {
+    // Arrange: pi を外す前の版が書いた tabs.json
+    const text = JSON.stringify({
+      version: TAB_STATE_VERSION,
+      active: 2,
+      tabs: [
+        { kind: 'chat', target: 'local', agent: 'pi', resume: '01a23b69-9983' },
+        { kind: 'terminal', target: 'amedeo', agent: 'pi', draft: 'unsent' },
+        { kind: 'chat', target: 'local', agent: 'claude' },
+      ],
+    });
+
+    // Act
+    const parsed = parseSavedState(text);
+
+    // Assert: ターミナルタブの下書きは残る
+    expect(parsed).toEqual({
+      version: TAB_STATE_VERSION,
+      active: 1,
+      tabs: [
+        { kind: 'terminal', target: 'amedeo', agent: 'shell', draft: 'unsent' },
+        { kind: 'chat', target: 'local', agent: 'claude' },
+      ],
+    });
   });
 
   it('returns null for missing, broken or unknown versions', () => {

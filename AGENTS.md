@@ -5,7 +5,7 @@ Claude Code などの CLI エージェントを快適に使うための Tauri �
 - チャットタブ: エージェント (Claude Code の stream-json、または Codex の app-server) を起動し、JSON でやりとりするチャット画面。起動時は、設定が無ければローカルの Claude のチャットタブが 1 つ開く
 - ターミナルタブ: 上部に xterm.js のターミナル、下部に ACE の入力エリアを置き、Command + Enter で入力内容をターミナルに送る
 
-どちらのタブも、ローカルのほかに SSH のサーバーや Kubernetes の deployment を接続先にできる。新規タブ (Cmd+T) の画面で、接続先・画面 (Chat / Terminal)・起動するもの (Claude / Codex / OpenCode / pi / Shell) を選ぶ。
+どちらのタブも、ローカルのほかに SSH のサーバーや Kubernetes の deployment を接続先にできる。新規タブ (Cmd+T) の画面で、接続先・画面 (Chat / Terminal)・起動するもの (Claude / Codex / OpenCode / Shell) を選ぶ。
 
 ## 技術スタック
 
@@ -253,12 +253,13 @@ targets:
       deployment: york-agent-deployment
       container: main                  # 任意
     workingDirectory: /workspace
-    agents: [claude]                   # 任意。その接続先で使えるエージェント (claude / codex / opencode / pi。省略時は全て)
+    agents: [claude]                   # 任意。その接続先で使えるエージェント (claude / codex / opencode。省略時は全て)
     skipPermissions: true              # 任意。権限確認を飛ばして起動する (既定は false)
     avatar: ~/Pictures/york.png        # 任意。タブと会話の先頭に出すアイコン (http(s) の URL も可)
 ```
 
 - 検証は `target::build_targets`。`ssh` と `kubernetes` はどちらか一方だけ。`-` で始まる値は拒否する (ssh / kubectl のオプションとして解釈され、`-oProxyCommand=...` なら任意のコマンドを実行できるため)
+- 外したエージェント (pi。CYBERNEURA-DEV-1573) の名前は、`target::drop_removed_agents` がデシリアライズの前に設定から取り除く (`agents` から落とし、`startupTab.agent: pi` は `startupTab` ごと既定に戻す)。前の版で書いた設定が 1 か所の `pi` で丸ごと読めなくなるのを避けるため。`agents` が空になった接続先は、全てを許さず設定の誤りにする。`tabs.json` の pi のチャットタブは読み飛ばし、ターミナルタブは下書きを残すため Shell で開き直す
 - `agents` に無いエージェントは、新規タブの画面で選べない (`get_targets` が接続先ごとの `agents` を返し、`tab-spec.ts` の `agentChoices` が判定する)。`start_shell` / `agent_start` も `Target::check_agent` で断る。素のシェルは常に開ける
 - `skipPermissions: true` の接続先では、エージェントを権限確認なしで起動する。足す引数は `target.rs` の `Agent` が持つ: Claude は `--dangerously-skip-permissions` (チャットもターミナルも)、Codex はターミナルが `--dangerously-bypass-approvals-and-sandbox`、チャットの `codex app-server` にはそのフラグが無いので `-c approval_policy="never" -c sandbox_mode="danger-full-access"` (`thread/start` の既定になる。codex 0.162 で確認)。チャットは `agent_argv`、ターミナルは `remote_pty_script` / `pty_initial_input` で足す。フロントの `codex.ts` は変えていない (承認方針を渡さない設計のまま)。`get_targets` が `skipPermissions` を返し、新規タブの画面は Claude / Codex のボタンの右上に `Yolo` の印を出す。ローカルは `targets` に書けないので対象外。Claude の `--dangerously-skip-permissions` でも `AskUserQuestion` は `can_use_tool` で届く (2.1.305 で確認)。手元の `~/.claude/settings.json` に `permissions.defaultMode: auto` があると、init イベントの `permissionMode` は `auto` のままになる (フラグが無い時は `default`、素の設定にフラグを付けると `bypassPermissions`)。Claude Code は root では `--dangerously-skip-permissions` を拒否する (`IS_SANDBOX=1` で通る)
 - `forwardAgent: true` の ssh の接続先は `ssh -A`、それ以外の ssh は `ssh -a` (`connector`)。無効の時も `-a` を明示して、`~/.ssh/config` の `ForwardAgent yes` を効かせない。Kubernetes の接続先に書くと `build_targets` が拒否する
@@ -330,14 +331,7 @@ OpenCode (エンジンの `acp.ts`。`opencode acp`):
 - モデルと続きのセッションは起動の引数に足さず、フロントが ACP の要求で選ぶ (`agent_argv` は `opencode acp` だけ)
 - 権限の確認は OpenCode の設定 (`permission`) に従う。既定ではほとんど確認しない。`skipPermissions` は効かない (新規タブの画面も Yolo を出さない)
 - 作業ディレクトリが分からないリモートでは `cwd: "."` で始め、`session/list` から本当のパスを知る
-- 検証の記録は `docker/agent-test/` の環境で取った (下の「OpenCode と pi の検証環境」)
-
-pi (エンジンの `pi.ts`。`pi --mode rpc`):
-
-- stdio の JSONL。`--model <provider/id>` と `--session <ID>` (続き) は起動の引数で渡す。モデルの切り替えは `set_model`
-- **ツールの実行に権限の確認が無い** (pi の設計)。接続先の `skipPermissions` も効かない。確認が出るのは拡張が `extension_ui_request` で尋ねた時だけ
-- 過去のセッションの一覧を返す RPC のコマンドが無いので、続きから始める一覧に pi のセッションは出ない (タブの復元の続きは `--session` で戻る)
-- プロバイダーのキーが無いとモデルが無く、起動時に注記を出す
+- 検証の記録は `docker/agent-test/` の環境で取った (下の「OpenCode の検証環境」)
 
 Codex (`codex.ts`):
 
@@ -496,7 +490,7 @@ Tauri 標準メニューの Cmd+W は「ウィンドウを閉じる」で WebVie
 
 ### コマンドライン
 
-`beckwell [-p TEXT | -t] [-s] [--target NAME] [--mode chat|terminal] [--agent claude|codex|opencode|pi|shell] [--title TEXT] [--summary TEXT] [--notify] [DIRECTORY]`。使い方は README と、エージェント向けのスキル `skills/beckwell/SKILL.md` にある (オプションを変えたら両方を直す)。
+`beckwell [-p TEXT | -t] [-s] [--target NAME] [--mode chat|terminal] [--agent claude|codex|opencode|shell] [--title TEXT] [--summary TEXT] [--notify] [DIRECTORY]`。使い方は README と、エージェント向けのスキル `skills/beckwell/SKILL.md` にある (オプションを変えたら両方を直す)。
 
 - `DIRECTORY` は指定した cwd でタブを開く (`--new-tab` が無くても開く。`-t` / `-p` が無ければ標準入力も読む)。ローカルの相対パスはクライアント側で絶対パスに解決してから渡す (`.` は CLI を実行したディレクトリ)。フォルダ引数はローカルだけ。リモートでは接続先の workingDirectory を使う
 - 実行ファイルが symlink 経由で実行された時 (`current_exe()` の最後の要素が symlink。Install beckwell CLI が作る `/usr/local/bin/beckwell`) は、`run()` の先頭でクライアントとして動いて終わる (`cli::run_client`)。引数と config.yaml を検証し、標準入力を `--preset-message` に変え、`open -n <.app> --args ...` で起動させる。`.app` の実行ファイルをシェルから直接動かすと、GUI がターミナルにぶら下がる (閉じると SIGHUP で落ちる) ため
@@ -558,9 +552,9 @@ macOS の WKWebView は初回描画まで白く、wry は `backgroundColor` を 
 
 `config.yaml` の `startupTab` (`target` / `mode` / `agent`) で、起動時に開くタブを選べる。無ければローカルの Claude のチャット。`targets` に無い接続先はローカルに、その接続先で使えないエージェントは使えるものに寄せる。実機確認では、新規タブの画面をキーで操作しなくても目的のタブを開けるので、これを使うとよい。
 
-## OpenCode と pi の検証環境
+## OpenCode の検証環境
 
-`docker/agent-test/` に、opencode と pi を入れて sshd を動かすコンテナがある。Beckwell には SSH の接続先として登録し、リモートの経路ごと確かめる。
+`docker/agent-test/` に、opencode を入れて sshd を動かすコンテナがある。Beckwell には SSH の接続先として登録し、リモートの経路ごと確かめる。
 
 ```bash
 docker/agent-test/up.sh     # ビルドと起動。1Password の op://development/beckwell-agent-test/.env をコンテナの ~/.agent-env に流し込む
@@ -576,7 +570,6 @@ docker/agent-test/down.sh   # 止める (キーはコンテナごと消える)
 - タブを閉じる時の確認は、チャットタブの入力欄に書きかけの文字がある時だけ (「下書きを失わない」の節)。ターミナルタブの入力エリアの下書きと、チャットタブの送っていない指示の列は、確認なしで閉じる (下書きの記録にも入らない)
 - SIGHUP を無視して端末を握るプロセス (nohup 等) は残り、その場合 PTY の読み書きスレッドが残る
 - ローカルの Shell のターミナルタブを開くたびに `startupCommand` が実行される
-- チャットタブの pi は、ツールの実行に権限の確認が無い。過去のセッションの一覧にも出ない
 - チャットタブの OpenCode は、プラン (`plan` の更新)、モードの切り替え、エージェントのファイル・端末の要求 (`fs/*` / `terminal/*`) に未対応
 - チャットタブの Codex は、スラッシュコマンド (`/resume` 以外) と、モデルの選択と、コマンド・ファイル変更以外の要求 (権限の追加、利用者への質問、MCP の入力要求) に未対応
 - macOS の接続先に ssh でチャットを開くと、claude が `Not logged in` になることがある。認証情報が Keychain にあり、ssh のセッションからは読めないため (ターミナルタブで `security unlock-keychain` してから claude を使うことはできる)

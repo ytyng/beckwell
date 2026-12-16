@@ -118,12 +118,34 @@ pub enum Agent {
     Claude,
     Codex,
     OpenCode,
-    Pi,
     Shell,
 }
 
+// 外したエージェントの名前 (pi は 0.58.0 で外した。CYBERNEURA-DEV-1573)
+const REMOVED_AGENTS: &[&str] = &["pi"];
+
+/// 外したエージェントを、Config へデシリアライズする前の設定 (YAML) から取り除く。
+/// 前の版で書いた `targets[].agents: [claude, pi]` や `startupTab.agent: pi` が 1 か所でも残っていると、
+/// `Agent` のデシリアライズに失敗して、無関係な接続先や設定まで丸ごと読めなくなるため。
+/// `agents` から取り除いて空になった接続先は、`build_targets` が設定の誤りとして断る
+/// (空を「省略」とみなして全てのエージェントを許すと、利用者が絞った接続先で使えるものが増える)
+pub fn drop_removed_agents(doc: &mut serde_yaml::Mapping) {
+    let removed = |value: &serde_yaml::Value| value.as_str().is_some_and(|name| REMOVED_AGENTS.contains(&name));
+    if let Some(serde_yaml::Value::Sequence(targets)) = doc.get_mut("targets") {
+        for target in targets.iter_mut() {
+            if let Some(serde_yaml::Value::Sequence(agents)) = target.get_mut("agents") {
+                agents.retain(|agent| !removed(agent));
+            }
+        }
+    }
+    // 起動時のタブは省略時の既定 (ローカルの Claude のチャット) に戻す
+    if doc.get("startupTab").and_then(|tab| tab.get("agent")).is_some_and(removed) {
+        doc.remove("startupTab");
+    }
+}
+
 // 接続先の agents を省略した時に使えるエージェント
-const ALL_AGENTS: [Agent; 4] = [Agent::Claude, Agent::Codex, Agent::OpenCode, Agent::Pi];
+const ALL_AGENTS: [Agent; 3] = [Agent::Claude, Agent::Codex, Agent::OpenCode];
 
 // 権限確認を飛ばす時に足す引数。チャットの `codex app-server` にはターミナルの `--dangerously-bypass-approvals-and-sandbox`
 // に当たるフラグが無いので、設定の上書き (-c) で渡す (thread/start の既定の承認方針とサンドボックスになる。codex 0.162 で確認)
@@ -137,7 +159,6 @@ impl Agent {
             Agent::Claude => Some("claude"),
             Agent::Codex => Some("codex"),
             Agent::OpenCode => Some("opencode"),
-            Agent::Pi => Some("pi"),
             Agent::Shell => None,
         }
     }
@@ -158,8 +179,8 @@ impl Agent {
         match self {
             Agent::Claude => CLAUDE_SKIP_PERMISSIONS,
             Agent::Codex => CODEX_CHAT_SKIP_PERMISSIONS,
-            // OpenCode は自分の設定 (permission) に従い、pi には権限の確認が無い
-            Agent::OpenCode | Agent::Pi | Agent::Shell => &[],
+            // OpenCode は自分の設定 (permission) に従う
+            Agent::OpenCode | Agent::Shell => &[],
         }
     }
 }
@@ -229,7 +250,7 @@ pub fn build_targets(configs: &[TargetConfig]) -> Result<Vec<Target>, String> {
             Some(agents) => {
                 if agents.is_empty() || agents.contains(&Agent::Shell) {
                     return Err(format!(
-                        "targets.{}.agents: list at least one of \"claude\", \"codex\", \"opencode\" and \"pi\"",
+                        "targets.{}.agents: list at least one of \"claude\", \"codex\" and \"opencode\"",
                         name
                     ));
                 }
@@ -734,6 +755,39 @@ pub fn pty_initial_input(target: &Target, agent: Agent, startup_command: Option<
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn drop_removed_agents_keeps_a_config_written_with_pi_readable() {
+        // Arrange: pi を外す前の版で書いた設定
+        let mut doc: serde_yaml::Mapping = serde_yaml::from_str(
+            "targets:\n  - name: amedeo\n    ssh: amedeo\n    agents: [claude, pi]\n  - name: only-pi\n    ssh: only-pi\n    agents: [pi]\n  - name: york\n    ssh: york\nstartupTab:\n  mode: chat\n  agent: pi\n",
+        )
+        .unwrap();
+
+        // Act
+        drop_removed_agents(&mut doc);
+        let targets: Vec<TargetConfig> = serde_yaml::from_value(doc.get("targets").unwrap().clone()).unwrap();
+
+        // Assert: pi だけを落とし、他の接続先はそのまま読める。pi だけだった接続先は空になり、build_targets が断る
+        assert_eq!(targets[0].agents, Some(vec![Agent::Claude]));
+        assert_eq!(targets[1].agents, Some(vec![]));
+        assert_eq!(targets[2].agents, None);
+        assert!(build_targets(&targets).is_err());
+        assert!(build_targets(&[targets[0].clone(), targets[2].clone()]).is_ok());
+        assert!(doc.get("startupTab").is_none());
+    }
+
+    #[test]
+    fn drop_removed_agents_leaves_other_startup_tabs_alone() {
+        // Arrange
+        let mut doc: serde_yaml::Mapping = serde_yaml::from_str("startupTab:\n  mode: terminal\n  agent: shell\n").unwrap();
+
+        // Act
+        drop_removed_agents(&mut doc);
+
+        // Assert
+        assert!(doc.get("startupTab").is_some());
+    }
 
     fn ssh_config(name: &str, destination: &str) -> TargetConfig {
         TargetConfig {

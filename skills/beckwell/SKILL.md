@@ -1,12 +1,12 @@
 ---
 name: beckwell
-description: Open tabs in Beckwell, a desktop app (macOS / Windows) for CLI coding agents, with the `beckwell` command - put a message in a new chat tab, send it right away with `--submit` so an agent (Claude Code, Codex, OpenCode, pi) starts working in its own tab, choose the target (local, SSH, Kubernetes), label the tab with `--title` / `--summary`, and show an OS notification with `--notify`. Use when the user mentions Beckwell, or asks to open a tab, hand a task to another agent session, or start agent work from cron or a script. Not for developing Beckwell itself.
+description: Open tabs in Beckwell, a desktop app (macOS / Windows) for CLI coding agents, with the `beckwell` command - put a message in a new chat tab, send it right away with `--submit` so an agent (Claude Code, Codex, OpenCode) starts working in its own tab, choose the target (local, SSH, Kubernetes), label the tab with `--title` / `--summary`, and show an OS notification with `--notify`. Use when the user mentions Beckwell, or asks to open a tab, hand a task to another agent session, or start agent work from cron or a script. Not for developing Beckwell itself.
 ---
 
 # Beckwell command line
 
 Beckwell is a desktop app with one window and many tabs. A tab is a chat with a coding
-agent (Claude Code, Codex, OpenCode, pi) or a terminal, on this machine or on an SSH /
+agent (Claude Code, Codex, OpenCode) or a terminal, on this machine or on an SSH /
 Kubernetes target. The `beckwell` command opens a new tab in the running app (it starts
 the app if needed) and returns at once.
 
@@ -27,7 +27,7 @@ command -v beckwell && beckwell --help
 
 ```
 beckwell [-p TEXT | -t] [-s] [--target NAME] [--mode chat|terminal]
-         [--agent claude|codex|opencode|pi|shell] [--title TEXT] [--summary TEXT]
+         [--agent claude|codex|opencode|shell] [--title TEXT] [--summary TEXT]
          [--notify] [DIRECTORY]
 ```
 
@@ -38,7 +38,7 @@ beckwell [-p TEXT | -t] [-s] [--target NAME] [--mode chat|terminal]
 | `-t`, `--new-tab` | Open a new tab with an empty input |
 | `--target <NAME>` | Where the tab runs. Default `local`. Other names come from `targets[].name` in `~/.config/beckwell/config.yaml` |
 | `--mode <chat\|terminal>` | Screen of the tab. Default `chat` |
-| `--agent <claude\|codex\|opencode\|pi\|shell>` | What the tab starts. Default `claude`. `shell` needs `--mode terminal` |
+| `--agent <claude\|codex\|opencode\|shell>` | What the tab starts. Default `claude`. `shell` needs `--mode terminal` |
 | `--title <TEXT>` | Name shown on the tab. It stays until the user renames the tab |
 | `--summary <TEXT>` | Summary of the tab (summary bar, tab tooltip, session list). It stays until the tab is closed |
 | `--notify` | Show an OS notification when the tab opens: `--title` as its title, `--summary` as its text |

@@ -67,11 +67,13 @@ function parseTab(value: unknown): SavedTab | null {
   if (tab.kind === 'launcher') return { kind: 'launcher' };
   if (typeof tab.target !== 'string' || tab.target === '') return null;
   if (tab.kind === 'terminal') {
-    if (!isAgent(tab.agent)) return null;
+    // pi は 0.58.0 で外した (CYBERNEURA-DEV-1573)。そのターミナルタブは、入力エリアの下書きを失わないよう素のシェルで開き直す
+    const agent = tab.agent === 'pi' ? 'shell' : tab.agent;
+    if (!isAgent(agent)) return null;
     return {
       kind: 'terminal',
       target: tab.target,
-      agent: tab.agent,
+      agent,
       cwd: optionalString(tab.cwd),
       draft: optionalString(tab.draft),
       autoTitle: optionalString(tab.autoTitle),
