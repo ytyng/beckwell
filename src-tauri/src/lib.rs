@@ -703,6 +703,7 @@ fn parse_config_doc(
 ) -> Result<Config, String> {
     // 適用済み (取得 YAML 側にあっても再帰取得はしない)
     doc.remove(config_override::CONFIG_OVERRIDE_COMMAND_KEY);
+    target::drop_removed_agents(&mut doc);
     serde_yaml::from_value::<Config>(serde_yaml::Value::Mapping(doc))
         .map_err(|e| format!("Failed to parse {}: {}", path.display(), e))
 }
@@ -711,6 +712,7 @@ fn parse_config_doc(
 fn validate_config_doc(doc: &serde_yaml::Mapping) -> Result<(), String> {
     let mut doc = doc.clone();
     doc.remove(config_override::CONFIG_OVERRIDE_COMMAND_KEY);
+    target::drop_removed_agents(&mut doc);
     let config = serde_yaml::from_value::<Config>(serde_yaml::Value::Mapping(doc))
         .map_err(|e| format!("The settings are not valid: {e}"))?;
     target::build_targets(&config.targets).map(|_| ())

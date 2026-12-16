@@ -44,4 +44,4 @@ Host beckwell-agent-test
   HostKeyAlgorithms ssh-ed25519
 CONFIG
 
-echo "Ready. Try: ssh -F '$SSH_CONFIG' beckwell-agent-test 'pi --version; opencode --version'"
+echo "Ready. Try: ssh -F '$SSH_CONFIG' beckwell-agent-test 'opencode --version'"
