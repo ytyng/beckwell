@@ -71,10 +71,15 @@ pgrep -P "$(pgrep -f target/debug/beckwell | head -1)"  # アプリの子プロ�
 
 ## 構成
 
+### アプリアイコンの原画
+
+図柄は蝶ネクタイを付けた B。原画は `resources/app-icons/icon.svg` (余白なし) と、目と蝶ネクタイを大きくした小サイズ用の `small-glyph.svg` (背景なし)。
+PNG への書き出しと、`src-tauri/icons/` の PNG・`static/favicon.png` の作り直しは `resources/app-icons/README.md` の手順で行う。
+
 ### Windows アプリアイコン
 
 `src-tauri/icons/icon.ico` は透明な余白を付けない (Windows は余白を足さないので、余白があるとタスクバーで小さく見える)。
-`resources/app-icons/windows-source.png` (`mac-source.png` の背景の矩形だけを切り出して 1024px にしたもの) から作る。
+`resources/app-icons/windows-source.png` (`icon.svg` を余白なしで 1024px に書き出したもの) から作る。
 
 ```bash
 pnpm tauri icon "$PWD/resources/app-icons/windows-source.png" -o /tmp/beckwell-icons-windows
@@ -98,10 +103,10 @@ cp /tmp/beckwell-icons-windows/icon.ico src-tauri/icons/
 修復は `swift scripts/macos-icon.swift --repair`、描画検証は `swift scripts/macos-icon.swift`。
 検証は macOS の CI でも実行する。原画像と詳細は `resources/app-icons/` にある。
 16px は省略しても縮小表示されるが、小さい一覧で図柄を大きくするため、通常解像度の
-`ic04` / `ic05` は背景を広げた専用画像を使う。図柄は中央に幅 80% で置き、左右約 10% の
+`ic04` / `ic05` は背景を広げた専用画像を使う。図柄 (`small-glyph.png`) は長辺を 80% にして中央に置き、長辺側の両端に約 10% の
 余白を背景色で確保する (外側の透明な余白は増やさない)。同じ 32px でも Retina 用の `ic11` は
 別の画像。Retina 用と 128px 以上は背景の外側の透明な余白を四辺約 10% にする。
-`--generate` は固定した `resources/app-icons/mac-source.png` と `small-background-*.png` から
+`--generate` は固定した `resources/app-icons/` の `mac-source.png`・`small-glyph.png`・`small-background-*.png` から
 全サイズを再生成する。既存の ICNS や小サイズ生成画像には依存しない。
 1Password 向けに先頭は 1024px のままにする。外部の `build_icns.py` や `tauri icon` で
 作り直した場合も、この描画検証を通す (PNG の寸法・有無の確認だけでは不十分)。
