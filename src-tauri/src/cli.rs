@@ -5,6 +5,7 @@ use std::process::{Command, Stdio};
 use std::sync::Mutex;
 use tauri::{AppHandle, Emitter, Manager};
 
+use crate::notify;
 use crate::target::{self, Agent, Target};
 use crate::TabMode;
 
@@ -28,17 +29,21 @@ Options:
       --title <TEXT>           Name of the new tab (kept until you rename the tab)
       --summary <TEXT>         Summary of the new tab (kept; the generated summary
                                does not replace it)
+      --notify                 Show an OS notification with the title and the summary
+                               when the tab opens
   -h, --help                   Show this help
 
 If standard input is a pipe or a file and neither --preset-message nor
 --new-tab is given, its contents are used as the preset message (also with DIRECTORY).
---target / --mode / --agent / --title / --summary are ignored unless a new tab is opened.";
+--target / --mode / --agent / --title / --summary / --notify are ignored unless a new
+tab is opened.";
 
 #[derive(Debug, Default, PartialEq)]
 pub struct Options {
     pub help: bool,
     pub new_tab: bool,
     pub submit: bool,
+    pub notify: bool,
     pub message: Option<String>,
     pub cwd: Option<String>,
     pub target: Option<String>,
@@ -58,7 +63,7 @@ impl Options {
     }
 
     fn has_tab_spec(&self) -> bool {
-        self.target.is_some() || self.mode.is_some() || self.agent.is_some() || self.title.is_some() || self.summary.is_some()
+        self.target.is_some() || self.mode.is_some() || self.agent.is_some() || self.title.is_some() || self.summary.is_some() || self.notify
     }
 }
 
@@ -71,6 +76,9 @@ pub struct TabRequest {
     pub agent: Agent,
     pub message: Option<String>,
     pub submit: bool,
+    // Rust が通知を出すだけで、フロントは使わない
+    #[serde(skip)]
+    pub notify: bool,
     pub cwd: Option<String>,
     pub title: Option<String>,
     pub summary: Option<String>,
@@ -92,13 +100,14 @@ pub fn parse_args<I: IntoIterator<Item = String>>(args: I) -> Result<Options, St
             _ => (arg.clone(), None),
         };
         // --submit=false を「送信する」と読まない
-        if inline_value.is_some() && matches!(name.as_str(), "--help" | "--new-tab" | "--submit") {
+        if inline_value.is_some() && matches!(name.as_str(), "--help" | "--new-tab" | "--submit" | "--notify") {
             return Err(format!("{} does not take a value", name));
         }
         match name.as_str() {
             "-h" | "--help" => options.help = true,
             "-t" | "--new-tab" => options.new_tab = true,
             "-s" | "--submit" => options.submit = true,
+            "--notify" => options.notify = true,
             "-p" | "--preset-message" | "--target" | "--mode" | "--agent" | "--cwd" | "--title" | "--summary" => {
                 let value = match inline_value {
                     Some(value) => value,
@@ -192,6 +201,7 @@ pub fn resolve_request(
         agent,
         message: options.message.clone(),
         submit: options.submit,
+        notify: options.notify,
         cwd,
         title: non_blank(&options.title),
         summary: non_blank(&options.summary),
@@ -226,7 +236,12 @@ pub fn request_from_args(args: Vec<String>, caller_cwd: Option<&str>) -> Option<
 }
 
 pub fn push_request(app: &AppHandle, request: TabRequest) {
+    let notification = request.notify.then(|| notify::notification_text(&request));
     app.state::<CliState>().pending.lock().unwrap().push(request);
+    // 要求を積んでから出す (通知の不調でタブを失わない)
+    if let Some((title, body)) = notification {
+        notify::show(app, &title, &body);
+    }
 }
 
 // 2 つ目のプロセスが起動された時 (single-instance のコールバック)
@@ -289,7 +304,7 @@ fn client_main() -> Result<(), String> {
         }
     }
     if !options.opens_tab() && options.has_tab_spec() {
-        eprintln!("beckwell: --target / --mode / --agent / --title / --summary are ignored without --preset-message, --new-tab or DIRECTORY");
+        eprintln!("beckwell: --target / --mode / --agent / --title / --summary / --notify are ignored without --preset-message, --new-tab or DIRECTORY");
     }
 
     let request = resolve_request(&options, configured_targets)?;
@@ -327,6 +342,9 @@ fn request_args(request: &TabRequest) -> Vec<String> {
     if request.submit {
         args.push("--submit".to_string());
     }
+    if request.notify {
+        args.push("--notify".to_string());
+    }
     if let Some(cwd) = &request.cwd {
         args.push(format!("--cwd={}", cwd));
     }
@@ -349,7 +367,7 @@ fn mode_name(mode: TabMode) -> &'static str {
     }
 }
 
-fn agent_name(agent: Agent) -> &'static str {
+pub fn agent_name(agent: Agent) -> &'static str {
     match agent {
         Agent::Claude => "claude",
         Agent::Codex => "codex",
@@ -502,6 +520,7 @@ mod tests {
                 help: false,
                 new_tab: true,
                 submit: false,
+                notify: false,
                 message: Some("hello".to_string()),
                 cwd: None,
                 target: Some("york".to_string()),
@@ -533,6 +552,7 @@ mod tests {
         assert!(parse_args(args(&["-p"])).is_err());
         assert!(parse_args(args(&["--mode=window"])).is_err());
         assert!(parse_args(args(&["--submit=false", "-p", "hi"])).is_err());
+        assert!(parse_args(args(&["--notify=false", "-t"])).is_err());
         assert!(parse_args(args(&["--agent", "gemini"])).is_err());
     }
 
@@ -565,6 +585,7 @@ mod tests {
                 agent: Agent::Claude,
                 message: None,
                 submit: false,
+                notify: false,
                 cwd: None,
                 title: None,
                 summary: None,
@@ -600,6 +621,7 @@ mod tests {
             agent: Agent::Shell,
             message: Some("--agent=codex\nline 2 = x".to_string()),
             submit: false,
+            notify: true,
             cwd: None,
             title: Some("--mode=chat = daily".to_string()),
             summary: Some("-t\nline 2".to_string()),
@@ -684,6 +706,20 @@ mod tests {
         assert!(parse_args(args(&["--title", "daily"])).unwrap().has_tab_spec());
         assert!(parse_args(args(&["--summary", "report"])).unwrap().has_tab_spec());
         assert!(parse_args(args(&["--title"])).is_err());
+    }
+
+    #[test]
+    fn notify_is_off_by_default_and_opens_no_tab_by_itself() {
+        // Arrange
+        let resolve = |values: &[&str]| resolve_request(&parse_args(args(values)).unwrap(), || Ok(vec![])).unwrap();
+
+        // Act & Assert
+        assert!(!resolve(&["-t"]).unwrap().notify);
+        assert!(resolve(&["-t", "--notify"]).unwrap().notify);
+        assert_eq!(resolve(&["--notify"]), None);
+        assert!(parse_args(args(&["--notify"])).unwrap().has_tab_spec());
+        // 標準入力のメッセージと組み合わせられる
+        assert!(parse_args(args(&["--notify", "--submit"])).unwrap().reads_stdin());
     }
 
     #[test]

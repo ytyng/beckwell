@@ -3,7 +3,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 fn main() {
     emit_build_time();
 
-    // `crash_log.rs` が呼ぶ。target は build script の実行環境ではなくビルド対象で判定する
+    // `crash_log.rs` と `notify.rs` が呼ぶ。target は build script の実行環境ではなくビルド対象で判定する
     // (universal ビルドは aarch64 / x86_64 をそれぞれ作る)
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("macos") {
         println!("cargo:rerun-if-changed=src/macos/exception_guard.m");
@@ -12,6 +12,12 @@ fn main() {
             .flag("-fobjc-exceptions")
             .compile("beckwell_exception_guard");
         println!("cargo:rustc-link-lib=framework=AppKit");
+        println!("cargo:rerun-if-changed=src/macos/notify.m");
+        cc::Build::new()
+            .file("src/macos/notify.m")
+            .flag("-fobjc-exceptions")
+            .compile("beckwell_notify");
+        println!("cargo:rustc-link-lib=framework=UserNotifications");
     }
 
     tauri_build::build()
