@@ -125,8 +125,9 @@ func generateArtwork() throws -> [Entry] {
     // 元画像を固定し、繰り返し実行しても拡大・縮小が累積しないようにする。
     let source = NSBitmapImageRep(data: try Data(contentsOf: URL(fileURLWithPath: "resources/app-icons/mac-source.png")))!
     let master = NSImage(cgImage: source.cgImage!, size: NSSize(width: 1024, height: 1024))
-    let crop = CGRect(x: 157, y: 263, width: 711, height: 526)
-    let glyph = NSImage(cgImage: source.cgImage!.cropping(to: crop)!, size: crop.size)
+    let glyphSource = NSBitmapImageRep(data: try Data(contentsOf: URL(fileURLWithPath: "resources/app-icons/small-glyph.png")))!
+    let glyphSize = CGSize(width: glyphSource.pixelsWide, height: glyphSource.pixelsHigh)
+    let glyph = NSImage(cgImage: glyphSource.cgImage!, size: glyphSize)
     func artwork(_ size: Int, small: Bool) throws -> Data {
         let bitmap = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: size, pixelsHigh: size,
             bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false,
@@ -137,15 +138,16 @@ func generateArtwork() throws -> [Entry] {
             let outline = NSBitmapImageRep(data: try Data(contentsOf: URL(fileURLWithPath:
                 "resources/app-icons/small-background-\(size).png")))!
             for y in 0..<size { for x in 0..<size {
-                bitmap.setColor(NSColor(deviceRed: 10.0 / 255, green: 10.0 / 255, blue: 10.0 / 255,
+                bitmap.setColor(NSColor(deviceRed: 255.0 / 255, green: 201.0 / 255, blue: 77.0 / 255,
                     alpha: outline.colorAt(x: x, y: y)!.alphaComponent), atX: x, y: y)
             }}
         }
         NSGraphicsContext.saveGraphicsState()
         NSGraphicsContext.current = NSGraphicsContext(bitmapImageRep: bitmap)
         NSGraphicsContext.current!.imageInterpolation = .high
-        let width = Double(size) * (small ? 0.80 : 1.0)
-        let height = small ? width * crop.height / crop.width : width
+        let scale = Double(size) * 0.80 / max(glyphSize.width, glyphSize.height)
+        let width = small ? glyphSize.width * scale : Double(size)
+        let height = small ? glyphSize.height * scale : Double(size)
         (small ? glyph : master).draw(
             in: NSRect(x: (Double(size) - width) / 2, y: (Double(size) - height) / 2,
                        width: width, height: height),
@@ -169,10 +171,12 @@ func argb(_ data: Data, size: Int) throws -> Data {
     var planes = [[UInt8]](repeating: [], count: 4)
     for y in 0..<size {
         for x in 0..<size {
-            let color = bitmap.colorAt(x: x, y: y)!.usingColorSpace(.deviceRGB)!
-            for (index, value) in [color.alphaComponent, color.redComponent,
-                                   color.greenComponent, color.blueComponent].enumerated() {
-                planes[index].append(UInt8((value * 255).rounded()))
+            // colorAt は Generic RGB (ガンマ 1.8) の NSColor を返し、deviceRGB に変換すると
+            // 色が明るくずれる。格納するのは PNG の値そのもの (iconutil も同じ)。
+            var pixel = [Int](repeating: 0, count: 4)
+            bitmap.getPixel(&pixel, atX: x, y: y)
+            for (index, channel) in [3, 0, 1, 2].enumerated() {
+                planes[index].append(UInt8(pixel[channel]))
             }
         }
     }
@@ -248,12 +252,12 @@ func verify(_ path: URL, entries: [Entry]) throws {
             let error = (0..<count).reduce(0) { $0 + abs(Int(a.bitmapData![$1]) - Int(b.bitmapData![$1])) }
             let meanError = Double(error) / Double(count)
             let label = "\(size)pt @\(scale)x (\(pixels)px)"
-            // IconServices の縮小・色変換による差は許容する (各チャンネル 0〜255)。
-            // 格納形式に起因する色化けは、小さな縮小・色変換の差より大幅に大きい。
-            if meanError <= 8 {
+            // 角の半透明の画素と縮小による差だけを許容する (各チャンネル 0〜255)。
+            // ガンマの取り違えでも、図柄によっては 5 程度にしかならない。
+            if meanError <= 4 {
                 print("PASS \(label), mean channel error \(meanError)")
             } else {
-                failures.append("\(label): mean channel error \(meanError) exceeds 8")
+                failures.append("\(label): mean channel error \(meanError) exceeds 4")
                 // 失敗した画像だけ保存し、CI や手元で目視できるようにする。
                 let output = URL(fileURLWithPath: ProcessInfo.processInfo.environment["ICON_ARTIFACTS"] ?? NSTemporaryDirectory())
                 try fm.createDirectory(at: output, withIntermediateDirectories: true)

@@ -1,3 +1,33 @@
+# アプリアイコン
+
+## 原画と書き出し
+
+- `icon.svg`: 原画。余白なしの角丸の背景と図柄
+- `small-glyph.svg`: 16px / 32px 用の図柄。背景なしで、目と蝶ネクタイを大きくしてある
+
+SVG を変えたら、リポジトリルートで次を実行する (`rsvg-convert` は `brew install librsvg`)。
+
+```sh
+cd resources/app-icons
+rsvg-convert -w 820 -h 820 --page-width 1024 --page-height 1024 --left 102 --top 102 icon.svg -o mac-source.png
+rsvg-convert -w 1024 -h 1024 icon.svg -o windows-source.png
+rsvg-convert -h 1024 small-glyph.svg -o small-glyph.png
+cd ../..
+
+# icon.icns と Assets.car
+swift scripts/macos-icon.swift --generate
+
+# それ以外。-o を付けないと src-tauri/icons/ の macOS 用の画像が上書きされる
+T=$(mktemp -d)
+pnpm tauri icon "$PWD/resources/app-icons/mac-source.png" -o "$T/mac"
+pnpm tauri icon "$PWD/resources/app-icons/windows-source.png" -o "$T/win"
+cp "$T"/mac/{32x32,128x128,128x128@2x,icon}.png src-tauri/icons/
+cp "$T"/win/{icon.ico,Square*.png,StoreLogo.png} src-tauri/icons/
+cp "$T/win/icon.png" static/favicon.png
+```
+
+背景色を変える時は、`scripts/macos-icon.swift` の小サイズの背景色もそろえる。
+
 # macOS のアプリアイコン
 
 macOS への登録は `Assets.car` の `Beckwell` アプリアイコンを使う。
@@ -15,10 +45,9 @@ Claude / ChatGPT は同ファイル内に背景色・グラデーションと図
 
 `icon-16.png` / `icon-32.png` は通常解像度の小サイズ用生成画像。
 外形は固定した `small-background-16.png` / `small-background-32.png` のアルファを使う。
-背景は `#0a0a0a` で、外形の角丸・アルファは維持する。
-固定した 1024px 原画像 (`mac-source.png`) の図柄部分 (x: 157, y: 263, 幅: 711, 高さ: 526px) を
-縦横比を保って中央に配置し、幅をキャンバスの 80% にする。左右に約 10% の余白を
-確保するための調整であり、背景の外側に透明な余白を追加するものではない。
+背景は `#ffc94d` で、外形の角丸・アルファは維持する。
+`small-glyph.png` を縦横比を保って中央に配置し、長辺をキャンバスの 80% にする。
+長辺側の両端に約 10% の余白を確保するための調整であり、背景の外側に透明な余白を追加するものではない。
 
 16px の専用画像は必須ではなく、省けば macOS が大きい画像を縮小する。
 ここでは小サイズでの見え方を調整するために残している。
@@ -54,7 +83,7 @@ Retina 用の `ic11` / `ic12` と大サイズは PNG のままでよい。
 リポジトリルートで次を実行する (macOS / Xcode Command Line Tools が必要):
 
 ```sh
-# 固定した原画像と背景マスクから全サイズを再生成 (既存の生成物は不要)。小サイズは図柄の左右 10%、大サイズは外側 10%。
+# 固定した原画像と背景マスクから全サイズを再生成 (既存の生成物は不要)。小サイズは図柄の長辺側の両端 10%、大サイズは外側 10%。
 swift scripts/macos-icon.swift --generate
 
 # 小サイズだけ原画像から置き換える。大サイズ・先頭の 1024px は保持する。
