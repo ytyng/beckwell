@@ -10,7 +10,7 @@ Claude Code などの CLI エージェントを使いやすくするための Ta
 
 ## 特徴
 
-- **チャットタブ**: ターミナルを介さず、Claude Code・Codex・OpenCode・pi と JSON でやりとりするチャット画面
+- **チャットタブ**: ターミナルを介さず、Claude Code・Codex・OpenCode と JSON でやりとりするチャット画面
 - **ターミナルタブ**: xterm.js (WebGL レンダリング、NerdFont 対応) のターミナルと、ACE エディタの入力エリア。Command + Enter で入力内容をターミナルに送信
 - **複数タブ**: チャットとターミナルを同じタブバーに並べて使える
 - **リモートの接続先**: SSH のサーバーや Kubernetes の deployment の中で、チャットやターミナルを開ける
@@ -28,7 +28,7 @@ macOS (Intel / Apple Silicon) と Windows (x64) で動きます。Windows 版は
 
 ### Windows での違い
 
-- **エージェントの起動**: チャットタブの `claude` / `codex` / `opencode` / `pi` と、リモートの接続先に使う `ssh` / `kubectl` は、PATH (と `%USERPROFILE%\.local\bin`) から直接起動します (`.exe` と、npm が入れる `.cmd`)。ログインシェルは経由しません。Claude Desktop に同梱の Claude Code は PATH に無いので、Claude Code を別に入れてください
+- **エージェントの起動**: チャットタブの `claude` / `codex` / `opencode` と、リモートの接続先に使う `ssh` / `kubectl` は、PATH (と `%USERPROFILE%\.local\bin`) から直接起動します (`.exe` と、npm が入れる `.cmd`)。ログインシェルは経由しません。Claude Desktop に同梱の Claude Code は PATH に無いので、Claude Code を別に入れてください
 - **Git for Windows が要る機能**: ローカルの Claude の過去のセッションの一覧と続き、Move… は、Git for Windows の `sh` で記録を読みます (PATH か、既定のインストール先から探します)
 - **ターミナルタブ**: ローカルのシェルは PowerShell 7 (`pwsh`)、無ければ Windows PowerShell です。`startupCommand` はそのシェルに入力されます
 - **キー**: New Tab は Ctrl+Shift+T、New Terminal Tab は Ctrl+Shift+N、Close Tab は Ctrl+Shift+W です (Ctrl+T / Ctrl+W はシェルが使います)。そのほかは macOS の Cmd を Ctrl に読み替えます
@@ -165,7 +165,7 @@ beckwell/
 |---|---|
 | Target | `local` と、設定ファイルの `targets` に書いた接続先 |
 | Mode | Chat (チャット) / Terminal (ターミナル) |
-| Agent | Claude / Codex / OpenCode / pi / Shell (Shell は Terminal のみ) |
+| Agent | Claude / Codex / OpenCode / Shell (Shell は Terminal のみ) |
 | Session | Normal / Persistent (Persistent は SSH の接続先の Chat の Claude のみ。下記) |
 
 ↑↓ で項目、←→ で選択肢を選び、Enter で開きます。前回の選択が初期値になります。
@@ -317,7 +317,7 @@ beckwell -p "ls -la" --mode terminal --agent shell
 | `-t`, `--new-tab` | 入力欄が空の新しいタブを開く |
 | `--target <NAME>` | 接続先 (既定は `local`) |
 | `--mode <chat\|terminal>` | 画面 (既定は `chat`) |
-| `--agent <claude\|codex\|opencode\|pi\|shell>` | 起動するもの (既定は `claude`) |
+| `--agent <claude\|codex\|opencode\|shell>` | 起動するもの (既定は `claude`) |
 | `--title <TEXT>` | タブの名前。タブをダブルクリックして付けた名前と同じ扱いで、自動の名前に置き換わりません |
 | `--summary <TEXT>` | タブの要約。自動の要約 (`tabSummary`) に置き換わらず、タブを閉じるまで残ります |
 | `--notify` | タブを開く時に OS の通知を出す。題は `--title`、本文は `--summary` |
@@ -453,7 +453,7 @@ tabSummary:
   - `name`: 新規タブの画面に出る名前。`local` は使えません
   - `ssh` か `kubernetes` のどちらか一方を書きます
   - `workingDirectory`: その接続先での作業ディレクトリ (オプション)。未指定なら、接続した時のディレクトリ
-  - `agents`: その接続先で使えるエージェント (オプション)。`claude` / `codex` / `opencode` / `pi` のうち使えるものを並べます。未指定なら全て。ここに無いものは、新規タブの画面で選べません (Terminal の Shell は、この設定にかかわらず選べます)。pi はツールの実行に権限の確認をしないので、任せたくない接続先では `agents` から外してください
+  - `agents`: その接続先で使えるエージェント (オプション)。`claude` / `codex` / `opencode` のうち使えるものを並べます。未指定なら全て。ここに無いものは、新規タブの画面で選べません (Terminal の Shell は、この設定にかかわらず選べます)
   - `skipPermissions`: `true` にすると、その接続先ではエージェントが権限確認なしで動きます (オプション。既定は `false`)。Claude は `--dangerously-skip-permissions`、Codex は承認なし・サンドボックスなし (Terminal は `--dangerously-bypass-approvals-and-sandbox`、Chat は `approval_policy=never` と `sandbox_mode=danger-full-access`) で起動します。新規タブの画面では、Agent のボタンに `Yolo` の印が付きます。Chat の Claude では、利用者への質問 (AskUserQuestion) は引き続き画面に出ます。Claude Code は root では `--dangerously-skip-permissions` を拒否するので、root で動くコンテナでは環境変数 `IS_SANDBOX=1` を設定してください
   - `forwardAgent`: `true` にすると、ssh にエージェントフォワーディング (`-A`) をさせます (オプション。`ssh` の接続先だけ)。既定は `false` で、`-a` を渡して無効にします (`~/.ssh/config` の `ForwardAgent yes` も効きません)
   - `opBridge`: [op-bridge](https://github.com/ytyng/1password-bridge) の逆トンネルを張ります (オプション。`ssh` の接続先だけ)。ターミナルタブとチャットタブのエージェントの ssh に `-o ControlPath=none -R <remoteHome>/.op-bridge/beckwell-<一意な名前>.sock:~/.op-bridge/<host>.sock` を足し、接続先の `op read` / `op run` が Mac の 1Password に読み取りを頼めるようにします。Mac で `op-bridge daemon` が動いていない (`~/.op-bridge/<host>.sock` が無い) 時は足しません。`remoteHome` は接続先のホームディレクトリの絶対パス (`:` `\` 空白は使えません)、`host` は Mac 側のソケット名と承認ダイアログに出る名前 (省略時は `name`)。接続先では先に `op-bridge setup-remote` を実行して `~/.op-bridge` を作っておきます
