@@ -17,6 +17,7 @@ mod claude_sessions;
 mod claude_transfer;
 mod config_override;
 mod crash_log;
+mod notify;
 mod persistent_session;
 mod session_summaries;
 mod settings;
@@ -1033,10 +1034,14 @@ pub fn run() {
     // 起動済みのインスタンスがあれば、この引数は single-instance がそちらへ渡し、ここで使われずに終わる
     let initial_request = cli::request_from_args(std::env::args().skip(1).collect(), None);
 
-    tauri::Builder::default()
-        .plugin(tauri_plugin_single_instance::init(|app, args, cwd| {
-            cli::handle_second_instance(app, args, &cwd);
-        }))
+    // single-instance は最初に登録する (2 つ目のプロセスが、ほかのプラグインを初期化する前に終わるように)
+    let builder = tauri::Builder::default().plugin(tauri_plugin_single_instance::init(|app, args, cwd| {
+        cli::handle_second_instance(app, args, &cwd);
+    }));
+    // macOS は notify.rs が OS の API を直接呼ぶ
+    #[cfg(not(target_os = "macos"))]
+    let builder = builder.plugin(tauri_plugin_notification::init());
+    builder
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_dialog::init())
         .manage(AppState::default())

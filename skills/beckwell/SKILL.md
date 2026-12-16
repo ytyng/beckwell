@@ -1,6 +1,6 @@
 ---
 name: beckwell
-description: Open tabs in Beckwell, a desktop app (macOS / Windows) for CLI coding agents, with the `beckwell` command - put a message in a new chat tab, send it right away with `--submit` so an agent (Claude Code, Codex, OpenCode, pi) starts working in its own tab, choose the target (local, SSH, Kubernetes), and label the tab with `--title` / `--summary`. Use when the user mentions Beckwell, or asks to open a tab, hand a task to another agent session, or start agent work from cron or a script. Not for developing Beckwell itself.
+description: Open tabs in Beckwell, a desktop app (macOS / Windows) for CLI coding agents, with the `beckwell` command - put a message in a new chat tab, send it right away with `--submit` so an agent (Claude Code, Codex, OpenCode, pi) starts working in its own tab, choose the target (local, SSH, Kubernetes), label the tab with `--title` / `--summary`, and show an OS notification with `--notify`. Use when the user mentions Beckwell, or asks to open a tab, hand a task to another agent session, or start agent work from cron or a script. Not for developing Beckwell itself.
 ---
 
 # Beckwell command line
@@ -21,14 +21,14 @@ command -v beckwell && beckwell --help
 - No `beckwell` on macOS: ask the user to run the menu item Beckwell → Install beckwell
   CLI. It creates `/usr/local/bin/beckwell`.
 - Use only the options that `--help` lists. `--submit` needs 0.55 or later, `--title`
-  and `--summary` need 0.56 or later. An older app stops with `Unknown argument`.
+  and `--summary` need 0.56 or later, `--notify` needs 0.57 or later. An older app stops with `Unknown argument`.
 
 ## Synopsis
 
 ```
 beckwell [-p TEXT | -t] [-s] [--target NAME] [--mode chat|terminal]
          [--agent claude|codex|opencode|pi|shell] [--title TEXT] [--summary TEXT]
-         [DIRECTORY]
+         [--notify] [DIRECTORY]
 ```
 
 | Option | Meaning |
@@ -41,11 +41,13 @@ beckwell [-p TEXT | -t] [-s] [--target NAME] [--mode chat|terminal]
 | `--agent <claude\|codex\|opencode\|pi\|shell>` | What the tab starts. Default `claude`. `shell` needs `--mode terminal` |
 | `--title <TEXT>` | Name shown on the tab. It stays until the user renames the tab |
 | `--summary <TEXT>` | Summary of the tab (summary bar, tab tooltip, session list). It stays until the tab is closed |
+| `--notify` | Show an OS notification when the tab opens: `--title` as its title, `--summary` as its text |
 | `DIRECTORY` | Working directory of the tab. Local target only. A relative path is resolved from where you run the command |
 
 A tab is opened only when `-p`, `-t`, `DIRECTORY` or a message on standard input is
 given. With none of them, `beckwell` only brings the window to the front, and
-`--target` / `--mode` / `--agent` / `--title` / `--summary` are ignored with a warning.
+`--target` / `--mode` / `--agent` / `--title` / `--summary` / `--notify` are ignored with
+a warning.
 
 ## Recipes
 
@@ -83,7 +85,7 @@ From cron (the PATH of cron has no `/usr/local/bin`; `%` is special in a crontab
 keep the prompt in a file):
 
 ```
-0 9 * * 1-5 /usr/local/bin/beckwell --submit --title "Daily report" /Users/me/workspace/my-project < /Users/me/prompts/daily.md
+0 9 * * 1-5 /usr/local/bin/beckwell --submit --notify --title "Daily report" /Users/me/workspace/my-project < /Users/me/prompts/daily.md
 ```
 
 ## Title and summary
@@ -98,6 +100,17 @@ keep the prompt in a file):
   not replace them. The user can rename the tab by double-clicking it; the summary
   cannot be changed in the app.
 - Give both when you open a tab for a task, so the user can tell the tabs apart.
+
+## Notification
+
+- Use `--notify` when nobody is watching the screen, such as from cron. Skip it when the
+  user just asked you to open the tab.
+- It tells the user that the tab opened. It does not report that the agent finished or is
+  waiting for an answer.
+- The message is never shown in it. Without `--summary`, the text is the agent, target and
+  directory.
+- On macOS the first use asks the user to allow notifications. If they are not allowed,
+  nothing is shown and the exit code is still 0.
 
 ## What to know
 

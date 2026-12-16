@@ -1,6 +1,6 @@
 [package]
 name = "beckwell"
-version = "0.56.0"
+version = "0.57.0"
 description = "A Tauri App"
 authors = ["you"]
 edition = "2021"
@@ -16,7 +16,7 @@ crate-type = ["staticlib", "cdylib", "rlib"]
 
 [build-dependencies]
 tauri-build = { version = "2", features = [] }
-# crash_log.rs の Objective-C (macOS のみビルドする)
+# crash_log.rs と notify.rs の Objective-C (macOS のみビルドする)
 cc = "1"
 
 [dependencies]
@@ -34,6 +34,10 @@ tauri-plugin-dialog = "2"
 base64 = "0.22"
 # タブ名と要約 (tab_summary.rs) の OpenAI / Anthropic の API。tauri が既に引いている版に合わせ、TLS は OS のもの (macOS は Security.framework) を使う
 reqwest = { version = "0.12", default-features = false, features = ["json", "native-tls"] }
+
+# macOS は UNUserNotificationCenter を直接呼ぶ (src/macos/notify.m)
+[target.'cfg(not(target_os = "macos"))'.dependencies]
+tauri-plugin-notification = "2.3.3"
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"

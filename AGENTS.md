@@ -119,6 +119,7 @@ cp /tmp/beckwell-icons-windows/icon.ico src-tauri/icons/
 - `src/lib/show-window.ts`: 初回描画後にウィンドウを表示する処理
 - `src-tauri/src/lib.rs`: PTY セッション管理、ネイティブメニュー、設定ファイル読み込み
 - `src-tauri/src/cli.rs`: コマンドラインの引数の解釈、symlink から実行された時のクライアントの処理、CLI のインストール
+- `src-tauri/src/notify.rs` / `src-tauri/src/macos/notify.m`: コマンドラインの `--notify` の OS の通知
 - `src-tauri/src/agent_process.rs`: チャットタブのエージェントの子プロセスの起動・中継・終了 (JSON の中身は解釈しない)
 - `src-tauri/src/claude_sessions.rs`: Claude Code の過去のセッションの記録を、接続先の側で読む (JSON の中身は解釈しない)
 - `src-tauri/src/claude_transfer.rs`: Claude Code のセッションの記録を別の接続先 (または別のディレクトリ) へ写し、両側の git の状態を返す
@@ -495,7 +496,7 @@ Tauri 標準メニューの Cmd+W は「ウィンドウを閉じる」で WebVie
 
 ### コマンドライン
 
-`beckwell [-p TEXT | -t] [-s] [--target NAME] [--mode chat|terminal] [--agent claude|codex|opencode|pi|shell] [--title TEXT] [--summary TEXT] [DIRECTORY]`。使い方は README と、エージェント向けのスキル `skills/beckwell/SKILL.md` にある (オプションを変えたら両方を直す)。
+`beckwell [-p TEXT | -t] [-s] [--target NAME] [--mode chat|terminal] [--agent claude|codex|opencode|pi|shell] [--title TEXT] [--summary TEXT] [--notify] [DIRECTORY]`。使い方は README と、エージェント向けのスキル `skills/beckwell/SKILL.md` にある (オプションを変えたら両方を直す)。
 
 - `DIRECTORY` は指定した cwd でタブを開く (`--new-tab` が無くても開く。`-t` / `-p` が無ければ標準入力も読む)。ローカルの相対パスはクライアント側で絶対パスに解決してから渡す (`.` は CLI を実行したディレクトリ)。フォルダ引数はローカルだけ。リモートでは接続先の workingDirectory を使う
 - 実行ファイルが symlink 経由で実行された時 (`current_exe()` の最後の要素が symlink。Install beckwell CLI が作る `/usr/local/bin/beckwell`) は、`run()` の先頭でクライアントとして動いて終わる (`cli::run_client`)。引数と config.yaml を検証し、標準入力を `--preset-message` に変え、`open -n <.app> --args ...` で起動させる。`.app` の実行ファイルをシェルから直接動かすと、GUI がターミナルにぶら下がる (閉じると SIGHUP で落ちる) ため
@@ -503,6 +504,7 @@ Tauri 標準メニューの Cmd+W は「ウィンドウを閉じる」で WebVie
 - 標準入力は、`-p` も `-t` も無く、パイプか通常のファイルの時だけ読む。ほかのプログラムから起動されると、閉じられないソケットが標準入力に付いていることがあり (Claude Code の Bash ツールで起きた)、読むと終わらない
 - `-s` / `--submit` は、メッセージを入力欄に入れる代わりに送信する (cron などから作業を始めさせる用途)。チャットの画面だけで、メッセージが無ければエラー。ページは `presetMessage` (下書き) ではなく `TabInfo.submitMessage` に持ち、`ChatTab` が最初の `startSession` の後に指示の列へ積んで保留を解く (`canDispatch` が通ると列の仕組みが送る。起動できなければ列に残る)。`tabs.json` には書かない (開き直した時に二重に送らない)
 - `--title` / `--summary` は、開くタブの `TabInfo.userTitle` / `userSummary` になる (どちらも固定で、LLM の名前と要約に置き換わらない)。`--target` などと同じく、タブを開かない呼び出しでは警告を出して無視する (`has_tab_spec`)。空白だけの値は Rust (`resolve_request` の `non_blank`) が指定なしにし、1 行にして上限 (名前 100 文字、要約 500 文字) で切るのはフロント (`openCliRequest` が `tab-bar.ts` の `normalizeUserTitle` / `normalizeUserSummary` を通す。名前の整形の正本がフロントにあるため)。`tabs.json` に書くので、開き直しても残る
+- `--notify` は、タブを開く要求を受け取った時 (`push_request`) に Rust (`notify.rs`) が OS の通知を出す。フロントには渡さない。題は `--title`、本文は `--summary` (無ければエージェント・接続先・ディレクトリ)。メッセージの中身は出さない (通知センターに残り、ロック画面にも出るため)。要求を積んだ後に出すので、出せなくてもタブは開く (macOS は失敗を `NSLog` に残す。それ以外はプラグインが表示の失敗を捨てるので、ログにも出ない)。古い版が起動したままだと、新しい版の CLI から渡したオプションを読めずに要求ごと捨て、CLI は終了コード 0 で終わるので、アプリを更新したら起動し直してから使う。macOS は `macos/notify.m` が `UNUserNotificationCenter` を直接呼び、`willPresentNotification` でバナーを返す (コマンドラインの要求はアプリを前面に出すので、これが無いと通知が隠れる)。`tauri-plugin-notification` は macOS では非推奨の `NSUserNotification` を使い、前面でバナーを出さないので、macOS 以外だけで使う。`.app` の外 (`pnpm tauri dev`) では出ない。ad-hoc 署名の `.app` も OS に断られる (`UNErrorDomain Code=1`) ので、確かめる時は Developer ID で署名し直す (`codesign --force --options runtime -s <証明書> <.app>`)。表示されたかは `log show` の `usernoted` の `Presenting` で見られる
 - 引数で渡すので、メッセージ・名前・要約は合わせて ARG_MAX (macOS は 1MB) 程度まで。超えると `open` が E2BIG で失敗する
 - 受け取った側 (`cli::request_from_args`) は、要求を `CliState` に溜め、`cli_request` イベントで知らせる。フロントは `take_cli_requests` で取り出して開く (取り出すと消えるので、通知が重なっても二重に開かない)。起動時の引数も同じ経路で、フロントは初期化の時に要求があれば、起動時のタブ (`startupTab`) の代わりにそれを開く
 - 接続先が `local` の時は config.yaml を読まない (設定が壊れていてもローカルは開ける。新規タブの画面と同じ)
