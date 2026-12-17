@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 // @ts-expect-error node:fs の型 (@types/node) は入れていない。テストは node で動く
 import { readFileSync } from 'node:fs';
-import { normalizeUserSummary, normalizeUserTitle, TAB_WORKING_DOT_CLASSES, TAB_WORKING_INDICATOR_CLASS, tabClasses, tabHoverTitle, tabLabel, tabNameOverride, tabNumberClasses, tabSummaryOverride, tabSummaryTitle, tabTitle, USER_SUMMARY_MAX_LENGTH, USER_TITLE_MAX_LENGTH, WAITING_BADGE, WAITING_TITLE_SUFFIX } from './tab-bar';
+import { normalizeUserSummary, normalizeUserTitle, TAB_ANSWER_INDICATOR_CLASS, TAB_WORKING_INDICATOR_CLASS, tabClasses, tabDotClasses, tabHoverTitle, tabIndicatorLabel, tabLabel, tabNameOverride, tabNumberClasses, tabSummaryOverride, tabSummaryTitle, tabTitle, USER_SUMMARY_MAX_LENGTH, USER_TITLE_MAX_LENGTH, WAITING_BADGE, WAITING_TITLE_SUFFIX } from './tab-bar';
 
 describe('tabClasses', () => {
   it('keeps the plain colours when nothing is waiting', () => {
@@ -9,11 +9,11 @@ describe('tabClasses', () => {
     expect(tabClasses(false, false)).toContain('text-[#8a8a8a]');
   });
 
-  it('turns amber while the tab waits for the user, in front and behind', () => {
-    expect(tabClasses(true, true)).toContain('text-[#e3b341]');
-    expect(tabClasses(false, true)).toContain('text-[#e3b341]');
+  it('turns red while the tab waits for the user, in front and behind', () => {
+    expect(tabClasses(true, true)).toContain('text-[#ff8a80]');
+    expect(tabClasses(false, true)).toContain('text-[#ff8a80]');
     // 裏のタブは背景も変える (文字色だけだと、ほかのタブの灰色と並んで埋もれる)
-    expect(tabClasses(false, true)).toContain('bg-[#2a2410]');
+    expect(tabClasses(false, true)).toContain('bg-[#331416]');
     expect(tabClasses(true, true)).not.toContain('text-[#8a8a8a]');
   });
 });
@@ -55,25 +55,26 @@ describe('tabSummaryTitle', () => {
   });
 });
 
-describe('tabNumberClasses (working indicator)', () => {
-  it('keeps the plain grey number while idle', () => {
-    expect(tabNumberClasses(false)).toBe('text-[10px] text-[#666]');
+describe('tab indicator', () => {
+  it('shows only the plain grey number for a stopped agent and for other kinds of tabs', () => {
+    for (const state of ['stopped', undefined] as const) {
+      expect(tabNumberClasses(state)).toBe('text-[10px] text-[#666]');
+      expect(tabDotClasses(state)).toBeUndefined();
+      expect(tabIndicatorLabel(state)).toBeUndefined();
+    }
   });
 
-  it('puts the number on a yellow circle while working', () => {
-    const classes = tabNumberClasses(true).split(' ');
-    // 丸そのものは app.css の .tab-working-indicator が擬似要素で描き、脈打たせる (CYBERNEURA-DEV-1485)
-    expect(classes).toContain(TAB_WORKING_INDICATOR_CLASS);
-    expect(classes).toContain('w-3.5');
-    expect(classes).not.toContain('text-[#666]');
-  });
-
-  it('keeps the animated circle off idle numbers', () => {
-    expect(tabNumberClasses(false).split(' ')).not.toContain(TAB_WORKING_INDICATOR_CLASS);
-  });
-
-  it('has an animated dot for tabs without a number', () => {
-    expect(TAB_WORKING_DOT_CLASSES.split(' ')).toContain(TAB_WORKING_INDICATOR_CLASS);
+  it.each([
+    ['working', TAB_WORKING_INDICATOR_CLASS],
+    ['needs-answer', TAB_ANSWER_INDICATOR_CLASS],
+    ['needs-prompt', 'bg-[#3fb950]'],
+  ] as const)('shows its own circle for %s, with and without a number', (state, circle) => {
+    const circles = [TAB_WORKING_INDICATOR_CLASS, TAB_ANSWER_INDICATOR_CLASS, 'bg-[#3fb950]'];
+    for (const classes of [tabNumberClasses(state).split(' '), tabDotClasses(state)!.split(' ')]) {
+      expect(classes.filter((c) => circles.includes(c))).toEqual([circle]);
+    }
+    expect(tabNumberClasses(state)).not.toContain('text-[#666]');
+    expect(tabIndicatorLabel(state)).toBeTruthy();
   });
 
   it('defines the indicator animation in app.css, with a reduced-motion fallback', () => {
@@ -94,11 +95,16 @@ describe('tabNumberClasses (working indicator)', () => {
     expect(rule(0, `${cls}::after`)).toMatch(/animation: tab-working-ripple /);
     expect(css).toContain('@keyframes tab-working-pulse');
     expect(css).toContain('@keyframes tab-working-ripple');
+    const answer = `.${TAB_ANSWER_INDICATOR_CLASS}::before`;
+    expect(rule(0, answer)).toMatch(/animation: tab-answer-blink .* infinite/);
+    expect(rule(0, answer)).toContain('content: ""');
+    expect(css).toContain('@keyframes tab-answer-blink');
 
     const reduced = css.indexOf('@media (prefers-reduced-motion: reduce)');
     expect(reduced).toBeGreaterThanOrEqual(0);
     expect(rule(reduced, `${cls}::before`)).toContain('animation: none');
     expect(rule(reduced, `${cls}::after`)).toContain('animation: none');
+    expect(rule(reduced, answer)).toContain('animation: none');
   });
 });
 

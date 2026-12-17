@@ -16,19 +16,20 @@
   import CloseTabConfirm from '$lib/CloseTabConfirm.svelte';
   import TabTooltip from '$lib/TabTooltip.svelte';
   import { CHAT_AGENTS, DEFAULT_TAB_SPEC, isChatAgent, LOCAL_TARGET, normalizeTabSpec, type Agent, type TabSpec, type TargetInfo } from '$lib/tab-spec';
-  import { normalizeUserSummary, normalizeUserTitle, TAB_WORKING_DOT_CLASSES, tabClasses, tabHoverTitle, tabLabel, tabNameOverride, tabNumberClasses, tabSummaryOverride, tabSummaryTitle, tabTitle, USER_TITLE_MAX_LENGTH, WAITING_BADGE } from '$lib/tab-bar';
+  import { normalizeUserSummary, normalizeUserTitle, tabClasses, tabDotClasses, tabHoverTitle, tabIndicatorLabel, tabLabel, tabNameOverride, tabNumberClasses, tabSummaryOverride, tabSummaryTitle, tabTitle, USER_TITLE_MAX_LENGTH, WAITING_BADGE } from '$lib/tab-bar';
   import { CONTENT_LINES, TabSummarizer, type TabSummaryConfig } from '$lib/tab-summary';
   import { needsTargetConfig, parseSavedState, restorableTabs, SaveScheduler, serializeState, TAB_STATE_VERSION, type SavedChatTab, type SavedSide, type SavedTab } from '$lib/tab-state';
   import type { ChatAgent } from '$lib/chat';
   import { draftStorageKey, DRAFT_STORAGE_KEY, emptyDraftStore, hasDraft, loadDraftStore, newDraftId, pushClosedDraft, reconcileDrafts, saveDraftStore, serializeDraftStore, takeClosedDraft, withOpenDrafts, type DraftStore } from '$lib/chat/drafts';
   import type { TransferNote } from '$lib/chat/transfer';
+  import type { AgentState } from '$lib/chat/waiting';
   import { mergeLoadedSessionSummaries, preferUserNaming, toSavedSessionSummaries, withSavedSessionSummary, type SavedSessionSummary } from '$lib/chat/session-summaries';
 
   // launcher: 何を開くかを選ぶ画面 / chat: Claude Code と JSON でやりとりするチャット / terminal: xterm のシェル
   type TabKind = 'launcher' | 'chat' | 'terminal';
   // agent はチャットタブで起動するエージェント (ほかの種類のタブでは使わない)。
   // presetMessage はチャットタブの入力欄に最初から入れておく文字 (コマンドラインの --preset-message)
-  // waiting はチャットタブが権限確認や質問の返事を待っている間 (タブバーに印を出し、色を変える)
+  // agentState はチャットタブのエージェントの状態 (タブバーのインジケーターと色)。保存しない
   // resume / notes は別の接続先から移してきたチャットタブが、続きから始めるセッションの ID と最初に出す注記
   // side はタブの右に開いたサブターミナル (shellId は start_shell の ID、width は区画の幅)。開いているかはタブごと
   type SideInfo = { shellId: number; generation: number; cwd: string | null; width: number };
@@ -38,7 +39,7 @@
   // draftId はチャットタブの下書きの記録 (chat/drafts.ts) の ID。
   // attach は開き直したチャットタブが最初に繋ぐ永続セッションの ID。terminalAgent はターミナルタブが起動したもの (開き直す時に使う)
   // submitMessage は開いた後に自動で送る文字 (--submit)。開き直した時に二重に送らないよう、tabs.json には書かない
-  type TabInfo = { id: number; title: string; kind: TabKind; target: string; agent: ChatAgent; presetMessage?: string; submitMessage?: string; cwd?: string; waiting?: boolean; working?: boolean; resume?: string; attach?: string; notes?: TransferNote[]; model?: string; persistent?: boolean; side?: SideInfo; autoTitle?: string; userTitle?: string; summary?: string; userSummary?: string; terminalAgent?: Agent; draftId?: string };
+  type TabInfo = { id: number; title: string; kind: TabKind; target: string; agent: ChatAgent; presetMessage?: string; submitMessage?: string; cwd?: string; agentState?: AgentState; resume?: string; attach?: string; notes?: TransferNote[]; model?: string; persistent?: boolean; side?: SideInfo; autoTitle?: string; userTitle?: string; summary?: string; userSummary?: string; terminalAgent?: Agent; draftId?: string };
   // コマンドラインから開くよう求められたタブ (Rust の cli::TabRequest)
   type CliTabRequest = TabSpec & { message: string | null; submit: boolean; cwd: string | null; title: string | null; summary: string | null };
   // startPromise: start_shell が登録を終える前に close_shell を送ると空振りして孤児 PTY が残るため、閉じる時に待つ
@@ -434,12 +435,12 @@
   );
   // ほかのタブの名前や前面のタブが変わるとタブの幅が変わり、吹き出しが指す位置もずれるので、置き直すきっかけにする
   const tabBarLayoutKey = $derived(
-    [activeTabId, ...tabs.map((t) => `${t.id}:${tabNameOverride(t.userTitle, t.autoTitle) ?? t.title}:${t.waiting ? 1 : 0}:${t.working ? 1 : 0}`)].join('\u0000'),
+    [activeTabId, ...tabs.map((t) => `${t.id}:${tabNameOverride(t.userTitle, t.autoTitle) ?? t.title}:${t.agentState ?? ''}`)].join('\u0000'),
   );
   /** タブの説明 (前面のタブの title 属性)。利用者が付けた名前は省略されても読めるよう先頭に出す */
   function tabHoverText(tab: TabInfo, hasAvatar: boolean): string {
     const hover = tabHoverTitle(tab.title, tab.target, hasAvatar);
-    return tabTitle(tab.userTitle ? `${tab.userTitle}\n${hover}` : hover, tab.waiting ?? false);
+    return tabTitle(tab.userTitle ? `${tab.userTitle}\n${hover}` : hover, tab.agentState === 'needs-answer');
   }
   /**
    * 吹き出しの見出し。タブバーに出ている名前 (利用者の名前か LLM の名前) を先頭に、元の題 (接続先付き) を次の行に出す。
@@ -448,7 +449,7 @@
   function tabTooltipTitle(tab: TabInfo, hasAvatar: boolean): string {
     const hover = tabHoverTitle(tab.title, tab.target, hasAvatar);
     const name = tabNameOverride(tab.userTitle, tab.autoTitle);
-    return tabTitle(name && name !== hover ? `${name}\n${hover}` : hover, tab.waiting ?? false);
+    return tabTitle(name && name !== hover ? `${name}\n${hover}` : hover, tab.agentState === 'needs-answer');
   }
   function hideTabTooltip() {
     hoveredTab = null;
@@ -580,14 +581,9 @@
     });
   }
 
-  function setTabWaiting(id: number, waiting: boolean) {
+  function setTabAgentState(id: number, state: AgentState) {
     const tab = tabs.find((t) => t.id === id);
-    if (tab && (tab.waiting ?? false) !== waiting) tab.waiting = waiting;
-  }
-
-  function setTabWorking(id: number, working: boolean) {
-    const tab = tabs.find((t) => t.id === id);
-    if (tab && (tab.working ?? false) !== working) tab.working = working;
+    if (tab && tab.agentState !== state) tab.agentState = state;
   }
 
   // タブの並びや前面のタブ、開き直す時に使う項目が変わったら保存を予約する (返事待ちの印などは保存しない)
@@ -1060,6 +1056,18 @@
   />
 </svelte:head>
 
+<!-- 番号は、チャットタブのエージェントの状態を示す丸に載せる。番号の無いタブは丸だけ出す -->
+{#snippet tabIndicator(tab: TabInfo, index: number)}
+  {#if index < 9}
+    <span
+      class="shrink-0 {tabNumberClasses(tab.agentState)}"
+      aria-label={tabIndicatorLabel(tab.agentState) ? `Tab ${index + 1}, ${tabIndicatorLabel(tab.agentState)}` : undefined}
+    >{index + 1}</span>
+  {:else if tabDotClasses(tab.agentState)}
+    <span class="shrink-0 {tabDotClasses(tab.agentState)}" aria-label={tabIndicatorLabel(tab.agentState)}></span>
+  {/if}
+{/snippet}
+
 <div class="flex flex-col h-screen w-screen">
   <div class="flex items-stretch h-8 shrink-0 bg-[#141414] border-b border-[#333] text-xs select-none">
     <div class="flex flex-1 min-w-0 overflow-x-auto">
@@ -1068,7 +1076,7 @@
         <!-- ポインターの出入りは吹き出し (TabTooltip) を出すためだけで、操作は中のボタンが受ける -->
         <!-- svelte-ignore a11y_no_static_element_interactions -->
         <div
-          class="group flex items-center min-w-0 max-w-[200px] border-r border-[#333] cursor-default {tabClasses(tab.id === activeTabId, tab.waiting ?? false)}"
+          class="group flex items-center min-w-0 max-w-[200px] border-r border-[#333] cursor-default {tabClasses(tab.id === activeTabId, tab.agentState === 'needs-answer')}"
           style={tab.id === activeTabId ? `background-color: ${TERMINAL_BG_COLOR};` : ''}
           title={tab.id === activeTabId ? tabSummaryTitle(tabHoverText(tab, avatar !== undefined), summaryBarShown ? undefined : tabSummaryOverride(tab.userSummary, tab.summary)) : undefined}
           onmouseenter={(event) => (hoveredTab = { id: tab.id, element: event.currentTarget })}
@@ -1080,9 +1088,10 @@
           {#if renamingTabId === tab.id}
             <!-- タブ名の入力欄 (CYBERNEURA-DEV-1512)。キーはここで止め、タブや入力欄のショートカットに渡さない
                  (Cmd+1〜9 は window の capture で拾われるので、編集中も効く) -->
+            <span class="shrink-0 flex items-center ps-3">{@render tabIndicator(tab, index)}</span>
             <input
               type="text"
-              class="min-w-0 w-[160px] h-5 ms-2 me-1 px-1 rounded bg-[#1e1e1e] border border-[#555] text-[#e5e5e5] text-xs focus:outline-none focus:border-[#888]"
+              class="min-w-0 w-[160px] h-5 ms-1.5 me-1 px-1 rounded bg-[#1e1e1e] border border-[#555] text-[#e5e5e5] text-xs focus:outline-none focus:border-[#888]"
               aria-label="Tab name"
               placeholder="Automatic name"
               maxlength={USER_TITLE_MAX_LENGTH * 2}
@@ -1108,16 +1117,7 @@
             onclick={() => activateTab(tab.id)}
             ondblclick={() => startRenameTab(tab.id)}
           >
-            <!-- 番号は、チャットタブのエージェントが動いている間 (起動中と応答中) は黄色の丸に載せる
-                 (CYBERNEURA-DEV-1240)。番号の無いタブは丸だけ出す -->
-            {#if index < 9}
-              <span
-                class="shrink-0 {tabNumberClasses(tab.working ?? false)}"
-                aria-label={tab.working ? `Tab ${index + 1}, working` : undefined}
-              >{index + 1}</span>
-            {:else if tab.working}
-              <span class="shrink-0 {TAB_WORKING_DOT_CLASSES}" aria-label="Working"></span>
-            {/if}
+            {@render tabIndicator(tab, index)}
             {#if tab.kind === 'terminal'}
               <span class="shrink-0 font-mono text-[10px] text-[#666]">&gt;_</span>
             {/if}
@@ -1137,11 +1137,11 @@
             {:else if tabLabel(tab.title, tab.target, avatar !== undefined)}
               <span class="truncate">{tabLabel(tab.title, tab.target, avatar !== undefined)}</span>
             {/if}
-            {#if tab.waiting}
-              <!-- 返事待ちのバッヂ。文字色と同じ琥珀色の丸に、濃い文字。裏のタブでも目に入るよう、
+            {#if tab.agentState === 'needs-answer'}
+              <!-- 返事待ちのバッヂ。赤と緑の丸を色で見分けにくい時にも分かるよう、文字で示す。
                    タイトルの右に固定幅で置く (truncate の対象にしない) -->
               <span
-                class="shrink-0 inline-flex items-center justify-center w-3.5 h-3.5 rounded-full bg-[#e3b341] text-[#141414] text-[9px] font-bold leading-none"
+                class="shrink-0 inline-flex items-center justify-center w-3.5 h-3.5 rounded-full bg-[#e7000b] text-white text-[9px] font-bold leading-none"
                 aria-label="Waiting for your input"
               >{WAITING_BADGE}</span>
             {/if}
@@ -1224,8 +1224,7 @@
             generation={agentGeneration}
             allocateProcessId={() => nextAgentProcessId++}
             onTitleChange={(title) => setTabTitle(tab.id, title)}
-            onWaitingChange={(waiting) => setTabWaiting(tab.id, waiting)}
-            onWorkingChange={(working) => setTabWorking(tab.id, working)}
+            onAgentStateChange={(state) => setTabAgentState(tab.id, state)}
             onActivity={() => summarizer?.touch(tab.id)}
             onStateChange={() => {
               saver.schedule();
