@@ -293,13 +293,15 @@
  * 番号の文字は要素そのものに載っていて動かさない (丸だけを擬似要素にしているのはこのため)。
  * 丸の最小値 (scale 0.82 / opacity 0.7) は、濃い文字の番号が読める範囲に留めている
  */
-.tab-working-indicator {
+.tab-working-indicator,
+.tab-answer-indicator {
   position: relative;
   isolation: isolate;
 }
 
 .tab-working-indicator::before,
-.tab-working-indicator::after {
+.tab-working-indicator::after,
+.tab-answer-indicator::before {
   content: "";
   position: absolute;
   inset: 0;
@@ -345,6 +347,28 @@
   }
 }
 
+/*
+ * 返事待ちの赤い丸。黄色の丸の滑らかな脈と見分けられるよう、はっきり点滅させる。
+ * 周期は 1 秒 (光の点滅の発作を避ける目安の、1 秒に 3 回を超えない)
+ */
+.tab-answer-indicator::before {
+  background-color: #e7000b;
+  box-shadow: 0 0 6px 2px color-mix(in srgb, #e7000b 55%, transparent);
+  animation: tab-answer-blink 1s linear infinite;
+}
+
+@keyframes tab-answer-blink {
+  0%,
+  50%,
+  100% {
+    opacity: 1;
+  }
+  60%,
+  90% {
+    opacity: 0.15;
+  }
+}
+
 /* 動きを減らす設定の時は、従来どおり止まった丸だけを出す */
 @media (prefers-reduced-motion: reduce) {
   .tab-working-indicator::before {
@@ -356,5 +380,9 @@
   .tab-working-indicator::after {
     animation: none;
     display: none;
+  }
+
+  .tab-answer-indicator::before {
+    animation: none;
   }
 }

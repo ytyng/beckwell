@@ -1,7 +1,8 @@
+import type { AgentState } from '$lib/chat/waiting';
+
 // タブバーの見た目のうち、状態で変わる部分 (CYBERNEURA-DEV-1105)。
 //
-// 文字列を組み立てるだけの関数にしてあるのは、+page.svelte が Tauri に依存していて vitest で mount
-// できないため。タブの色は 3 段: 前面 / 裏 / 利用者の返事待ち。返事待ちは前面でも裏でも同じ琥珀色で、
+// 文字列を組み立てるだけの関数にしてあるのは、Tauri の IPC をモックしなくてもテストできるように。タブの色は 3 段: 前面 / 裏 / 利用者の返事待ち。返事待ちは前面でも裏でも同じ赤で、
 // 裏にあるタブが Allow / Deny を待っていることをタブバーで分かるようにする。
 
 /** 返事待ちのタブに出すバッヂの文字。`title` 属性の説明と対で使う */
@@ -12,11 +13,11 @@ export const WAITING_TITLE_SUFFIX = ' — waiting for your input';
  * タブ 1 つの文字色・背景のクラス。
  *
  * クラス名は完全な文字列で書く (Tailwind はソースを文字列で走査するので、`text-[${color}]` のように
- * 組み立てると CSS が生成されない)。琥珀色 `#e3b341` は +page.svelte のバッヂの背景と同じ値。
+ * 組み立てると CSS が生成されない)。琥珀色にしないのは、黄色の丸が「エージェントが動いている」の意味なので。
  */
 export function tabClasses(active: boolean, waiting: boolean): string {
   if (waiting) {
-    return active ? 'text-[#e3b341]' : 'text-[#e3b341] bg-[#2a2410] hover:bg-[#33300f]';
+    return active ? 'text-[#ff8a80]' : 'text-[#ff8a80] bg-[#331416] hover:bg-[#40191c]';
   }
   return active ? 'text-[#e5e5e5]' : 'text-[#8a8a8a] hover:text-[#c5c5c5] hover:bg-[#1d1d1d]';
 }
@@ -54,28 +55,42 @@ export function tabSummaryTitle(title: string, summary: string | undefined): str
   return summary ? `${title}\n\n${summary}` : title;
 }
 
-// タブの番号のインジケーター (CYBERNEURA-DEV-1240)。チャットタブのエージェントが動いている間 (起動中と応答中) は、
-// 番号を黄色の丸の上に載せる。以前はチャットタブのヘッダー右端の丸で出していたが、前面のタブの分しか見えず、
-// 場所も目に入りにくかった
+// タブの番号のインジケーター。チャットタブのエージェントの状態を、番号の背景の丸で示す:
+// 動いている間は黄色 (脈打つ)、返事待ちは赤 (点滅)、指示待ちは緑 (動かない)。
+// 動く丸は app.css が擬似要素で描く。番号の文字は動かさない (読みにくくなるため)
 
-// 黄色の丸は脈打つように動かす (CYBERNEURA-DEV-1485)。丸の拡大縮小・明滅と、外へ広がって消える輪は
-// app.css の `.tab-working-indicator` が擬似要素で描く。番号の文字は動かさない (読みにくくなるため)
-
-/** 動いている間の丸 (番号の背景と、番号の無いタブの丸) に付ける、アニメーションのクラス */
+/** 動いている間の丸のクラス (app.css) */
 export const TAB_WORKING_INDICATOR_CLASS = 'tab-working-indicator';
+/** 返事待ちの丸のクラス (app.css) */
+export const TAB_ANSWER_INDICATOR_CLASS = 'tab-answer-indicator';
 
-/**
- * タブの番号 (1〜9) のクラス。動いている間は黄色の丸に濃い文字、それ以外は従来の灰色の文字。
- * 丸の大きさは返事待ちのバッヂ (`w-3.5 h-3.5`) と揃える。丸そのものは `TAB_WORKING_INDICATOR_CLASS` が描く
- */
-export function tabNumberClasses(working: boolean): string {
-  return working
-    ? `${TAB_WORKING_INDICATOR_CLASS} inline-flex items-center justify-center w-3.5 h-3.5 text-[#141414] text-[9px] font-bold leading-none`
+// 返事待ちだけ白い文字にするのは、丸が消えかけて暗い背景が見えている間も読めるように
+const TAB_INDICATORS: Record<Exclude<AgentState, 'stopped'>, { circle: string; text: string; label: string }> = {
+  working: { circle: TAB_WORKING_INDICATOR_CLASS, text: 'text-[#141414]', label: 'working' },
+  'needs-answer': { circle: TAB_ANSWER_INDICATOR_CLASS, text: 'text-white', label: 'waiting for your answer' },
+  'needs-prompt': { circle: 'rounded-full bg-[#3fb950]', text: 'text-[#141414]', label: 'ready for your next prompt' },
+};
+
+const indicatorOf = (state: AgentState | undefined) => (state && state !== 'stopped' ? TAB_INDICATORS[state] : undefined);
+
+/** タブの番号 (1〜9) のクラス。丸を出さない時 (停止中、チャットタブ以外) は灰色の文字だけ */
+export function tabNumberClasses(state: AgentState | undefined): string {
+  const indicator = indicatorOf(state);
+  return indicator
+    ? `${indicator.circle} inline-flex items-center justify-center w-3.5 h-3.5 ${indicator.text} text-[9px] font-bold leading-none`
     : 'text-[10px] text-[#666]';
 }
 
-/** 番号の無いタブ (10 番目以降) で、動いている間だけ出す丸のクラス */
-export const TAB_WORKING_DOT_CLASSES = `${TAB_WORKING_INDICATOR_CLASS} w-2 h-2`;
+/** 番号の無いタブ (10 番目以降) に出す丸のクラス。出さない時は undefined */
+export function tabDotClasses(state: AgentState | undefined): string | undefined {
+  const indicator = indicatorOf(state);
+  return indicator && `${indicator.circle} w-2 h-2`;
+}
+
+/** 丸の意味の読み上げ用の文字。丸を出さない時は undefined */
+export function tabIndicatorLabel(state: AgentState | undefined): string | undefined {
+  return indicatorOf(state)?.label;
+}
 
 // 利用者が付けるタブ名 (CYBERNEURA-DEV-1512)。タブをダブルクリックすると名前を入力できる。
 // 利用者が付けた名前 (`TabInfo.userTitle`) は、LLM のタブ名 (`autoTitle`) やシェル・エージェントが付ける題 (`title`) より

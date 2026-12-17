@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { isWaitingForInput } from '$lib/chat/waiting';
+  import { agentState, isWaitingForInput, type AgentState } from '$lib/chat/waiting';
   import { shouldFollowBottom, type ScrollMetrics } from '$ai-chat/scroll.ts';
   import { chatSummaryText } from '$lib/tab-summary';
   import { onMount, onDestroy, tick, untrack } from 'svelte';
@@ -52,11 +52,8 @@
     onTitleChange: (title: string) => void;
     // 接続先のアバター (img の src)。会話の先頭に出す。無ければ出さない
     avatar?: string;
-    // 権限確認や質問の返事を待ち始めた / 待ち終えた時に呼ぶ (タブバーの印と色のため)
-    onWaitingChange?: (waiting: boolean) => void;
-    // エージェントが動き始めた / 止まった時に呼ぶ (起動中と応答中。返事待ちの間は除く)。
-    // タブバーの番号をインジケーターにするため (CYBERNEURA-DEV-1240。以前はヘッダー右端の丸で出していた)
-    onWorkingChange?: (working: boolean) => void;
+    // エージェントの状態が変わった時に呼ぶ (タブバーのインジケーターと色のため)
+    onAgentStateChange?: (state: AgentState) => void;
     // セッションの記録を別の接続先へ移した後に呼ぶ。ページがこのタブを、移した先で続きから始めるタブに入れ替える
     onMoveSession?: (move: { target: string; cwd: string; resume: string; notes: TransferNote[]; message: string; model: string }) => void;
     // 横にターミナルを開いているか。onToggleTerminal は開く (このタブの接続先と cwd で) か閉じる
@@ -79,7 +76,7 @@
     // セッションごとに覚えておいたタブ名と要約。続きから始めるセッションの一覧に出す
     sessionSummaries?: SavedSessionSummaries;
   };
-  let { active, target, avatar, agent, presetMessage, initialSubmit, initialCwd, initialResume, initialAttach, initialNotes, initialModel, persistent = false, generation, allocateProcessId, onTitleChange, onWaitingChange, onWorkingChange, onMoveSession, terminalOpen = false, onToggleTerminal, onActivity, onStateChange, summaryBar = false, summaryAvailable = false, onToggleSummaryBar, sessionSummaries }: Props = $props();
+  let { active, target, avatar, agent, presetMessage, initialSubmit, initialCwd, initialResume, initialAttach, initialNotes, initialModel, persistent = false, generation, allocateProcessId, onTitleChange, onAgentStateChange, onMoveSession, terminalOpen = false, onToggleTerminal, onActivity, onStateChange, summaryBar = false, summaryAvailable = false, onToggleSummaryBar, sessionSummaries }: Props = $props();
   const remote = target !== LOCAL_TARGET;
   const agentLabel = AGENT_LABELS[agent];
   // 起動するとエージェントが報告した一覧に置き換わる (Claude)
@@ -124,6 +121,8 @@
   let responded = $state(false);
   // agent_stop / agent_start の往復中。この間の再実行は、止める人のいないプロセスを作るので弾く
   let starting = $state(false);
+  // 新しいプロセスの agent_start の応答待ち。出力は応答より先に届くことがあるので、running を待たずに起動中とみなす
+  let launching = $state(false);
   let session = $state<SessionInfo | null>(null);
   let usage = $state<string | null>(null);
   // Claude Code の sandbox が有効か。分からない時 (リモートの接続先、Codex) は null で、何も出さない
@@ -166,13 +165,17 @@
   // ページに知らせてタブバーに印を出してもらう (裏のタブで待たれていても気づけるように)
   const waitingForInput = $derived(isWaitingForInput(items));
   const showActivity = $derived(busy && !waitingForInput);
+  const currentAgentState = $derived(agentState({
+    // 永続セッションの終わりの知らせから agent_exit までは、running でも返事を届ける先が無い
+    alive: (running || launching) && !persistentEnded,
+    canReconnect,
+    ready,
+    responded,
+    busy,
+    waitingForInput,
+  }));
   $effect(() => {
-    onWaitingChange?.(waitingForInput);
-  });
-  // 起動中 (running だが ready でない) と応答中。返事待ちの間は `!` のバッヂの方を出すので外す
-  const working = $derived(showActivity || (running && !ready));
-  $effect(() => {
-    onWorkingChange?.(working);
+    onAgentStateChange?.(currentAgentState);
   });
   // ストリーミングの差分のたびには呼ばない (項目の数と応答待ちの切り替わりだけを見る)。
   // 送るのは静かになってからなので、応答の終わりで busy が下りた時に最後の状態が送られる
@@ -419,6 +422,7 @@
       runningSessions = [];
       processId = allocateProcessId();
       const id = processId;
+      launching = true;
       items = [];
       followBottom = true;
       session = null;
@@ -485,6 +489,7 @@
       note(String(e), 'error');
     } finally {
       starting = false;
+      launching = false;
     }
   }
 
@@ -1327,6 +1332,7 @@
         if (event.payload.id !== processId) return;
         exitedId = event.payload.id;
         running = false;
+        launching = false;
         ready = false;
         busy = false;
         const code = event.payload.code;
