@@ -210,3 +210,93 @@ describe('chat tab state', () => {
     expect(state()).toBe('stopped');
   });
 });
+
+describe('background tasks in the chat tab', () => {
+  const tasks = (list: unknown[]) => line({ type: 'system', subtype: 'background_tasks_changed', tasks: list });
+  const shell = { task_id: 'b1', task_type: 'local_bash', description: 'Sleep 8 seconds', start_time: 0 };
+
+  it('shows the running background tasks under the input after the turn ends, and hides them when they finish', async () => {
+    mountChat();
+    await vi.waitFor(() => expect(ipc.started).toBe(1));
+    firstOutput();
+
+    tasks([shell]);
+    line({ duration_api_ms: 1, type: 'result', subtype: 'success', result: 'OK', num_turns: 1 });
+    expect(find('[data-annotate="background-tasks"]')?.textContent).toContain('1 background task');
+
+    tasks([]);
+    expect(find('[data-annotate="background-tasks"]')).toBeNull();
+  });
+
+  it('forgets the tasks of the previous process on Restart', async () => {
+    let next = 0;
+    mountChat({ allocateProcessId: () => ++next });
+    await vi.waitFor(() => expect(ipc.started).toBe(1));
+    firstOutput();
+    tasks([shell]);
+    expect(find('[data-annotate="background-tasks"]')).toBeTruthy();
+
+    (find('[aria-label="More actions"]') as HTMLButtonElement).click();
+    flushSync();
+    (Array.from(target.querySelectorAll('[role="menuitem"]')).find((b) => b.textContent?.trim() === 'Restart') as HTMLButtonElement).click();
+    await vi.waitFor(() => expect(ipc.started).toBe(2));
+
+    expect(find('[data-annotate="background-tasks"]')).toBeNull();
+  });
+
+  it('keeps the tasks when only the connection to a persistent session is lost, and forgets them when it ends', async () => {
+    mountChat(persistent);
+    await vi.waitFor(() => expect(ipc.started).toBe(1));
+    tasks([shell]);
+    line({ type: 'beckwell_live' });
+
+    exit();
+    expect(find('[data-annotate="background-tasks"]')?.textContent).toContain('1 background task');
+
+    unmount(mounted.pop()!);
+    mountChat(persistent);
+    await vi.waitFor(() => expect(ipc.started).toBe(2));
+    tasks([shell]);
+    line({ type: 'beckwell_live' });
+    line({ type: 'beckwell_session_ended' });
+    exit();
+    expect(find('[data-annotate="background-tasks"]')).toBeNull();
+  });
+
+  it('keeps the tasks when reconnecting to the same persistent session fails before the replay', async () => {
+    mountChat(persistent);
+    await vi.waitFor(() => expect(ipc.started).toBe(1));
+    tasks([shell]);
+    line({ type: 'beckwell_live' });
+    exit();
+
+    (find('[aria-label="Reconnect"]') as HTMLButtonElement).click();
+    await vi.waitFor(() => expect(ipc.started).toBe(2));
+    expect(find('[data-annotate="background-tasks"]')).toBeTruthy();
+    exit();
+
+    expect(find('[data-annotate="background-tasks"]')?.textContent).toContain('1 background task');
+  });
+
+  it('forgets the tasks when the persistent session is ended with End', async () => {
+    mountChat(persistent);
+    await vi.waitFor(() => expect(ipc.started).toBe(1));
+    tasks([shell]);
+    line({ type: 'beckwell_live' });
+
+    (find('[aria-label="End"]') as HTMLButtonElement).click();
+
+    await vi.waitFor(() => expect(find('[data-annotate="background-tasks"]')).toBeNull());
+  });
+
+  it('forgets the tasks when the process exits', async () => {
+    mountChat();
+    await vi.waitFor(() => expect(ipc.started).toBe(1));
+    firstOutput();
+    tasks([shell]);
+
+    exit();
+
+    expect(find('[data-annotate="background-tasks"]')).toBeNull();
+  });
+});

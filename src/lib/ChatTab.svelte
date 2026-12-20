@@ -15,6 +15,7 @@
   import { addInputTab, initialInputTabs, inputTabsDraft, MAX_INPUT_TABS, switchInputTab, type InputTabs } from '$lib/chat/input-tabs';
   import QuestionCard from '$lib/chat/QuestionCard.svelte';
   import MessageQueue from '$lib/chat/MessageQueue.svelte';
+  import BackgroundTasks from '$lib/chat/BackgroundTasks.svelte';
   import SessionPicker from '$lib/chat/SessionPicker.svelte';
   import type { SavedSessionSummaries } from '$lib/chat/session-summaries';
   import ChatMenu from '$lib/chat/ChatMenu.svelte';
@@ -26,7 +27,7 @@
   import { openUrl } from '@tauri-apps/plugin-opener';
   import { commandCompletions, isCommandPrefix, isResumeCommand, matchesCommand, withAppCommands } from '$lib/chat/slash-commands';
   import { attachmentMarker, extensionForMime, imageFiles, isImagePath, quotePath } from '$lib/chat/attachments';
-  import type { ChatHost, ChatProtocol, Item, ModelChoice, NoteLevel, PermissionDecision, PermissionItem, QuestionItem, RemoteControlState, SessionInfo, SessionSummary, SlashCommand } from '$ai-chat/types.ts';
+  import type { BackgroundTask, ChatHost, ChatProtocol, Item, ModelChoice, NoteLevel, PermissionDecision, PermissionItem, QuestionItem, RemoteControlState, SessionInfo, SessionSummary, SlashCommand } from '$ai-chat/types.ts';
 
   type Props = {
     active: boolean;
@@ -133,6 +134,8 @@
   let remoteControl = $state<RemoteControlState | null>(null);
   // Claude Code の権限のモード (plan のバッヂに使う)
   let permissionMode = $state<string | null>(null);
+  // バックグラウンドで動いているタスク (Claude)。プロセスごとのものなので、起動し直した時と終わった時に消す
+  let backgroundTasks = $state<BackgroundTask[]>([]);
   // 行っている途中のアプリ側のコマンド (/plan など) の数。この間に送った指示は列に積み、済んでから送る
   // (/plan の前に、plan のつもりの指示を前のモードで送らない)
   let commandsRunning = $state(0);
@@ -345,6 +348,7 @@
         if (value) persistentFresh = false;
       },
       setPermissionMode: (value) => current() && (permissionMode = value),
+      setBackgroundTasks: (value) => current() && (backgroundTasks = value),
       // リモートの接続先の設定ファイルは書けない (/sandbox は表示だけにする)
       ...(remote
         ? {}
@@ -404,6 +408,9 @@
       }
       if (destroyed) return;
       const nextPersistentId = persistent ? (attach ?? crypto.randomUUID()) : null;
+      // 同じ永続セッションへの繋ぎ直し。タスクは接続先で動き続けているので、再生で置き換わるまで最後の一覧を残す
+      // (繋げずに終わっても消さない。一覧が空でなければ記録にタスクのイベントがあり、再生で必ず送り直される)
+      const sameSession = attach !== null && attach === persistentId && !persistentEnded;
       if (persistentId && persistentId !== nextPersistentId && !persistentEnded) {
         const previous = persistentId;
         // Remote Control を繋いだものは、他の端末で使っているかもしれないので残す (End と一覧の ✕ では終わらせる)
@@ -435,6 +442,7 @@
       commands = withAppCommands([]);
       remoteControl = null;
       permissionMode = null;
+      if (!sameSession) backgroundTasks = [];
       // 前のプロセスのコマンドは、終わっても数えない (dispatch が processId で見分ける)
       commandsRunning = 0;
       processResume = resume;
@@ -526,6 +534,8 @@
       }
       if ((await stopPersistent(id)) !== null) {
         persistentId = null;
+        // agent_stop で止めたプロセスには agent_exit が届かないので、ここで消す
+        backgroundTasks = [];
         note(`ended the persistent session ${id.slice(0, 8)}`);
       }
     } finally {
@@ -1358,6 +1368,8 @@
         } else {
           note(`disconnected from ${target} (code ${code ?? 'unknown'}). The session keeps running there. Press Reconnect to continue.`, 'error');
         }
+        // 永続セッションが切れただけなら、タスクは接続先で動き続けているので最後の一覧を残す (繋ぎ直すと再生で置き換わる)
+        if (!persistent || persistentEnded) backgroundTasks = [];
       }),
     );
 
@@ -1776,6 +1788,10 @@
       ><ChatActionIcon name="send" /></button>
     {/if}
   </div>
+
+  {#if backgroundTasks.length > 0}
+    <BackgroundTasks tasks={backgroundTasks} onClose={focusInput} />
+  {/if}
 </div>
 
 <style>
