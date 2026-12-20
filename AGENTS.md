@@ -61,7 +61,7 @@ pgrep -P "$(pgrep -f target/debug/beckwell | head -1)"  # アプリの子プロ�
 
 利用者の `Beckwell.app` が動いている時、System Events はプロセス名を大文字小文字を区別せずに照合するので、`process "beckwell"` は利用者のアプリと取り違える。`first process whose unix id is <PID>` で指しても、`window 1` などを変数に入れると名前の参照に戻って失敗する。画面は `screencapture -l <ウィンドウ ID>` で撮る。
 
-キー入力は前面のアプリに届くので、利用者が別のアプリを使っていると外れる。前面に出すと、利用者が打っている文字がこちらのウィンドウに入るので、利用者が作業中の時は前面に出さず、触って確かめてもらう。WebView の中のボタンは、System Events の `click at {x, y}` (ウィンドウの位置 + スクリーンショットの座標 / 2) か、`entire contents of window 1` から `class of e is button and name of e is "Submit"` のように名前で探して `click e` すれば、前面に出さずに押せる。
+キー入力は前面のアプリに届くので、利用者が別のアプリを使っていると外れる。前面に出すと、利用者が打っている文字がこちらのウィンドウに入るので、利用者が作業中の時は前面に出さず、触って確かめてもらう。WebView の中のボタンは、`entire contents of window 1` から `class of e is button and name of e is "Submit"` のように名前で探して `click e` すれば、前面に出さずに押せる。System Events の `click at {x, y}` は画面の位置を押すので、そこに利用者のウィンドウが重なっていればそちらを押す。使う時は、アプリを前面に出して前面のアプリの PID が自分のものかを確かめてから押し、すぐに戻す。ウィンドウの位置は `CGWindowListCopyWindowInfo` の bounds から取る (System Events の `position of window 1` は `first process whose unix id is` で指すと取れず、空の値で座標を計算すると別のウィンドウを押す)。座標は「ウィンドウの位置 + スクリーンショットの座標 / 倍率」。
 
 アプリは起動しただけで前面に出る (`open -g` で起動しても、フロントの `show()` で前面になる)。利用者が作業中に起動する時は、直後に `osascript -e 'tell application "System Events" to set frontmost of (first process whose unix id is <利用者のアプリの PID>) to true'` で戻す。前面のアプリの PID は、起動する前に `lsappinfo info -only pid "$(lsappinfo front)" | grep -oE '^ *"?pid"? *= *[0-9]+' | grep -oE '[0-9]+' | head -1` で控える (macOS 27.0 では、ほかの項目を `[ NULL ]` にした複数行の中に `pid = 123` と出る。行頭の `pid` の項目だけを拾うのは、項目が埋まった出力にはバージョンやパスなど PID 以外の数字があるため。取れた値を表示して確かめてから使う)。起動済みのインスタンスへコマンドラインで要求を渡した時 (`open -n ... --args`、symlink 経由の `beckwell`。引数なしの `beckwell` も) も前面に出るので、同じように戻す。
 
