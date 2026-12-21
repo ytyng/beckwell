@@ -1,0 +1,232 @@
+// @vitest-environment jsdom
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { tabDrag } from './tab-drag';
+
+// 幅 100 のタブを 3 つ並べたバー (x: 0〜300、y: 0〜32)。jsdom は配置をしないので矩形を差し替える
+function rect(left: number, width: number): DOMRect {
+  return { left, right: left + width, top: 0, bottom: 32, width, height: 32, x: left, y: 0, toJSON: () => ({}) } as DOMRect;
+}
+
+function setup() {
+  const bar = document.createElement('div');
+  bar.getBoundingClientRect = () => rect(0, 300);
+  const captured = new Set<number>();
+  bar.setPointerCapture = (id: number) => void captured.add(id);
+  bar.releasePointerCapture = (id: number) => void captured.delete(id);
+  bar.hasPointerCapture = (id: number) => captured.has(id);
+  const items = [1, 2, 3].map((id, index) => {
+    const item = document.createElement('div');
+    item.dataset.tabId = String(id);
+    item.getBoundingClientRect = () => rect(index * 100, 100);
+    const close = document.createElement('button');
+    close.dataset.tabNoDrag = '';
+    item.append(document.createElement('button'), close);
+    bar.append(item);
+    return item;
+  });
+  document.body.append(bar);
+  const onMove = vi.fn();
+  const onStart = vi.fn();
+  const onEnd = vi.fn();
+  const action = tabDrag(bar, { onMove, onStart, onEnd });
+  const pointer = (type: string, target: EventTarget, x: number, buttons = 1) =>
+    target.dispatchEvent(new PointerEvent(type, { bubbles: true, button: 0, buttons, isPrimary: true, pointerId: 1, clientX: x, clientY: 10 }));
+  return { bar, items, onMove, onStart, onEnd, action, pointer, captured };
+}
+
+describe('tabDrag', () => {
+  let ctx: ReturnType<typeof setup>;
+  beforeEach(() => {
+    ctx = setup();
+  });
+  afterEach(() => {
+    ctx.action.destroy?.();
+    ctx.bar.remove();
+  });
+
+  it('moves the dragged tab after the tab whose right half it is released on', () => {
+    // Arrange
+    const { items, onMove, onStart, pointer } = ctx;
+
+    // Act
+    pointer('pointerdown', items[0].firstChild!, 50);
+    pointer('pointermove', window, 200);
+    pointer('pointermove', window, 280);
+    const marked = items[2].dataset.tabDrop === 'after';
+    pointer('pointerup', window, 280, 0);
+
+    // Assert
+    expect(onStart).toHaveBeenCalledTimes(1);
+    expect(ctx.onEnd).toHaveBeenCalledTimes(1);
+    expect(marked).toBe(true);
+    expect(onMove).toHaveBeenCalledWith(1, 3, false);
+    expect(items.some((item) => 'tabDrop' in item.dataset || 'tabDragging' in item.dataset)).toBe(false);
+    expect(ctx.captured.size).toBe(0);
+  });
+
+  it('moves before the tab whose left half it is released on', () => {
+    // Arrange
+    const { items, onMove, pointer } = ctx;
+
+    // Act
+    pointer('pointerdown', items[2], 250);
+    pointer('pointermove', window, 120);
+    pointer('pointerup', window, 120, 0);
+
+    // Assert
+    expect(onMove).toHaveBeenCalledWith(3, 2, true);
+  });
+
+  it('treats a move under the threshold as a click (no capture, no move)', () => {
+    // Arrange
+    const { items, onMove, onStart, pointer } = ctx;
+
+    // Act
+    pointer('pointerdown', items[0], 50);
+    pointer('pointermove', window, 53);
+    pointer('pointerup', window, 53, 0);
+
+    // Assert
+    expect(onStart).not.toHaveBeenCalled();
+    expect(ctx.onEnd).not.toHaveBeenCalled();
+    expect(onMove).not.toHaveBeenCalled();
+    expect(ctx.captured.size).toBe(0);
+  });
+
+  it('does not start from the close button', () => {
+    // Arrange
+    const { items, onMove, pointer } = ctx;
+
+    // Act
+    pointer('pointerdown', items[0].lastChild!, 90);
+    pointer('pointermove', window, 250);
+    pointer('pointerup', window, 250, 0);
+
+    // Assert
+    expect(onMove).not.toHaveBeenCalled();
+  });
+
+  it('cancels on Escape, stops every Escape until release from reaching other handlers, and keeps the capture', () => {
+    // Arrange
+    const { items, onMove, pointer } = ctx;
+    const later = vi.fn();
+    window.addEventListener('keydown', later);
+    pointer('pointerdown', items[0], 50);
+    pointer('pointermove', window, 250);
+
+    // Act
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+    const capturedAfterEscape = ctx.captured.size;
+    pointer('pointermove', window, 280);
+    const markedAfterEscape = items.some((item) => 'tabDrop' in item.dataset);
+    pointer('pointerup', window, 280, 0);
+
+    // Assert
+    window.removeEventListener('keydown', later);
+    expect(later).not.toHaveBeenCalled();
+    expect(capturedAfterEscape).toBe(1);
+    expect(markedAfterEscape).toBe(false);
+    expect(onMove).not.toHaveBeenCalled();
+    expect(ctx.onEnd).toHaveBeenCalledTimes(1);
+    expect(ctx.captured.size).toBe(0);
+  });
+
+  it('lets Escape through again once the button is released', () => {
+    // Arrange
+    const { items, pointer } = ctx;
+    const later = vi.fn();
+    pointer('pointerdown', items[0], 50);
+    pointer('pointermove', window, 250);
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+    pointer('pointerup', window, 250, 0);
+    window.addEventListener('keydown', later);
+
+    // Act
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+
+    // Assert
+    window.removeEventListener('keydown', later);
+    expect(later).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    ['window blur', (bar: HTMLElement) => window.dispatchEvent(new Event('blur'))],
+    ['pointercancel', () => window.dispatchEvent(new PointerEvent('pointercancel', { pointerId: 1 }))],
+    ['lost pointer capture', (bar: HTMLElement) => bar.dispatchEvent(new PointerEvent('lostpointercapture', { pointerId: 1 }))],
+  ])('ends the drag on %s without moving, clearing the marks and the capture', (_name, end) => {
+    // Arrange
+    const { bar, items, onMove, onEnd, pointer } = ctx;
+    pointer('pointerdown', items[0], 50);
+    pointer('pointermove', window, 250);
+
+    // Act
+    end(bar);
+    pointer('pointerup', window, 250, 0);
+
+    // Assert
+    expect(onEnd).toHaveBeenCalledTimes(1);
+    expect(onMove).not.toHaveBeenCalled();
+    expect(items.some((item) => 'tabDrop' in item.dataset || 'tabDragging' in item.dataset)).toBe(false);
+    expect(ctx.captured.size).toBe(0);
+  });
+
+  it('decides the target where the button is released, even if tabs changed after the last move', () => {
+    // Arrange
+    const { bar, items, onMove, pointer } = ctx;
+    pointer('pointerdown', items[0], 50);
+    pointer('pointermove', window, 280);
+    const added = document.createElement('div');
+    added.dataset.tabId = '4';
+    added.getBoundingClientRect = () => rect(300, 100);
+    bar.append(added);
+    bar.getBoundingClientRect = () => rect(0, 400);
+
+    // Act
+    pointer('pointerup', window, 380, 0);
+
+    // Assert
+    expect(onMove).toHaveBeenCalledWith(1, 4, false);
+  });
+
+  it('does not move when only the release happens outside the bar', () => {
+    // Arrange
+    const { items, onMove, pointer } = ctx;
+    pointer('pointerdown', items[0], 50);
+    pointer('pointermove', window, 250);
+
+    // Act
+    pointer('pointerup', window, 450, 0);
+
+    // Assert
+    expect(onMove).not.toHaveBeenCalled();
+  });
+
+  it('drops after the last remaining tab when the marked tab was closed under the pointer', () => {
+    // Arrange
+    const { items, onMove, pointer } = ctx;
+    pointer('pointerdown', items[0], 50);
+    pointer('pointermove', window, 280);
+
+    // Act
+    items[2].remove();
+    pointer('pointerup', window, 280, 0);
+
+    // Assert
+    expect(onMove).toHaveBeenCalledWith(1, 2, false);
+  });
+
+  it('does not move when released outside the bar', () => {
+    // Arrange
+    const { items, onMove, pointer } = ctx;
+    pointer('pointerdown', items[0], 50);
+    pointer('pointermove', window, 250);
+
+    // Act
+    pointer('pointermove', window, 400);
+    pointer('pointerup', window, 400, 0);
+
+    // Assert
+    expect(onMove).not.toHaveBeenCalled();
+  });
+});

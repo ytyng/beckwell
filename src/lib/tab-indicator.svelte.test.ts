@@ -10,10 +10,13 @@ const ipc = vi.hoisted(() => ({
   listeners: new Map<string, Set<(event: { payload: unknown }) => void>>(),
   start: null as Promise<{ cwd: null }> | null,
   started: 0,
+  restoreTabs: false,
+  saved: [] as string[],
+  aceFocus: 0,
 }));
 
 vi.mock('@tauri-apps/api/core', () => ({
-  async invoke(cmd: string) {
+  async invoke(cmd: string, args?: { state?: string }) {
     switch (cmd) {
       case 'reset_shells':
         return { nextTabId: 1, generation: 1 };
@@ -22,7 +25,10 @@ vi.mock('@tauri-apps/api/core', () => ({
       case 'get_targets':
         return { targets: [], error: null };
       case 'get_startup_settings':
-        return { tab: null, restoreTabs: false };
+        return { tab: null, restoreTabs: ipc.restoreTabs };
+      case 'tab_state_save':
+        ipc.saved.push(args!.state!);
+        return null;
       case 'take_cli_requests':
         return [];
       case 'session_summaries_load':
@@ -55,7 +61,7 @@ vi.mock('ace-builds', () => {
     createEditSession: () => session,
     edit: () => ({
       session, getSession: () => session, getValue: () => '', setReadOnly: noop, setTheme: noop, setKeyboardHandler: noop,
-      setOptions: noop, setSession: noop, setValue: noop, focus: noop, destroy: noop,
+      setOptions: noop, setSession: noop, setValue: noop, focus: () => void ipc.aceFocus++, destroy: noop,
       renderer: { setScrollMargin: noop }, commands: { addCommand: noop },
     }),
   };
@@ -81,6 +87,9 @@ afterEach(async () => {
   ipc.listeners.clear();
   ipc.start = null;
   ipc.started = 0;
+  ipc.restoreTabs = false;
+  ipc.saved = [];
+  ipc.aceFocus = 0;
 });
 
 function emit(name: string, payload: unknown) {
@@ -133,6 +142,193 @@ describe('tab bar', () => {
 
     expect(find('[aria-label="Tab name"]')).toBeTruthy();
     expect(find('.tab-answer-indicator')).toBeTruthy();
+  });
+});
+
+describe('tab reorder', () => {
+  it('reorders the tab bar when a tab is dragged before another', async () => {
+    // Arrange
+    mounted.push(mount(Page, { target }));
+    await vi.waitFor(() => expect(find('[data-tab-id]')).toBeTruthy());
+    emit('menu_action', 'new_tab');
+    await vi.waitFor(() => expect(target.querySelectorAll('[data-tab-id]').length).toBe(2));
+    const items = () => Array.from(target.querySelectorAll<HTMLElement>('[data-tab-id]'));
+    const [first, second] = items();
+    const bar = first.parentElement!;
+    const box = (left: number, width: number) => ({ left, right: left + width, top: 0, bottom: 32, width, height: 32 }) as DOMRect;
+    bar.getBoundingClientRect = () => box(0, 400);
+    first.getBoundingClientRect = () => box(0, 100);
+    second.getBoundingClientRect = () => box(100, 100);
+    // タブの中身 (チャットタブと新規タブの画面) の DOM は、並べ替えても動かさない (動くと WebKit がフォーカスとスクロール位置を捨てる)
+    const contentOrder = () => Array.from(find('[data-annotate="tab-content"]')!.children);
+    const contentBefore = contentOrder();
+    bar.setPointerCapture = () => {};
+    bar.hasPointerCapture = () => false;
+    const pointer = (type: string, at: EventTarget, x: number, buttons = 1) =>
+      at.dispatchEvent(new PointerEvent(type, { bubbles: true, button: 0, buttons, isPrimary: true, pointerId: 1, clientX: x, clientY: 10 }));
+
+    // Act
+    pointer('pointerdown', second.querySelector('button')!, 150);
+    pointer('pointermove', window, 20);
+    pointer('pointerup', window, 20, 0);
+    flushSync();
+
+    // Assert
+    expect(items().map((item) => item.dataset.tabId)).toEqual([second.dataset.tabId, first.dataset.tabId]);
+    expect(contentOrder()).toEqual(contentBefore);
+  });
+});
+
+describe('tab bar focus', () => {
+  async function twoTabs() {
+    mounted.push(mount(Page, { target }));
+    await vi.waitFor(() => expect(find('[data-tab-id]')).toBeTruthy());
+    emit('menu_action', 'new_tab');
+    await vi.waitFor(() => expect(target.querySelectorAll('[data-tab-id]').length).toBe(2));
+    return Array.from(target.querySelectorAll<HTMLElement>('[data-tab-id]'));
+  }
+
+  it.each([
+    ['the body (WebKit)', () => (document.activeElement as HTMLElement | null)?.blur()],
+    ['the pressed tab button (Chromium)', (chat: HTMLElement) => chat.querySelector('button')!.focus()],
+  ])('puts the focus back into the front tab after a drag when pressing the tab moved it to %s', async (_name, moveFocus) => {
+    // Arrange
+    const [chat] = await twoTabs();
+    chat.querySelector('button')!.click();
+    flushSync();
+    const bar = chat.parentElement!;
+    const box = (left: number, width: number) => ({ left, right: left + width, top: 0, bottom: 32, width, height: 32 }) as DOMRect;
+    bar.getBoundingClientRect = () => box(0, 400);
+    bar.setPointerCapture = () => {};
+    bar.hasPointerCapture = () => false;
+    const pointer = (type: string, at: EventTarget, x: number, buttons = 1) =>
+      at.dispatchEvent(new PointerEvent(type, { bubbles: true, button: 0, buttons, isPrimary: true, pointerId: 1, clientX: x, clientY: 10 }));
+    pointer('pointerdown', chat.querySelector('button')!, 20);
+    moveFocus(chat);
+    const focusesBefore = ipc.aceFocus;
+
+    // Act
+    pointer('pointermove', window, 300);
+    pointer('pointerup', window, 450, 0);
+
+    // Assert
+    expect(ipc.aceFocus).toBe(focusesBefore + 1);
+  });
+
+  it('leaves the focus alone after a drag when it is somewhere other than the tab bar or the body', async () => {
+    // Arrange
+    const [chat] = await twoTabs();
+    const elsewhere = document.createElement('textarea');
+    document.body.append(elsewhere);
+    const bar = chat.parentElement!;
+    const box = (left: number, width: number) => ({ left, right: left + width, top: 0, bottom: 32, width, height: 32 }) as DOMRect;
+    bar.getBoundingClientRect = () => box(0, 400);
+    bar.setPointerCapture = () => {};
+    bar.hasPointerCapture = () => false;
+    const pointer = (type: string, at: EventTarget, x: number, buttons = 1) =>
+      at.dispatchEvent(new PointerEvent(type, { bubbles: true, button: 0, buttons, isPrimary: true, pointerId: 1, clientX: x, clientY: 10 }));
+    pointer('pointerdown', chat.querySelector('button')!, 20);
+    elsewhere.focus();
+    const focusesBefore = ipc.aceFocus;
+
+    // Act
+    pointer('pointermove', window, 300);
+    pointer('pointerup', window, 450, 0);
+
+    // Assert
+    const focusedAfter = document.activeElement;
+    elsewhere.remove();
+    expect(focusedAfter).toBe(elsewhere);
+    expect(ipc.aceFocus).toBe(focusesBefore);
+  });
+
+  it('puts the focus back into the front tab when the tab being renamed is itself dragged (its name input already lost focus)', async () => {
+    // Arrange
+    const [chat] = await twoTabs();
+    chat.querySelector('button')!.click();
+    flushSync();
+    chat.querySelector('button')!.dispatchEvent(new MouseEvent('dblclick', { bubbles: true }));
+    flushSync();
+    const input = find('[aria-label="Tab name"]') as HTMLInputElement;
+    input.blur();
+    flushSync();
+    const bar = chat.parentElement!;
+    const box = (left: number, width: number) => ({ left, right: left + width, top: 0, bottom: 32, width, height: 32 }) as DOMRect;
+    bar.getBoundingClientRect = () => box(0, 400);
+    bar.setPointerCapture = () => {};
+    bar.hasPointerCapture = () => false;
+    const focusesBefore = ipc.aceFocus;
+    const pointer = (type: string, at: EventTarget, x: number, buttons = 1) =>
+      at.dispatchEvent(new PointerEvent(type, { bubbles: true, button: 0, buttons, isPrimary: true, pointerId: 1, clientX: x, clientY: 10 }));
+
+    // Act
+    pointer('pointerdown', chat, 20);
+    pointer('pointermove', window, 300);
+    pointer('pointerup', window, 450, 0);
+
+    // Assert
+    expect(ipc.aceFocus).toBe(focusesBefore + 1);
+  });
+
+  it('commits the tab name being edited when another tab starts to be dragged', async () => {
+    // Arrange
+    const [chat, launcher] = await twoTabs();
+    chat.querySelector('button')!.dispatchEvent(new MouseEvent('dblclick', { bubbles: true }));
+    flushSync();
+    const input = find('[aria-label="Tab name"]') as HTMLInputElement;
+    input.value = 'Renamed';
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+    flushSync();
+    const bar = chat.parentElement!;
+    const box = (left: number, width: number) => ({ left, right: left + width, top: 0, bottom: 32, width, height: 32 }) as DOMRect;
+    bar.getBoundingClientRect = () => box(0, 400);
+    bar.setPointerCapture = () => {};
+    bar.hasPointerCapture = () => false;
+    const pointer = (type: string, at: EventTarget, x: number, buttons = 1) =>
+      at.dispatchEvent(new PointerEvent(type, { bubbles: true, button: 0, buttons, isPrimary: true, pointerId: 1, clientX: x, clientY: 10 }));
+
+    // Act
+    pointer('pointerdown', launcher.querySelector('button')!, 150);
+    pointer('pointermove', window, 300);
+    flushSync();
+
+    // Assert
+    pointer('pointerup', window, 450, 0);
+    expect(find('[aria-label="Tab name"]')).toBeNull();
+    expect(chat.textContent).toContain('Renamed');
+  });
+});
+
+describe('tab reorder saving', () => {
+  it('writes the new order at once instead of waiting for the usual delay', async () => {
+    // Arrange
+    ipc.restoreTabs = true;
+    mounted.push(mount(Page, { target }));
+    await vi.waitFor(() => expect(find('[data-tab-id]')).toBeTruthy());
+    emit('menu_action', 'new_tab');
+    await vi.waitFor(() => expect(target.querySelectorAll('[data-tab-id]').length).toBe(2));
+    // 開いた時に予約された保存 (1 秒後) を済ませてから並べ替える
+    await new Promise((resolve) => setTimeout(resolve, 1_200));
+    const savedBefore = ipc.saved.length;
+    const [first, second] = Array.from(target.querySelectorAll<HTMLElement>('[data-tab-id]'));
+    const bar = first.parentElement!;
+    const box = (left: number, width: number) => ({ left, right: left + width, top: 0, bottom: 32, width, height: 32 }) as DOMRect;
+    bar.getBoundingClientRect = () => box(0, 400);
+    first.getBoundingClientRect = () => box(0, 100);
+    second.getBoundingClientRect = () => box(100, 100);
+    bar.setPointerCapture = () => {};
+    bar.hasPointerCapture = () => false;
+    const pointer = (type: string, at: EventTarget, x: number, buttons = 1) =>
+      at.dispatchEvent(new PointerEvent(type, { bubbles: true, button: 0, buttons, isPrimary: true, pointerId: 1, clientX: x, clientY: 10 }));
+
+    // Act
+    pointer('pointerdown', second.querySelector('button')!, 150);
+    pointer('pointermove', window, 20);
+    pointer('pointerup', window, 20, 0);
+
+    // Assert
+    await vi.waitFor(() => expect(ipc.saved.length).toBe(savedBefore + 1), { timeout: 400 });
+    expect(JSON.parse(ipc.saved.at(-1)!).tabs.map((tab: { kind: string }) => tab.kind)).toEqual(['launcher', 'chat']);
   });
 });
 

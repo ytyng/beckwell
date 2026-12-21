@@ -15,6 +15,8 @@
   import AboutModal from '$lib/AboutModal.svelte';
   import CloseTabConfirm from '$lib/CloseTabConfirm.svelte';
   import TabTooltip from '$lib/TabTooltip.svelte';
+  import { tabDrag } from '$lib/tab-drag';
+  import { moveTab } from '$lib/tab-order';
   import { CHAT_AGENTS, DEFAULT_TAB_SPEC, isChatAgent, LOCAL_TARGET, normalizeTabSpec, type Agent, type TabSpec, type TargetInfo } from '$lib/tab-spec';
   import { normalizeUserSummary, normalizeUserTitle, tabClasses, tabDotClasses, tabHoverTitle, tabIndicatorLabel, tabLabel, tabNameOverride, tabNumberClasses, tabSummaryOverride, tabSummaryTitle, tabTitle, USER_TITLE_MAX_LENGTH, WAITING_BADGE } from '$lib/tab-bar';
   import { CONTENT_LINES, TabSummarizer, type TabSummaryConfig } from '$lib/tab-summary';
@@ -58,6 +60,10 @@
   let idleEditorSession: any;
 
   let tabs = $state<TabInfo[]>([]);
+  // タブの中身 (チャットタブ・新規タブの画面・サブターミナル) を置く順。タブバーの並びではなく ID の順にする。
+  // 並べ替えで要素が DOM の中を動くと、WebKit は入力欄のフォーカスと会話のスクロール位置を捨てる。
+  // 新しいタブの ID は常に最大なので、足しても既にある要素は動かない
+  const contentTabs = $derived([...tabs].sort((a, b) => a.id - b.id));
   /// Settings 画面 (アプリのメニューの Settings…、Cmd+,。CYBERNEURA-DEV-1302)
   let showSettings = $state(false);
   let showAbout = $state(false);
@@ -84,6 +90,7 @@
   const terminalResources = new Map<number, TerminalResources>();
   // チャットタブのコンポーネント (ファイルのドロップを渡す先)
   const chatTabs: Record<number, ChatTab | undefined> = {};
+  const newTabs: Record<number, NewTab | undefined> = {};
   const unlisteners: UnlistenFn[] = [];
   // タブ名と要約の自動生成。設定で有効な時だけ作る (起動時に 1 回読む)
   let summaryConfig = $state<TabSummaryConfig | null>(null);
@@ -428,8 +435,10 @@
   // 前面のタブには出さない (要約は前面のタブを見ていれば分かる。前面のタブは従来の title 属性の説明)。
   // 名前の入力欄を出している間も出さない
   let hoveredTab = $state<{ id: number; element: HTMLElement } | null>(null);
+  // タブをドラッグしている間は吹き出しを出さない (キャプチャ中もほかのタブに mouseenter が届くことがある)
+  let tabDragging = $state(false);
   const tooltipTab = $derived(
-    hoveredTab && hoveredTab.id !== activeTabId && hoveredTab.id !== renamingTabId
+    hoveredTab && !tabDragging && hoveredTab.id !== activeTabId && hoveredTab.id !== renamingTabId
       ? tabs.find((t) => t.id === hoveredTab!.id)
       : undefined,
   );
@@ -453,6 +462,23 @@
   }
   function hideTabTooltip() {
     hoveredTab = null;
+  }
+  // 名前の編集中にドラッグが始まったら確定する (Chromium は押したボタンへフォーカスを移さず blur しないことがあり、
+  // 編集中のタブが並べ替えで DOM の中を動くと、WebKit は blur を出さずにフォーカスだけ失う)
+  function startTabDrag() {
+    tabDragging = true;
+    hoveredTab = null;
+    finishRenameTab(true);
+  }
+
+  // タブを押すとフォーカスが外れる (WebKit は body へ、Chromium = Windows の WebView2 は押したボタンへ)。クリックなら
+  // タブが前面になって入力欄が取り返すが、ドラッグでは前面にならないので、前面のタブの入力欄へ移す
+  // (そのままだと打った文字が消え、Esc がチャットタブにタブの外のキーとして無視される)
+  function endTabDrag() {
+    tabDragging = false;
+    const focused = document.activeElement;
+    const lost = focused === null || focused === document.body || (focused instanceof HTMLElement && focused.closest('[data-tab-id]') !== null);
+    if (lost && activeTabId !== null && !closeConfirm && !showSettings && !showAbout) focusTabInput(activeTabId);
   }
 
   function startRenameTab(id: number) {
@@ -480,11 +506,18 @@
       }
     }
     // 編集の前に使っていたタブの入力欄へ戻す (フォーカスが body に落ちると、キーがどのタブにも届かない)
-    if (restoreFocus && id === activeTabId) {
-      if (tab?.kind === 'chat') chatTabs[id]?.focusInput();
-      else if (tab?.kind === 'terminal') editor?.focus();
-    }
+    if (restoreFocus && id === activeTabId) focusTabInput(id);
   }
+
+  // 前面のタブの入力欄 (チャットタブの入力欄、新規タブの画面、ターミナルの入力エリア) へフォーカスを移す。
+  // 前面になったばかりのタブはまだ隠れていてフォーカスできないが、その時はタブ自身が前面になった時にフォーカスする
+  function focusTabInput(id: number) {
+    const tab = tabs.find((t) => t.id === id);
+    if (tab?.kind === 'chat') chatTabs[id]?.focusInput();
+    else if (tab?.kind === 'launcher') newTabs[id]?.focus();
+    else if (tab?.kind === 'terminal') editor?.focus();
+  }
+
 
   // 続きから始めるセッションの一覧にも、利用者が付けた名前と指定した要約をすぐ出す (要約の生成を待たない。
   // tabSummary が無効でも出す)。指定した要約が無ければ、覚えている要約を残す。名前が無く要約だけの時は空の名前で書く
@@ -773,6 +806,7 @@
     const resources = terminalResources.get(id);
     terminalResources.delete(id);
     delete chatTabs[id];
+    delete newTabs[id];
 
     if (activeTabId === id) {
       const neighbor = tabs[Math.min(index, tabs.length - 1)];
@@ -782,6 +816,14 @@
     resources?.terminal.dispose();
     resources?.editorSession.destroy();
     syncOpenDrafts();
+  }
+
+  // タブバーのドラッグ。並べ替えは続けて起きないので、間引かずにすぐ保存する
+  function reorderTab(sourceId: number, targetId: number, before: boolean) {
+    const moved = moveTab(tabs, sourceId, targetId, before);
+    if (!moved) return;
+    tabs = moved;
+    void saver.flush();
   }
 
   function activateRelativeTab(offset: number) {
@@ -1070,13 +1112,14 @@
 
 <div class="flex flex-col h-screen w-screen">
   <div class="flex items-stretch h-8 shrink-0 bg-[#141414] border-b border-[#333] text-xs select-none">
-    <div class="flex flex-1 min-w-0 overflow-x-auto">
+    <div class="flex flex-1 min-w-0 overflow-x-auto" use:tabDrag={{ onMove: reorderTab, onStart: startTabDrag, onEnd: endTabDrag }}>
       {#each tabs as tab, index (tab.id)}
         {@const avatar = avatarOf(tab)}
         <!-- ポインターの出入りは吹き出し (TabTooltip) を出すためだけで、操作は中のボタンが受ける -->
         <!-- svelte-ignore a11y_no_static_element_interactions -->
         <div
-          class="group flex items-center min-w-0 max-w-[200px] border-r border-[#333] cursor-default {tabClasses(tab.id === activeTabId, tab.agentState === 'needs-answer')}"
+          class="group relative touch-none flex items-center min-w-0 max-w-[200px] border-r border-[#333] cursor-default {tabClasses(tab.id === activeTabId, tab.agentState === 'needs-answer')}"
+          data-tab-id={tab.id}
           style={tab.id === activeTabId ? `background-color: ${TERMINAL_BG_COLOR};` : ''}
           title={tab.id === activeTabId ? tabSummaryTitle(tabHoverText(tab, avatar !== undefined), summaryBarShown ? undefined : tabSummaryOverride(tab.userSummary, tab.summary)) : undefined}
           onmouseenter={(event) => (hoveredTab = { id: tab.id, element: event.currentTarget })}
@@ -1091,6 +1134,7 @@
             <span class="shrink-0 flex items-center ps-3">{@render tabIndicator(tab, index)}</span>
             <input
               type="text"
+              data-tab-no-drag
               class="min-w-0 w-[160px] h-5 ms-1.5 me-1 px-1 rounded bg-[#1e1e1e] border border-[#555] text-[#e5e5e5] text-xs focus:outline-none focus:border-[#888]"
               aria-label="Tab name"
               placeholder="Automatic name"
@@ -1151,6 +1195,7 @@
             type="button"
             class="shrink-0 w-5 h-5 me-1 rounded text-[#777] hover:bg-[#333] hover:text-[#ddd] {tab.id === activeTabId ? '' : 'opacity-0 group-hover:opacity-100'}"
             aria-label="Close tab"
+            data-tab-no-drag
             onclick={() => requestCloseTab(tab.id)}
           >×</button>
         </div>
@@ -1188,7 +1233,7 @@
        前面のタブの種類で入力エリアを出し入れすると、裏にあるターミナルの cols / rows が変わってしまう。
        重ねる側に z-index が要るのは、ACE のガター (z-index: 4) が上に透けて出るため -->
   <div class="flex flex-1 min-h-0">
-    <div class="relative flex flex-col flex-1 min-w-0" bind:this={mainElement}>
+    <div class="relative flex flex-col flex-1 min-w-0" bind:this={mainElement} data-annotate="tab-content">
       <div class="relative flex-1 overflow-hidden" style="background-color: {TERMINAL_BG_COLOR};" bind:this={terminalHost}></div>
       <div class="h-[100px] shrink-0 border-t border-[#444]" bind:this={editorElement}></div>
       {#if activeTab?.kind === 'terminal' && !activeTab.side}
@@ -1203,9 +1248,9 @@
           data-annotate="open-side-terminal"
         ><TerminalIcon /></button>
       {/if}
-      {#each tabs as tab (tab.id)}
+      {#each contentTabs as tab (tab.id)}
         {#if tab.kind === 'launcher'}
-          <NewTab active={tab.id === activeTabId} onOpen={(spec) => openTab(spec, tab.id, takeDraftFor(spec))} />
+          <NewTab bind:this={newTabs[tab.id]} active={tab.id === activeTabId} onOpen={(spec) => openTab(spec, tab.id, takeDraftFor(spec))} />
         {:else if tab.kind === 'chat'}
           <ChatTab
             bind:this={chatTabs[tab.id]}
@@ -1263,7 +1308,7 @@
       style:width="{activeTab?.side?.width ?? 0}px"
       style:max-width="calc(100% - 320px)"
     >
-      {#each tabs as tab (tab.id)}
+      {#each contentTabs as tab (tab.id)}
         {#if tab.side}
           <div
             class="absolute inset-y-0 left-0"
