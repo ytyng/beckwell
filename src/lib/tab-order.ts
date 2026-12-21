@@ -1,6 +1,6 @@
-// タブの並べ替え (タブバーのドラッグ)
+// Reordering tabs (dragging in the tab bar)
 
-/** source を target の前 (before) か後ろへ移した新しい並び。どちらかが無い・並びが変わらない時は null */
+/** The new order with source moved before (before) or after target. null if either is missing or the order does not change */
 export function moveTab<T extends { id: number }>(tabs: readonly T[], sourceId: number, targetId: number, before: boolean): T[] | null {
   if (sourceId === targetId) return null;
   const source = tabs.find((tab) => tab.id === sourceId);

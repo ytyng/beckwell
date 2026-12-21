@@ -1,23 +1,23 @@
 <script lang="ts">
-  // チャットタブのヘッダー右端 (活動の印の左) の ⋮ メニュー。
-  // 要約バーの表示の切り替え、モデルの切り替え、Restart を入れる (ヘッダーに並べていた
-  // モデルの選択欄と Restart のボタンはここへ移した。ヘッダーが埋まって cwd 欄が縮むため)。
-  // 状態は親のものなので、ここでは書き換えずにコールバックで頼む
+  // The ⋮ menu at the right end of the chat tab header (left of the activity indicator).
+  // Holds the summary bar toggle, model switching, and Restart (the model selector and Restart button
+  // that used to sit in the header were moved here, because a crowded header squeezed the cwd field).
+  // The state belongs to the parent, so it is not changed here; requests go through callbacks
   import type { ModelChoice } from '$ai-chat/types.ts';
 
   type Props = {
-    // エージェントが選べるモデル。空ならモデルの項目は出さない (Codex)
+    // Models the agent can choose. If empty, the model items are not shown (Codex)
     models: ModelChoice[];
-    // 選んでいるモデル。空は既定のモデル。一覧に無い値でも、選んでいるものとして出す (次の起動で --model に渡る)
+    // The selected model. Empty means the default model. Shown as selected even if it is not in the list (it is passed to --model on the next start)
     model: string;
     onModelChange: (model: string) => void;
     modelDisabled?: boolean;
-    // 要約バー (タブバーの下の欄) を出しているか。summaryAvailable が false (config.yaml の tabSummary が無効) なら
-    // 項目は出すが押せない (何を有効にすれば使えるかが分かるように)
+    // Whether the summary bar (the strip below the tab bar) is shown. If summaryAvailable is false (tabSummary disabled in config.yaml),
+    // the item is shown but cannot be pressed (so it is clear what needs enabling to use it)
     summaryBar: boolean;
     summaryAvailable: boolean;
     onToggleSummaryBar: () => void;
-    // Restart / Start の項目。showRestart が false の時 (永続セッションに繋ぎ直せる間) は出さない
+    // The Restart / Start item. Not shown when showRestart is false (while the persistent session can be reconnected)
     showRestart: boolean;
     restartLabel: string;
     restartTitle?: string;
@@ -45,30 +45,30 @@
   let panel = $state<HTMLElement | null>(null);
   const unlistedModel = $derived(model !== '' && !models.some((choice) => choice.value === model));
 
-  // 押せる項目 (キーで移る先)
+  // Items that can be pressed (targets of key navigation)
   function enabledItems(): HTMLButtonElement[] {
     return Array.from(panel?.querySelectorAll<HTMLButtonElement>('button:not(:disabled)') ?? []);
   }
 
-  // 開いたら最初の項目にフォーカスを移す (ネイティブの select と同じく、キーだけで選べるように)
+  // When opened, move focus to the first item (like a native select, so it can be operated with keys alone)
   $effect(() => {
     if (open) enabledItems()[0]?.focus();
   });
 
-  // 閉じる。キーで閉じた時と項目を選んだ時は ⋮ のボタンへフォーカスを戻す (項目が消えてフォーカスが body に落ちないように)。
-  // 外を押して閉じた時は戻さない (押した先へ移るのを邪魔しない)
+  // Close. When closed by key or by choosing an item, return focus to the ⋮ button (so focus does not fall to body when the items disappear).
+  // When closed by clicking outside, do not return it (do not get in the way of moving to what was clicked)
   function close(restoreFocus: boolean) {
     open = false;
     if (restoreFocus) trigger?.focus();
   }
 
-  // 項目を選んだら閉じる。切り替えの要求は親に頼む (ここでは状態を持たない)
+  // Close once an item is chosen. The switch is requested from the parent (no state is held here)
   function choose(action: () => void) {
     close(true);
     action();
   }
 
-  // メニューの外を押したら閉じる (mousedown で見る。click だと、外のボタンが押されてから閉じる)
+  // Close when clicking outside the menu (watched on mousedown; with click, it would close only after the outside button was pressed)
   function onWindowMouseDown(event: MouseEvent) {
     if (open && root && !root.contains(event.target as Node)) close(false);
   }
@@ -80,7 +80,7 @@
     }
   }
 
-  // 上下の矢印 (と Home / End) で項目を移る。端で折り返す
+  // Move between items with the up/down arrows (and Home / End). Wraps around at the ends
   function onPanelKeyDown(event: KeyboardEvent) {
     const items = enabledItems();
     if (items.length === 0) return;
@@ -95,7 +95,7 @@
     items[next].focus();
   }
 
-  // Tab などでフォーカスがメニューの外へ出たら閉じる (開いたまま裏に残さない)
+  // Close when focus leaves the menu, e.g. with Tab (do not leave it open in the background)
   function onFocusOut(event: FocusEvent) {
     if (open && root && !(event.relatedTarget instanceof Node && root.contains(event.relatedTarget))) open = false;
   }
@@ -155,7 +155,7 @@
           </button>
         {/each}
         {#if unlistedModel}
-          <!-- 一覧に無いモデルを選んでいる時 (別のタブから移してきた等)。選んでいることが見えるように出す -->
+          <!-- When a model not in the list is selected (e.g. carried over from another tab). Shown so the selection is visible -->
           <button type="button" class={itemClass} role="menuitemradio" aria-checked="true" disabled={modelDisabled} onclick={() => close(true)}>
             <span class="shrink-0 w-4 text-center" aria-hidden="true">✓</span>
             <span>{model}</span>

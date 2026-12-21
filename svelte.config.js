@@ -12,7 +12,7 @@ const config = {
     adapter: adapter({
       fallback: "index.html",
     }),
-    // チャットのエンジン (git submodule)
+    // The chat engine (git submodule)
     alias: {
       "$ai-chat": "vendor/beckwell-ai-chat/src",
     },

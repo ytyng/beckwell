@@ -1,5 +1,5 @@
-// タブバーのタブをポインターのドラッグで並べ替える (Svelte の action)。
-// HTML の drag and drop を使わないのは、ファイルのドロップを Tauri の WebView (onDragDropEvent) に受け取らせ続けるため
+// Reorder the tabs in the tab bar by dragging with the pointer (a Svelte action).
+// HTML drag and drop is not used so that file drops keep being received by Tauri's WebView (onDragDropEvent)
 import type { ActionReturn } from 'svelte/action';
 
 const DRAG_THRESHOLD = 5;
@@ -7,24 +7,24 @@ const SCROLL_EDGE = 24;
 const SCROLL_STEP = 8;
 
 export type TabDragOptions = {
-  /** 離した時。source を target の前 (before) か後ろへ移す */
+  /** On release. Move source before (before) or after target */
   onMove: (sourceId: number, targetId: number, before: boolean) => void;
-  /** しきい値を超えてドラッグが始まった時 */
+  /** When a drag starts after crossing the threshold */
   onStart?: () => void;
-  /** 始まったドラッグが終わった時 (並べ替えた時も、取り消した時も) */
+  /** When a started drag ends (whether it reordered or was cancelled) */
   onEnd?: () => void;
 };
 
 type DropTarget = { item: HTMLElement; before: boolean };
 
-/** バーの中の `[data-tab-id]` をドラッグの対象にする。`[data-tab-no-drag]` の中 (× のボタン、名前の入力欄) からは始めない */
+/** Make `[data-tab-id]` in the bar the drag targets. Do not start from inside `[data-tab-no-drag]` (the × button, the name input box) */
 export function tabDrag(bar: HTMLElement, initial: TabDragOptions): ActionReturn<TabDragOptions> {
   let options = initial;
   let drag: { item: HTMLElement; pointerId: number; x: number; y: number; started: boolean; cancelled: boolean } | undefined;
   let target: DropTarget | undefined;
   let scrollFrame = 0;
 
-  // 印はクラスではなく data 属性で付ける (Svelte はタブの状態が変わるたびに class を書き直し、足したクラスを消す)
+  // Mark with a data attribute rather than a class (Svelte rewrites class whenever a tab's state changes and removes added classes)
   function markTarget(next?: DropTarget) {
     if (target?.item === next?.item && target?.before === next?.before) return;
     if (target) delete target.item.dataset.tabDrop;
@@ -77,7 +77,7 @@ export function tabDrag(bar: HTMLElement, initial: TabDragOptions): ActionReturn
     drag = { item, pointerId: event.pointerId, x: event.clientX, y: event.clientY, started: false, cancelled: false };
   }
 
-  // キャプチャはしきい値を超えてから始める (それまでのクリックとダブルクリックはタブのボタンに届く)
+  // Start the capture only after crossing the threshold (clicks and double-clicks before that reach the tab's button)
   function onPointerMove(event: PointerEvent) {
     if (!drag || event.pointerId !== drag.pointerId) return;
     if ((event.buttons & 1) === 0) {
@@ -98,7 +98,7 @@ export function tabDrag(bar: HTMLElement, initial: TabDragOptions): ActionReturn
   function onPointerUp(event: PointerEvent) {
     if (!drag || event.pointerId !== drag.pointerId) return;
     const source = drag.item;
-    // 挿入先は離した位置で決め直す (最後の pointermove の後にタブが増減していることがある)
+    // Decide the insertion point again from the release position (tabs may have been added or removed after the last pointermove)
     const drop = drag.started && !drag.cancelled ? targetAt(event.clientX, event.clientY) : undefined;
     finish();
     if (drop) options.onMove(Number(source.dataset.tabId), Number(drop.item.dataset.tabId), drop.before);
@@ -112,8 +112,8 @@ export function tabDrag(bar: HTMLElement, initial: TabDragOptions): ActionReturn
     if (event.pointerId === drag?.pointerId) finish();
   }
 
-  // 離すまでの Esc は全部 capture で拾って止める (取り消した後も。チャットタブの Esc は応答を止めるため、そこへ届かせない)。
-  // 離すまでキャプチャは残し、離した時に元のタブのクリックにならないようにする
+  // Catch and stop every Esc with capture until release (even after cancelling. Esc in a chat tab stops the response, so do not let it reach there).
+  // Keep the capture until release, so that the release does not become a click on the original tab
   function onKeyDown(event: KeyboardEvent) {
     if (event.key !== 'Escape' || !drag?.started) return;
     event.preventDefault();

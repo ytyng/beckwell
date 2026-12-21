@@ -1,6 +1,6 @@
-// 入力欄に貼り付け / ドロップされた画像の扱い。ファイルは Rust が tmp に置き、入力欄にはそのパスの印を入れる
+// Handling of images pasted / dropped into the input field. Rust puts the file in tmp, and the input field gets a marker with that path
 
-// Claude Code の Read が画像として読める形式 (Rust 側の IMAGE_EXTENSIONS と同じ)
+// Formats that Claude Code's Read can read as images (same as IMAGE_EXTENSIONS on the Rust side)
 const IMAGE_EXTENSIONS = new Set(['png', 'jpg', 'jpeg', 'gif', 'webp']);
 const MIME_EXTENSIONS: Record<string, string> = { 'image/png': 'png', 'image/jpeg': 'jpg', 'image/gif': 'gif', 'image/webp': 'webp' };
 
@@ -10,22 +10,22 @@ export function isImagePath(path: string): boolean {
   return dot > 0 && IMAGE_EXTENSIONS.has(name.slice(dot + 1).toLowerCase());
 }
 
-// 貼り付けられた画像の MIME から拡張子。扱えない形式は null
+// Extension from the MIME type of a pasted image. null for unsupported formats
 export function extensionForMime(mime: string): string | null {
   return MIME_EXTENSIONS[mime.toLowerCase()] ?? null;
 }
 
-// 入力欄に入れる、添付した画像の印
+// Marker for an attached image, inserted into the input field
 export function attachmentMarker(path: string): string {
   return `[@${path}]`;
 }
 
-// ドロップされたパスをそのまま入力欄に足す時の形 (空白を含むパスは引用符で囲む)
+// Form used when adding a dropped path as-is to the input field (paths containing spaces are quoted)
 export function quotePath(path: string): string {
   return path.includes(' ') ? `"${path}"` : path;
 }
 
-// クリップボードの中の画像ファイル (無ければ空)
+// Image files on the clipboard (empty if none)
 export function imageFiles(data: DataTransfer | null): File[] {
   if (!data) return [];
   const files: File[] = [];

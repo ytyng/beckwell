@@ -1,10 +1,10 @@
-// 永続セッション (接続先で切り離して動かしている Claude) の一覧の解釈 (Rust の persistent_sessions が返す文字列を読む)
+// Parsing of the list of persistent sessions (Claude running detached on the connection target) (reads the string returned by Rust's persistent_sessions)
 import { userText } from '$ai-chat/claude-sessions.ts';
 
-// updatedAt は秒 (分からなければ null)。title は最初のメッセージ (まだ送っていなければ空)
+// updatedAt is in seconds (null if unknown). title is the first message (empty if nothing has been sent yet)
 export type PersistentSummary = { id: string; title: string; cwd: string; updatedAt: number | null };
 
-// 「@@persistent <ID> <更新時刻>」「@@cwd <ディレクトリ>」の後に、最初の利用者のメッセージの行 (あれば) が続く
+// "@@persistent <ID> <update time>" and "@@cwd <directory>" are followed by the line of the user's first message (if any)
 export function parsePersistentSessions(output: string): PersistentSummary[] {
   const sessions: PersistentSummary[] = [];
   for (const line of output.split('\n')) {
@@ -24,7 +24,7 @@ export function parsePersistentSessions(output: string): PersistentSummary[] {
     try {
       current.title = userText(JSON.parse(line).message?.content) ?? '';
     } catch {
-      // 解釈できない行は題にしない
+      // Do not use unparsable lines as the title
     }
   }
   return sessions;

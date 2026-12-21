@@ -1,7 +1,7 @@
-// バックグラウンドで動いているタスク (Claude Code の run_in_background の Bash やサブエージェント) の表示
+// Display of tasks running in the background (Claude Code's run_in_background Bash commands and subagents)
 import type { BackgroundTask } from '$ai-chat/types.ts';
 
-// Claude Code の task_type → 種類の名前 (単数, 複数)。知らない値は task
+// Claude Code's task_type → kind name (singular, plural). Unknown values become task
 const KINDS: Record<string, [string, string]> = {
   local_bash: ['shell', 'shells'],
   local_agent: ['agent', 'agents'],
@@ -18,12 +18,12 @@ function count(n: number, [one, many]: [string, string]): string {
   return `${n} ${n === 1 ? one : many}`;
 }
 
-// 例: "3 background tasks"
+// Example: "3 background tasks"
 export function backgroundTasksLabel(tasks: BackgroundTask[]): string {
   return count(tasks.length, ['background task', 'background tasks']);
 }
 
-// 種類ごとの数。現れた順に並べる (例: "2 shells, 1 agent")
+// Count per kind, in order of appearance (example: "2 shells, 1 agent")
 export function backgroundTasksBreakdown(tasks: BackgroundTask[]): string {
   const counts = new Map<[string, string], number>();
   for (const task of tasks) {
@@ -33,7 +33,7 @@ export function backgroundTasksBreakdown(tasks: BackgroundTask[]): string {
   return [...counts].map(([kind, n]) => count(n, kind)).join(', ');
 }
 
-// 動いている時間 (ミリ秒)。例: "8s"、"2m 05s"、"1h 03m"。開始時刻が分からなければ空
+// Running time (milliseconds). Examples: "8s", "2m 05s", "1h 03m". Empty if the start time is unknown
 export function formatRunningTime(startedAt: number | null, now: number): string {
   if (startedAt === null) return '';
   const seconds = Math.max(0, Math.floor((now - startedAt) / 1000));

@@ -13,7 +13,7 @@ const SESSIONS: SessionSummary[] = [
 
 function mountPicker(options: { disabled?: boolean; summaries?: SavedSessionSummaries } = {}) {
   const target = document.createElement('div');
-  // フォーカスは、文書に繋がっている要素にしか移せない
+  // Focus can only move to elements attached to the document
   document.body.appendChild(target);
   const handlers = { onResume: vi.fn(), onLeave: vi.fn() };
   const props = $state({ sessions: SESSIONS, summaries: options.summaries, disabled: options.disabled ?? false, ...handlers });
@@ -66,7 +66,7 @@ describe('SessionPicker.svelte', () => {
     expect(titles()).toEqual(['タブの復元を追加する']);
     expect(target.querySelector('[data-annotate="past-sessions-count"]')?.textContent).toBe('1/3');
 
-    // Act: 消すと全部に戻る
+    // Act: clearing it brings everything back
     type('');
 
     // Assert
@@ -166,7 +166,7 @@ describe('SessionPicker.svelte', () => {
     type('o');
     press('Enter');
 
-    // Assert: 選択は先頭に戻っている
+    // Assert: the selection is back at the top
     expect(current()).toBe(0);
     expect(handlers.onResume).toHaveBeenCalledExactlyOnceWith('dead1234-0000-4000-8000-000000000001');
     destroy();
@@ -176,7 +176,7 @@ describe('SessionPicker.svelte', () => {
     // Arrange
     const { input, current, destroy } = mountPicker();
 
-    // Assert: 起動時に出る一覧で、先頭が選ばれて見えない
+    // Assert: in the list shown at startup, the first row does not look selected
     expect(current()).toBe(-1);
 
     // Act
@@ -196,7 +196,7 @@ describe('SessionPicker.svelte', () => {
   });
 
   it('brings the selected row into view, so that Enter never resumes a row that is not shown', () => {
-    // Arrange: jsdom は配置を計算しないので、一覧が 100px、行が 30px ずつ並んでいることにする
+    // Arrange: jsdom does not compute layout, so pretend the list is 100px and rows are laid out 30px each
     const { target, input, rows, type, press, destroy } = mountPicker();
     const list = target.querySelector('.overflow-y-auto') as HTMLDivElement;
     const rect = (top: number, height: number) => ({ top, bottom: top + height }) as DOMRect;
@@ -204,21 +204,21 @@ describe('SessionPicker.svelte', () => {
     rows().forEach((row, index) => (row.getBoundingClientRect = () => rect(index * 30 - list.scrollTop, 30)));
     list.scrollTop = 60;
 
-    // Act: 下へスクロールしてから欄に入る (選んでいるのは、上に隠れた先頭の行)
+    // Act: scroll down, then enter the field (the selected row is the first one, hidden above)
     input.focus();
     flushSync();
 
     // Assert
     expect(list.scrollTop).toBe(0);
 
-    // Act: 4 行目は無いので 3 行目まで。3 行目の下端 (90px) は 100px に収まっている
+    // Act: there is no 4th row, so up to the 3rd. The bottom of the 3rd row (90px) fits within 100px
     press('ArrowDown');
     press('ArrowDown');
 
     // Assert
     expect(list.scrollTop).toBe(0);
 
-    // Act: 一覧が 50px しか無ければ、3 行目の下端まで送る
+    // Act: if the list is only 50px, scroll to the bottom of the 3rd row
     list.getBoundingClientRect = () => rect(0, 50);
     press('ArrowUp');
     press('ArrowDown');
@@ -226,7 +226,7 @@ describe('SessionPicker.svelte', () => {
     // Assert
     expect(list.scrollTop).toBe(40);
 
-    // Act: 絞り込みを変えると、選択と一緒に先頭へ戻る
+    // Act: changing the filter goes back to the top, along with the selection
     type('o');
 
     // Assert
@@ -264,7 +264,7 @@ describe('SessionPicker.svelte', () => {
   it('clears the filter with Escape first, then hands the focus back, without letting the key out', () => {
     // Arrange
     const { input, titles, type, press, handlers, destroy } = mountPicker();
-    // チャットタブは window で Esc を受ける (Svelte はイベントをマウント先でまとめて受けるので、それより外で確かめる)
+    // The chat tab receives Esc on window (Svelte handles events together at the mount target, so check outside of that)
     const outside = vi.fn();
     window.addEventListener('keydown', outside);
     type('login');
@@ -379,7 +379,7 @@ describe('SessionPicker.svelte', () => {
     type('復元');
     press('ArrowDown');
 
-    // Act: 上の行のセッションに、絞り込みの語を含む要約が届く
+    // Act: a summary containing the filter word arrives for the session in the row above
     props.summaries = new Map([['dead1234-0000-4000-8000-000000000001', { title: '復元の調査', summary: '', updatedAt: 1 }]]);
     flushSync();
     press('Enter');

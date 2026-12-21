@@ -1,35 +1,38 @@
-//! About の画面 (`AboutModal.svelte`) に出すバージョンとビルド日時 (CYBERNEURA-DEV-1460)。
+//! The version and build date shown on the About screen (`AboutModal.svelte`)
+//! (CYBERNEURA-DEV-1460).
 //!
-//! macOS 標準の About パネルは `Version X (Y)` の 1 行しか出せず、ビルド日時の 2 行目を置けないので、
-//! アプリのメニューの About はフロントの画面を開く。
+//! The standard macOS About panel can only show a single `Version X (Y)` line and has no room for a
+//! second line with the build date, so About in the app menu opens the frontend's screen instead.
 
 use serde::Serialize;
 
-/// このバイナリをビルドした日時 (Unix 秒、UTC)。build.rs が埋め込む
+/// When this binary was built (Unix seconds, UTC). Embedded by build.rs
 const BUILT_AT: &str = env!("BECKWELL_BUILT_AT");
 
-/// [`BUILT_AT`] を数値で。ページが表示するマシンのローカル時刻に変換する
+/// [`BUILT_AT`] as a number. The page converts it to the local time of the machine showing it
 pub fn built_at() -> i64 {
     BUILT_AT.parse().unwrap_or_default()
 }
 
-/// `epoch` の時点でのローカルのタイムゾーンの、システムの tzdata にある略称 (`JST`、`PDT`。文字の略称が無い
-/// 地域では `+04` のような数字)。
+/// The abbreviation in the system tzdata for the local time zone at `epoch` (`JST`, `PDT`; a number
+/// such as `+04` in regions that have no letter abbreviation).
 ///
-/// WebView の `Intl` には聞かない。`Intl` は表示言語でよく使う略称しか持たず、英語表示の Mac (Asia/Tokyo) では
-/// `GMT+9` になる。
+/// Not asked of the WebView's `Intl`. `Intl` only knows the abbreviations commonly used in the
+/// display language, so on a Mac set to English (Asia/Tokyo) it gives `GMT+9`.
 #[cfg(unix)]
 pub fn zone_abbreviation(epoch: i64) -> Option<String> {
     let time = epoch as libc::time_t;
-    // SAFETY: `tm` は全ビット 0 が正しい値になる素のデータで、`localtime_r` はそこへ書くだけ
+    // SAFETY: `tm` is plain data for which all-zero bits are a valid value, and `localtime_r` only
+    // writes to it
     let mut tm: libc::tm = unsafe { std::mem::zeroed() };
-    // SAFETY: どちらのポインタも呼び出しの間は有効
+    // SAFETY: both pointers are valid for the duration of the call
     if unsafe { libc::localtime_r(&time, &mut tm) }.is_null() || tm.tm_zone.is_null() {
         return None;
     }
-    // SAFETY: `localtime_r` は `tm_zone` に C ライブラリの tzdata の中の NUL 終端の名前を入れる。その領域は
-    // 解放されない固定長のバッファで常に NUL で終わる。別のスレッドが同時にタイムゾーンを読み直すと中身が
-    // 変わりうる (名前が違う、`to_str` が弾く) が、読む範囲はバッファの中に収まる。名前はすぐに複製する
+    // SAFETY: `localtime_r` puts a NUL-terminated name from the C library's tzdata in `tm_zone`.
+    // That area is a fixed-length buffer that is never freed and always ends with NUL. If another
+    // thread re-reads the time zone at the same time the contents may change (a different name, or
+    // one `to_str` rejects), but the read stays inside the buffer. The name is copied right away
     let name = unsafe { std::ffi::CStr::from_ptr(tm.tm_zone) }
         .to_str()
         .ok()?
@@ -37,7 +40,7 @@ pub fn zone_abbreviation(epoch: i64) -> Option<String> {
     (!name.is_empty()).then(|| name.to_string())
 }
 
-/// Windows のタイムゾーンには略称が無い。ページが WebView (`Intl`) の名前で代える
+/// Windows time zones have no abbreviation. The page substitutes the WebView's (`Intl`) name
 #[cfg(not(unix))]
 pub fn zone_abbreviation(_epoch: i64) -> Option<String> {
     None
@@ -45,11 +48,11 @@ pub fn zone_abbreviation(_epoch: i64) -> Option<String> {
 
 #[derive(Serialize)]
 pub struct AboutInfo {
-    /// tauri.conf.json の version
+    /// The version in tauri.conf.json
     version: String,
-    /// ビルド日時 (Unix 秒、UTC)。ページがローカル時刻で出す
+    /// Build date (Unix seconds, UTC). The page shows it in local time
     built_at: i64,
-    /// その日時でのローカルのタイムゾーンの略称。OS が持たない時 (Windows) は None
+    /// The abbreviation of the local time zone at that date. None when the OS has none (Windows)
     zone: Option<String>,
 }
 
@@ -77,7 +80,8 @@ mod tests {
     fn the_time_zone_has_a_short_name_without_spaces() {
         let zone =
             zone_abbreviation(1_800_000_000).expect("the C library names the local time zone");
-        // どの略称かはマシンによるが、長い名前 ("Japan Standard Time") ではない
+        // Which abbreviation depends on the machine, but it is not a long name ("Japan Standard
+        // Time")
         assert!(
             !zone.is_empty() && !zone.contains(char::is_whitespace),
             "{zone}"

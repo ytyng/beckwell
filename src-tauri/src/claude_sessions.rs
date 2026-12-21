@@ -1,34 +1,40 @@
-// Claude Code がディスクに残したセッションの記録 (<設定ディレクトリ>/projects/<作業ディレクトリ>/<セッション ID>.jsonl) を読む。
-// 接続先の側で sh スクリプトを実行して読むので、リモートの接続先でも同じ経路になる。
-// 記録の中身 (JSON) は解釈せず、スクリプトの出力をそのままフロントへ渡す
+// Reads the session records Claude Code left on disk (<config directory>/projects/<working
+// directory>/<session ID>.jsonl). They are read by running an sh script on the target side, so
+// remote targets take the same path. The record content (JSON) is not interpreted; the script's
+// output is passed to the frontend as is
 use std::io::Read;
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
-// ssh が繋がらない時などに、呼び出しを待たせ続けない
+// So that calls don't keep waiting when ssh can't connect, for example
 const READ_TIMEOUT: Duration = Duration::from_secs(20);
 
-// 一覧に出すセッションの数。絞り込んで探せるよう、目で追える数より多く出す
+// The number of sessions shown in the list. More than can be followed by eye, so they can be found
+// by filtering
 const LIST_LIMIT: usize = 200;
-// 題になる行の長さの上限。最後の入力が長文の貼り付けだった時などに、一覧の出力を膨らませない
+// The maximum length of the line used as a title. Keeps the list output from growing when the last
+// input was a long paste, for example
 const TITLE_LINE_LENGTH: usize = 4000;
-// 1 セッションぶんを読む時の上限。貼り付けた画像などの巨大な行は捨て、最後の HISTORY_LINES 行だけを渡す
+// The limit when reading one session. Huge lines such as pasted images are discarded, and only the
+// last HISTORY_LINES lines are passed on
 const HISTORY_LINE_LENGTH: usize = 60000;
 const HISTORY_LINES: usize = 800;
 
-// 作業ディレクトリに対応する記録のディレクトリを d に入れる。
-// Claude Code は、作業ディレクトリの絶対パスの英数字以外を - に置き換えた名前を使う
+// Puts the record directory for the working directory in d. Claude Code uses the absolute path of
+// the working directory with every non-alphanumeric character replaced by -
 #[cfg(not(windows))]
 pub(crate) const PROJECT_DIRECTORY: &str =
     "d=\"${CLAUDE_CONFIG_DIR:-$HOME/.claude}/projects/$(pwd -P | sed 's/[^a-zA-Z0-9]/-/g')\"\n";
 
-// Windows の手元では Git for Windows の sh で動く。Claude Code は Windows のパス (C:\Users\...) から名前を作るので、
-// sh が見せる /c/Users/... ではなく pwd -W (C:/Users/...) を使う。接続先 (Unix) の sh は -W を知らないので pwd -P に戻る
+// On Windows locally it runs in Git for Windows' sh. Claude Code builds the name from the Windows
+// path (C:\Users\...), so use pwd -W (C:/Users/...) rather than the /c/Users/... sh shows. The
+// target's (Unix) sh doesn't know -W, so it falls back to pwd -P
 #[cfg(windows)]
 pub(crate) const PROJECT_DIRECTORY: &str =
     "d=\"${CLAUDE_CONFIG_DIR:-$HOME/.claude}/projects/$( (pwd -W 2>/dev/null || pwd -P) | sed 's/[^a-zA-Z0-9]/-/g')\"\n";
 
-// セッション ID はファイル名と claude の引数に使うので、オプションやパスとして解釈される文字を通さない
+// Session IDs are used in file names and claude's arguments, so characters that could be read as
+// options or paths are not let through
 pub fn check_session_id(id: &str) -> Result<(), String> {
     let valid = !id.is_empty()
         && id.len() <= 128
@@ -41,11 +47,13 @@ pub fn check_session_id(id: &str) -> Result<(), String> {
     }
 }
 
-// 新しい順に、セッションごとに「@@session <ID> <更新時刻 (秒)>」の行と、タイトルになる行 (あるものだけ) を出す。
-// タイトルの行は記録の途中に何度も現れるので、種類ごとに最後のものを取る。
-// 記録は 1 つで数 MB になり、awk に丸ごと読ませると macOS では 1 秒に 15MB ほどしか進まないので、grep で先に絞る。
-// grep は -a でテキストとして読ませ (NUL などがあると「Binary file matches」と出すだけで行を出さない)、
-// LC_ALL=C で文字コードの検査をさせない (行の長さを数える awk は元のロケールのまま)
+// Newest first, prints per session a line "@@session <ID> <modified time (seconds)>" and the lines
+// that become the title (only those that exist). Title lines appear many times through a record, so
+// the last one of each kind is taken. A record can be several MB, and having awk read it whole only
+// gets through about 15MB per second on macOS, so grep narrows it down first. grep is made to read
+// it as text with -a (with NUL and the like it only prints "Binary file matches" and no lines), and
+// LC_ALL=C stops it from checking the encoding (the awk that counts line lengths keeps the original
+// locale)
 fn list_script() -> String {
     format!(
         concat!(
@@ -62,7 +70,7 @@ fn list_script() -> String {
     )
 }
 
-// 1 セッションの会話の行 (利用者とアシスタントのメッセージ) を出す
+// Prints the conversation lines of one session (the user's and the assistant's messages)
 fn read_script(session_id: &str) -> Result<String, String> {
     check_session_id(session_id)?;
     Ok(format!(
@@ -88,7 +96,8 @@ fn run(command: Command) -> Result<String, String> {
     run_with(command, None, READ_TIMEOUT, "read the sessions").map(|out| String::from_utf8_lossy(&out).into_owned())
 }
 
-// input があれば標準入力に流し込む。what はエラーの文に入れる、何をしようとしていたか
+// If input is given, feeds it to standard input. what goes in the error message: what we were
+// trying to do
 pub(crate) fn run_with(mut command: Command, input: Option<Vec<u8>>, timeout: Duration, what: &str) -> Result<Vec<u8>, String> {
     let mut child = command
         .stdin(if input.is_some() { Stdio::piped() } else { Stdio::null() })
@@ -96,14 +105,16 @@ pub(crate) fn run_with(mut command: Command, input: Option<Vec<u8>>, timeout: Du
         .stderr(Stdio::piped())
         .spawn()
         .map_err(|e| format!("Failed to {}: {}", what, e))?;
-    // 出力がパイプの容量を超えると相手が止まるので、終了を待つ間も読み続ける
+    // If the output exceeds the pipe's capacity the other side stalls, so keep reading while
+    // waiting for the exit
     let stdout = read_all(child.stdout.take().ok_or("Failed to open the pipes")?);
     let stderr = read_all(child.stderr.take().ok_or("Failed to open the pipes")?);
-    // 書き込みも別のスレッドで行う (相手が読み終える前に出力を詰まらせると、互いに待ち合って止まる)
+    // Writing also happens on a separate thread (if output clogs before the other side finishes
+    // reading, both wait on each other and stall)
     let writer = match (input, child.stdin.take()) {
         (Some(input), Some(mut stdin)) => Some(std::thread::spawn(move || {
             use std::io::Write;
-            // 閉じると相手に EOF が届く
+            // Closing it delivers EOF to the other side
             let _ = stdin.write_all(&input);
         })),
         _ => None,
@@ -133,8 +144,9 @@ pub(crate) fn run_with(mut command: Command, input: Option<Vec<u8>>, timeout: Du
     Ok(stdout)
 }
 
-// session_id が無ければ、その作業ディレクトリのセッションの一覧。あれば、そのセッションの会話。
-// cwd の解釈は agent_start と同じ (同じ値を渡せば、エージェントが起動するディレクトリの記録を読む)
+// Without session_id, the list of sessions for that working directory. With it, that session's
+// conversation. cwd is interpreted the same as in agent_start (pass the same value and it reads the
+// records of the directory the agent starts in)
 #[tauri::command]
 pub async fn claude_sessions(
     target: Option<String>,
@@ -154,7 +166,8 @@ pub async fn claude_sessions(
         .map_err(|e| e.to_string())?
 }
 
-// Windows の手元の sh (Git for Windows) が、Claude Code と同じ名前の記録のディレクトリを指すこと
+// Windows' local sh (Git for Windows) points at the record directory with the same name as Claude
+// Code
 #[cfg(all(test, windows))]
 mod windows_tests {
     use super::*;
@@ -182,24 +195,25 @@ mod windows_tests {
             .output()
             .unwrap();
 
-        // Assert: C:\Users\... は C--Users-... になる (/c/Users/... から作った -c-Users-... ではない)
+        // Assert: C:\Users\... becomes C--Users-... (not -c-Users-... built from /c/Users/...)
         assert_eq!(String::from_utf8_lossy(&output.stdout), format!("/config/projects/{}", encoded));
         std::fs::remove_dir_all(&work).unwrap();
     }
 }
 
-// sh のスクリプトを Unix のパスの記録に対して動かすテストなので、Unix でだけ走らせる
+// These tests run the sh script against records under Unix paths, so they run only on Unix
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
 
-    // 記録のディレクトリを持つ設定ディレクトリと、作業ディレクトリを作る
+    // Create a config directory holding the record directory, and a working directory
     fn fixture(name: &str) -> (std::path::PathBuf, std::path::PathBuf, std::path::PathBuf) {
         let root = std::env::temp_dir().join(format!("beckwell-sessions-{}-{}", name, std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         let work = root.join("work.dir");
         std::fs::create_dir_all(&work).unwrap();
-        // macOS の一時ディレクトリはシンボリックリンクの先にあるので、pwd -P と同じ形にしておく
+        // macOS's temporary directory sits behind a symbolic link, so put it in the same form as
+        // pwd -P
         let work = std::fs::canonicalize(&work).unwrap();
         let encoded: String = work
             .to_str()
@@ -227,7 +241,8 @@ mod tests {
             project.join("aaaa-1111.jsonl"),
             concat!(
                 "{\"type\":\"ai-title\",\"aiTitle\":\"old\"}\n",
-                // NUL のある記録 (書いている途中で落ちた時など) でも題を読む
+                // Read the title even from a record that contains NUL (for example after crashing
+                // mid-write)
                 "{\"type\":\"mode\"}\0\n",
                 "{\"parentUuid\":null,\"type\":\"user\",\"message\":{\"content\":\"{\\\"type\\\":\\\"ai-title\\\"}\"}}\n",
                 "{\"type\":\"ai-title\",\"aiTitle\":\"new\"}\n",

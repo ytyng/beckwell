@@ -1,9 +1,10 @@
-//! 落ちた理由を後から読めるようにする。
+//! Makes the reason for a crash readable afterwards.
 //!
-//! macOS のクラッシュレポートには、Rust の panic のメッセージも、Objective-C の例外の理由も残らない
-//! (Finder から起動したアプリの stderr は捨てられる。tao の `extern "C"` の `-sendEvent:` で abort すると、
-//! 巻き戻しで下のフレームも消える)。panic は panic hook で、AppKit がイベントの処理中に投げた例外は
-//! `macos/exception_guard.m` で受け止めて、それぞれ `panic.log` / `exceptions.log` に書く。
+//! macOS crash reports keep neither the message of a Rust panic nor the reason of an Objective-C
+//! exception (the stderr of an app launched from Finder is thrown away, and when tao's `extern "C"`
+//! `-sendEvent:` aborts, unwinding also removes the frames below). A panic is caught by the panic
+//! hook and an exception AppKit throws while handling an event by `macos/exception_guard.m`, and
+//! they are written to `panic.log` / `exceptions.log` respectively.
 
 use std::backtrace::Backtrace;
 use std::fs::OpenOptions;
@@ -11,7 +12,7 @@ use std::io::Write;
 use std::panic::PanicHookInfo;
 use std::path::{Path, PathBuf};
 
-// これより大きくなったら書き直す (繰り返し panic してもディスクを埋めない)
+// Rewrite once it gets larger than this (so repeated panics don't fill the disk)
 const LOG_LIMIT_BYTES: u64 = 1024 * 1024;
 
 #[cfg(target_os = "macos")]
@@ -24,7 +25,7 @@ fn log_dir() -> Option<PathBuf> {
     dirs::data_local_dir().map(|dir| dir.join("beckwell/logs"))
 }
 
-/// イベントループが回り始める前に main スレッドから呼ぶ
+/// Call from the main thread before the event loop starts running
 pub fn install() {
     let Some(dir) = log_dir() else {
         return;
@@ -76,7 +77,7 @@ fn append(path: &Path, entry: &str, limit: u64) -> std::io::Result<()> {
 
 #[cfg(unix)]
 fn timestamp() -> String {
-    // SAFETY: localtime_r と strftime には、ここで確保したバッファだけを渡す
+    // SAFETY: only buffers allocated here are passed to localtime_r and strftime
     unsafe {
         let now = libc::time(std::ptr::null_mut());
         let mut tm: libc::tm = std::mem::zeroed();
@@ -104,7 +105,8 @@ fn guard_send_event(log_file: &Path) {
         fn beckwell_guard_send_event(log_file: *const std::ffi::c_char) -> bool;
     }
     let path = std::ffi::CString::new(log_file.as_os_str().as_bytes()).ok();
-    // SAFETY: 起動直後の main スレッドから呼ぶ。2 回目以降は何もしない。文字列は呼び出しの間だけ使われる (中で複製する)
+    // SAFETY: called from the main thread right after startup. Does nothing the second time or
+    // later. The strings are used only during the call (they are copied inside)
     let installed = unsafe { beckwell_guard_send_event(path.as_ref().map_or(std::ptr::null(), |p| p.as_ptr())) };
     if !installed {
         eprintln!("beckwell: could not install the Objective-C exception guard");
@@ -149,8 +151,9 @@ mod tests {
         let _ = std::fs::remove_dir_all(path.parent().unwrap().parent().unwrap());
     }
 
-    // 例外を受け止めることは Rust からは確かめられない (イベントを流す NSApplication が要る)。
-    // ここでは .m がリンクされ、差し替え先のメソッドが見つかることだけを見る
+    // Catching exceptions can't be checked from Rust (it needs an NSApplication that dispatches
+    // events).
+    // Here we only check that the .m is linked and that the replacement methods are found
     #[cfg(target_os = "macos")]
     #[test]
     fn guard_send_event_installs_on_nsapplication_and_nswindow() {
@@ -168,7 +171,8 @@ mod tests {
 
     const CHILD_ENV: &str = "BECKWELL_CRASH_LOG_CHILD";
 
-    // panic hook はプロセス全体に効くので、別のプロセスで動かす (panic_hook_writes_the_message_and_location から起動する)
+    // The panic hook affects the whole process, so run it in a separate process (launched from
+    // panic_hook_writes_the_message_and_location)
     #[test]
     #[ignore]
     fn panicking_child() {

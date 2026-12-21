@@ -1,45 +1,45 @@
-このプロジェクトは、 Claude Code などの CLIエージェントを使いやすくするためのアプリです。
+This project is an app that makes CLI agents such as Claude Code easier to use.
 
-結果的に、Claude Desktop のような使い勝手を目指します。
+The aim is, in the end, a user experience like Claude Desktop.
 
-Claude Desktop は、トークン上限が厳しいため、Claude Code を使ってチャットもできるようにしたい意図があります。
+Claude Desktop has strict token limits, so the intent is to make chatting possible through Claude Code as well.
 
-現在、内容は全く書かれておらず、Tauri の初期セットアップが終わっただけの状態です。
+At the moment nothing has been written yet; only the initial Tauri setup is done.
 
-# 画面構成
+# Screen layout
 
-上部に CLIターミナルが表示されます。
-下部 60px に、ユーザーの入力エリアが表示されます。
+The CLI terminal is shown at the top.
+The user's input area is shown in the bottom 60px.
 
-## CLIターミナル
-アプリUIの上部に表示されます。
-xterm.js (WebGL モード)を使ってターミナルを実装してください。
+## CLI terminal
+Shown at the top of the app UI.
+Implement the terminal with xterm.js (WebGL mode).
 
-シェルバックエンドは Rust で実装してください。
+Implement the shell backend in Rust.
 
-## ユーザー入力エリア
-アプリUIの下部に表示されます。
-ACE を使って、テキスト入力エリアが実装されています。
+## User input area
+Shown at the bottom of the app UI.
+The text input area is implemented with ACE.
 
-Command + Enter で入力内容がCLIターミナル送信され、送信された内容は消えます。
+Command + Enter sends the input to the CLI terminal, and the sent text is cleared.
 
-# 設定ファイル
+# Configuration file
 
 ${HOME}/.config/beckwell/config.yaml
 
-に設定ファイルが保存されます。
+The configuration file is stored here.
 
-# 参考アプリ
+# Reference apps
 ## secondary-terminal
 /Users/ytyng/workspace/secondary-terminal
 
-VSCode の機能拡張です。基本的な構成はこのアプリと同じです。
+A VSCode extension. Its basic structure is the same as this app.
 
-なお、secondary-terminal では、シェルバックエンドは Python を使っていますが、
-このアプリでは、シェルバックエンドは Rust で実装してください。
+Note that secondary-terminal uses Python for the shell backend,
+but in this app, implement the shell backend in Rust.
 
 
 ## textpad
 /Users/ytyng/workspace/textpad
-ACE を使ったテキストエディタアプリです。
-ACE の使い方や、config.yaml の読み込み方法を参考にしてください。
+A text editor app that uses ACE.
+Refer to it for how to use ACE and how to load config.yaml.

@@ -1,17 +1,20 @@
-// 接続先のアバター (targets[].avatar)。http(s) の URL か、手元の画像ファイルのパス (CYBERNEURA-DEV-1146)
+// The target's avatar (targets[].avatar). An http(s) URL or the path of a local image file
+// (CYBERNEURA-DEV-1146)
 //
-// ファイルはフロントからパスを受け取らずに読む。フロントが渡すのは接続先の名前だけで、読むパスは
-// config.yaml に書かれたものに限る (WebView から任意のファイルを読める口を作らない)。
-// 読んだ画像は data URL にして返す。asset プロトコルを有効にすると scope の設定次第で
-// WebView から広く読めるようになるので使わない。
+// The file is read without taking a path from the frontend. The frontend passes only the target's
+// name, and the paths read are limited to the ones written in config.yaml (we don't create a way
+// for the WebView to read arbitrary files).
+// The image read is returned as a data URL. Enabling the asset protocol would, depending on the
+// scope settings, let the WebView read widely, so it is not used.
 use base64::Engine;
 use std::io::Read;
 use std::path::PathBuf;
 
-// これより大きいファイルは読まない (アイコンには十分で、うっかり巨大なファイルを指した時に WebView に流さない)
+// Files larger than this are not read (enough for an icon, and it keeps a huge file pointed at by
+// mistake out of the WebView)
 pub const MAX_AVATAR_BYTES: u64 = 2 * 1024 * 1024;
 
-// 拡張子と MIME。SVG はスクリプトを含められるので入れない
+// Extensions and MIME types. SVG is left out because it can contain scripts
 const IMAGE_TYPES: &[(&str, &str)] = &[
     ("png", "image/png"),
     ("jpg", "image/jpeg"),
@@ -31,7 +34,8 @@ fn mime_for(path: &std::path::Path) -> Option<&'static str> {
     IMAGE_TYPES.iter().find(|(e, _)| *e == extension).map(|(_, mime)| *mime)
 }
 
-// config.yaml の値を解釈する。label はエラーに出す設定の位置 (targets.<name>.avatar)
+// Interprets the value in config.yaml. label is the location of the setting shown in errors
+// (targets.<name>.avatar)
 pub fn parse(label: &str, value: &str) -> Result<Avatar, String> {
     let value = value.trim();
     if value.is_empty() {
@@ -39,7 +43,8 @@ pub fn parse(label: &str, value: &str) -> Result<Avatar, String> {
     }
     let lower = value.to_ascii_lowercase();
     if lower.starts_with("http://") || lower.starts_with("https://") {
-        // img の src にそのまま入れるので、空白や制御文字を含む値は断る (属性の値としては安全だが、URL として誤り)
+        // It goes straight into an img src, so values containing whitespace or control characters
+        // are refused (safe as an attribute value, but wrong as a URL)
         if value.chars().any(|c| c.is_whitespace() || c.is_control()) {
             return Err(format!("{}: the URL must not contain spaces: {}", label, value));
         }
@@ -58,7 +63,7 @@ pub fn parse(label: &str, value: &str) -> Result<Avatar, String> {
     Ok(Avatar::File(path))
 }
 
-// img の src に入れる文字列。URL はそのまま、ファイルは data URL
+// The string to put in an img src. A URL as is, a file as a data URL
 pub fn image_source(avatar: &Avatar) -> Result<String, String> {
     match avatar {
         Avatar::Url(url) => Ok(url.clone()),
@@ -79,7 +84,7 @@ pub fn image_source(avatar: &Avatar) -> Result<String, String> {
                     path.display()
                 ));
             }
-            // 開いた後に伸びたファイルも上限で止める
+            // Also stop a file that grows after it is opened at the limit
             let mut bytes = Vec::new();
             file.take(MAX_AVATAR_BYTES + 1)
                 .read_to_end(&mut bytes)

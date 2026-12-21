@@ -30,8 +30,8 @@
 
   let targets = $state<TargetInfo[]>([{ name: LOCAL_TARGET, kind: 'local', agents: CHAT_AGENTS, skipPermissions: false }]);
   let configError = $state<string | null>(null);
-  // 接続先の一覧を読み終えるまでは操作を受け付けない。読み込み中の一覧にはローカルしか無く、
-  // 前回の選択がリモートでも、すぐ Enter を押すとローカルで開いてしまう
+  // Do not accept input until the target list has finished loading. The list being loaded only has local,
+  // so even if the last choice was remote, pressing Enter right away would open it locally
   let loaded = $state(false);
   let spec = $state<TabSpec>(loadLastTabSpec());
   let focusedRow = $state<Row>('target');
@@ -39,7 +39,7 @@
 
   let currentTarget = $derived(targets.find((t) => t.name === spec.target));
   let agents = $derived(agentChoices(spec.mode, currentTarget));
-  // 権限確認を飛ばす接続先では、起動するエージェントのボタンに Yolo の印を出す
+  // On targets that skip permission prompts, show the Yolo mark on the buttons of the agents to launch
   let yolo = $derived(currentTarget?.skipPermissions ?? false);
   let canPersist = $derived(persistentAvailable(spec.mode, spec.agent, currentTarget));
 
@@ -56,7 +56,7 @@
     return row === 'session' ? (spec.persistent ? 'persistent' : 'normal') : spec[row];
   }
 
-  // その行で選べる値 (選べないものは飛ばす)
+  // The values selectable in that row (unselectable ones are skipped)
   function valuesOf(row: Row): string[] {
     if (row === 'target') return targets.map((t) => t.name);
     if (row === 'mode') return MODES;
@@ -106,13 +106,13 @@
     if (active) root?.focus();
   });
 
-  /** 前面のまま、タブバーのタブを押し直した時 (active は変わらないので上の $effect は走らない) */
+  /** When the tab in the tab bar is pressed again while it is in front (active does not change, so the $effect above does not run) */
   export function focus() {
     root?.focus();
   }
 
   onMount(async () => {
-    // 開くたびに読み直すので、config.yaml を直した後はアプリを再起動しなくても反映される
+    // It is reloaded on every open, so after config.yaml is fixed the change takes effect without restarting the app
     try {
       const list = await invoke<{ targets: TargetInfo[]; error: string | null }>('get_targets');
       targets = list.targets;

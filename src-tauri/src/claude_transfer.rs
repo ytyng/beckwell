@@ -1,19 +1,22 @@
-// Claude Code のセッションを別の接続先 (または別の作業ディレクトリ) へ移す。
-// 移すのはセッションの記録 (<設定ディレクトリ>/projects/<作業ディレクトリ>/<セッション ID>.jsonl) だけで、
-// ソースコードは移さない。移した先で claude --resume <ID> すれば会話の続きになる。
-// コードの状態が両側で違うかを利用者が判断できるよう、両側の git の状態 (ブランチ・HEAD・未コミットの変更) を返す
+// Moves a Claude Code session to another target (or another working directory). Only the session
+// record (<config directory>/projects/<working directory>/<session ID>.jsonl) is moved, not the
+// source code. Running claude --resume <ID> at the destination continues the conversation. So the
+// user can judge whether the code state differs between the two sides, the git state of both sides
+// (branch, HEAD, uncommitted changes) is returned
 use crate::claude_sessions::{check_session_id, run_with, PROJECT_DIRECTORY};
 use serde::Serialize;
 use std::process::Command;
 use std::time::Duration;
 
-// 記録は長い会話だと数十 MB になり、ssh 越しに流すので、一覧の読み出しより長く待つ
+// For a long conversation a record can be tens of MB and is streamed over ssh, so wait longer than
+// for reading the list
 const TRANSFER_TIMEOUT: Duration = Duration::from_secs(120);
 
-// 移す元の出力で、git の状態と記録の本体を分ける行
+// The line that separates the git state from the record body in the source's output
 const RECORD_MARKER: &str = "@@record\n";
 
-// 作業ディレクトリの git の状態を「@@git <名前> <値>」の行で出す。git の管理下でなければ「@@git none」だけ
+// Prints the working directory's git state as "@@git <name> <value>" lines. Only "@@git none" if it
+// is not under git
 const GIT_STATE: &str = concat!(
     "if git rev-parse --is-inside-work-tree >/dev/null 2>&1; then\n",
     "echo \"@@git branch $(git rev-parse --abbrev-ref HEAD 2>/dev/null)\"\n",
@@ -30,22 +33,23 @@ const GIT_STATE: &str = concat!(
 pub struct GitState {
     branch: String,
     head: String,
-    // 未コミットの変更 (git status --porcelain の行数。未追跡のファイルを含む)
+    // Uncommitted changes (the line count of git status --porcelain, including untracked files)
     changes: u32,
-    // 上流のブランチに push していないコミットの数。上流が無ければ None
+    // The number of commits not pushed to the upstream branch. None if there is no upstream
     unpushed: Option<u32>,
 }
 
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TransferResult {
-    // git の管理下に無い時は None
+    // None when not under git
     source: Option<GitState>,
     destination: Option<GitState>,
     bytes: usize,
 }
 
-// 移す元: 記録が無ければ失敗させ、git の状態の後に目印の行と記録の本体を出す
+// Source: fail if there is no record; after the git state, print the marker line and the record
+// body
 fn source_script(session_id: &str) -> Result<String, String> {
     check_session_id(session_id)?;
     Ok(format!(
@@ -64,9 +68,10 @@ fn source_script(session_id: &str) -> Result<String, String> {
     ))
 }
 
-// 移す先: 標準入力を一時ファイルに書き、大きさが合っていれば記録として置く。
-// 同じ ID の記録が既にあれば (行って戻ってきた時)、上書きする前に .bak に残す。
-// 一覧は .jsonl で終わる名前だけを拾うので、一時ファイルと .bak は一覧に出ない
+// Destination: write standard input to a temporary file, and if the size matches, put it in place
+// as the record. If a record with the same ID already exists (when it went there and came back),
+// keep it as .bak before overwriting. The list picks up only names ending in .jsonl, so the
+// temporary file and .bak don't show in the list
 fn destination_script(session_id: &str, bytes: usize) -> Result<String, String> {
     check_session_id(session_id)?;
     Ok(format!(
@@ -115,9 +120,10 @@ fn parse_git_state(output: &str) -> Option<GitState> {
     found.then_some(state)
 }
 
-// 移す元の出力を、git の状態と記録の本体に分ける
+// Splits the source's output into the git state and the record body
 fn split_source_output(output: &[u8]) -> Result<(Option<GitState>, &[u8]), String> {
-    // 行頭にあるものだけを目印とみなす (ブランチ名に同じ文字が入っていても取り違えない)
+    // Only treat it as the marker at the start of a line (so a branch name containing the same
+    // characters isn't mistaken for it)
     let marker = RECORD_MARKER.as_bytes();
     let position = (0..output.len())
         .find(|&i| (i == 0 || output[i - 1] == b'\n') && output[i..].starts_with(marker))
@@ -131,7 +137,8 @@ fn script_command(target: &crate::target::Target, cwd: Option<&str>, script: Str
     crate::target::pipe_command(target, cwd, &argv)
 }
 
-// from_* は今のタブの接続先と作業ディレクトリ、to_* は移す先。cwd の解釈は agent_start と同じ
+// from_* are the current tab's target and working directory, to_* are the destination. cwd is
+// interpreted the same as in agent_start
 #[tauri::command]
 pub async fn claude_session_transfer(
     session_id: String,
@@ -173,7 +180,8 @@ pub async fn claude_session_transfer(
     .map_err(|e| e.to_string())?
 }
 
-// sh のスクリプトと Unix のファイル (symlink・FIFO・権限) を使うテストなので、Unix でだけ走らせる
+// These tests use sh scripts and Unix files (symlinks, FIFOs, permissions), so they run only on
+// Unix
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
@@ -187,7 +195,7 @@ mod tests {
             .collect()
     }
 
-    // 設定ディレクトリと、移す元・移す先の作業ディレクトリを作る
+    // Create a config directory and the source and destination working directories
     fn fixture(name: &str) -> (PathBuf, PathBuf, PathBuf) {
         let root =
             std::env::temp_dir().join(format!("beckwell-transfer-{}-{}", name, std::process::id()));
@@ -196,7 +204,8 @@ mod tests {
         let to = root.join("to dir");
         std::fs::create_dir_all(&from).unwrap();
         std::fs::create_dir_all(&to).unwrap();
-        // macOS の一時ディレクトリはシンボリックリンクの先にあるので、pwd -P と同じ形にしておく
+        // macOS's temporary directory sits behind a symbolic link, so put it in the same form as
+        // pwd -P
         let from = std::fs::canonicalize(&from).unwrap();
         let to = std::fs::canonicalize(&to).unwrap();
         let config = root.join("config");
@@ -262,7 +271,7 @@ mod tests {
             .join(encoded(&to))
             .join("aaaa-1111.jsonl");
         assert_eq!(std::fs::read_to_string(moved).unwrap(), record);
-        // 移す元の記録は消さない
+        // The source's record is not deleted
         assert_eq!(std::fs::read_to_string(source_file).unwrap(), record);
     }
 

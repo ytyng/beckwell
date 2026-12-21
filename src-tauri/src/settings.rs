@@ -1,22 +1,27 @@
-//! Settings 画面 (CYBERNEURA-DEV-1302) が `~/.config/beckwell/config.yaml` を読み書きする部分。
+//! The part where the Settings screen (CYBERNEURA-DEV-1302) reads and writes
+//! `~/.config/beckwell/config.yaml`.
 //!
-//! 守っている規則 (CLAUDE.md の「Settings 画面」節も参照):
+//! Rules it keeps (see also the "Settings GUI and config_override_command" section in CLAUDE.md):
 //!
-//! - **読み書きするのはローカルの設定ファイルだけ。** `config_override_command` が
-//!   マージする値 (1Password に置いた `tabSummary.apiKey` 等) は書き戻さない。保存はファイルを
-//!   読み直し、ユーザーが変えた項目だけを差し替える。override が与えるキーは読み取り専用で、
-//!   変更はここでも拒否する。
-//! - **形式は YAML のまま。** 保存は構造からファイル全体を書き直すのでコメントが消える。
-//!   初回の上書き前に元のテキストを `config.yaml.bak` に残し、コメントのあるファイルは
-//!   ユーザーが一度確認してから書く (`SaveOutcome::NeedsCommentConfirmation`)。
-//! - **読めない・パースできないファイルには書かない。** 保存する前に、変更後の設定全体を
-//!   呼び出し側の検証 (Config へのデシリアライズと `target::build_targets`) に通す。
-//!   書き込みは `CONFIG_WRITE_LOCK` で直列化し、一意な名前の一時ファイルに書き切って
-//!   rename する。config.yaml が symlink ならリンク先 (多段でも最後) を書き換えてリンクを保つ。
-//! - **秘密はフロントへ返さない。** `tabSummary.apiKey` は「設定されているか」だけを返す。
+//! - **Only the local settings file is read and written.** Values merged by
+//!   `config_override_command` (such as `tabSummary.apiKey` kept in 1Password) are not written
+//!   back. Saving re-reads the file and replaces only the items the user changed. Keys supplied by
+//!   the override are read-only, and changes to them are rejected here too.
+//! - **The format stays YAML.** Saving rewrites the whole file from the structure, so comments
+//!   are lost. Before the first overwrite the original text is kept in `config.yaml.bak`, and a
+//!   file with comments is written only after the user confirms once
+//!   (`SaveOutcome::NeedsCommentConfirmation`).
+//! - **Never write to a file that can't be read or parsed.** Before saving, the whole changed
+//!   config is passed through the caller's validation (deserializing into Config and
+//!   `target::build_targets`). Writes are serialized with `CONFIG_WRITE_LOCK`, written in full to a
+//!   uniquely named temporary file and renamed. If config.yaml is a symlink, the link target (the
+//!   last one, even through several levels) is rewritten and the link is kept.
+//! - **Secrets are not returned to the frontend.** For `tabSummary.apiKey` only "whether it is set"
+//!   is returned.
 //!
-//! 変えられるのは `EDITABLE_KEYS` のキーだけ (フロントからの任意のキーの書き込みを受けない)。
-//! `targets` と `startupTab` は丸ごと差し替える。Tauri に依存しないので単体でテストできる。
+//! Only keys in `EDITABLE_KEYS` can be changed (writes to arbitrary keys from the frontend are not
+//! accepted). `targets` and `startupTab` are replaced whole. It doesn't depend on Tauri, so it can
+//! be tested on its own.
 
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
@@ -28,7 +33,7 @@ use crate::config_override::CONFIG_OVERRIDE_COMMAND_KEY;
 
 static CONFIG_WRITE_LOCK: Mutex<()> = Mutex::new(());
 
-/// Settings 画面から変えられるキー (ドット区切り)。
+/// Keys that can be changed from the Settings screen (dot-separated).
 pub const EDITABLE_KEYS: [&str; 13] = [
     "startupCommand",
     "workingDirectory",
@@ -45,12 +50,12 @@ pub const EDITABLE_KEYS: [&str; 13] = [
     CONFIG_OVERRIDE_COMMAND_KEY,
 ];
 
-/// 秘密の項目。値はフロントに返さない。
+/// Secret items. Their values are not returned to the frontend.
 pub const SECRET_KEYS: [&str; 1] = ["tabSummary.apiKey"];
 
-/// ローカルに `config_override_command` があるのにどのキーを上書きするか分からない時
-/// (未読み込み・読み込み中・失敗) に、override 由来として扱うキー。コマンド以外を全部ロックする
-/// (上書きされる値を「変えた」ように見せても効かないだけなので)。
+/// Keys treated as coming from the override when the local file has `config_override_command` but
+/// it is not known which keys it overrides (not loaded, loading, failed). Everything except the
+/// command is locked (making an overridden value look "changed" would just have no effect).
 pub const OVERRIDE_UNKNOWN_KEYS: [&str; 6] = [
     "startupCommand",
     "workingDirectory",
@@ -66,7 +71,8 @@ fn lock_config_writes() -> std::sync::MutexGuard<'static, ()> {
         .unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
-/// 保存要求の 1 項目。`op` は `set` (値を書く) か `unset` (キーを消す = 既定値に戻す)。
+/// One item of a save request. `op` is `set` (write the value) or `unset` (remove the key = back to
+/// the default).
 #[derive(Debug, Clone, Deserialize, PartialEq)]
 pub struct FieldChange {
     pub key: String,
@@ -75,7 +81,7 @@ pub struct FieldChange {
     pub value: Option<serde_json::Value>,
 }
 
-/// Settings 画面からの保存要求。ユーザーが触った項目だけが入る。
+/// A save request from the Settings screen. Only the items the user touched are included.
 #[derive(Debug, Default, Clone, Deserialize)]
 pub struct SettingsPatch {
     #[serde(default)]
@@ -88,7 +94,7 @@ pub struct FieldMessage {
     pub message: String,
 }
 
-/// 保存の結果。
+/// The result of saving.
 #[derive(Debug, Serialize, PartialEq)]
 #[serde(tag = "status", rename_all = "snake_case")]
 pub enum SaveOutcome {
@@ -97,11 +103,12 @@ pub enum SaveOutcome {
         changed: bool,
         backup_created: Option<String>,
     },
-    /// コメントのあるファイルで、保存するとコメントが消える。何も書いていない
+    /// A file with comments, and saving would lose the comments. Nothing was written
     NeedsCommentConfirmation,
 }
 
-/// フォームに出すローカルの値 (JSON)。秘密の値は消し、`secretsSet` に名前だけ入れる。
+/// The local values shown in the form (JSON). Secret values are removed and only their names go in
+/// `secretsSet`.
 #[derive(Debug, Serialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct LocalSettings {
@@ -134,7 +141,7 @@ pub fn read_local_settings(doc: &Mapping) -> LocalSettings {
     }
 }
 
-/// override の YAML が値を与えるキーのうち、Settings 画面の項目に関わるもの。
+/// Of the keys the override YAML gives values to, the ones that concern Settings screen items.
 pub fn override_keys(overrides: &Mapping) -> Vec<String> {
     crate::config_override::leaf_paths(overrides)
 }
@@ -146,7 +153,7 @@ fn split_key(key: &str) -> (Option<&str>, &str) {
     }
 }
 
-/// JSON の null を落とす (オブジェクトの中の未設定の項目を YAML に `null` として残さない)。
+/// Drops JSON nulls (so unset items inside an object aren't left in the YAML as `null`).
 fn strip_nulls(value: serde_json::Value) -> serde_json::Value {
     match value {
         serde_json::Value::Object(map) => serde_json::Value::Object(
@@ -163,7 +170,8 @@ fn strip_nulls(value: serde_json::Value) -> serde_json::Value {
     }
 }
 
-/// 1 項目の値の形を確かめる (中身の妥当性は設定全体の検証が見る)。
+/// Checks the shape of one item's value (whether the content is valid is checked by validating the
+/// whole config).
 fn check_value(key: &str, value: &serde_json::Value) -> Result<(), String> {
     match key {
         CONFIG_OVERRIDE_COMMAND_KEY => validate_command(value.as_str().unwrap_or("")),
@@ -180,8 +188,9 @@ fn check_value(key: &str, value: &serde_json::Value) -> Result<(), String> {
     }
 }
 
-/// `patch` を検証してローカル設定 `doc` に適用する。問題は全部まとめて返し、1 つでもあれば
-/// `doc` は変えない。`validate` は変更後の設定全体を検証する (Config と build_targets)。
+/// Validates `patch` and applies it to the local settings `doc`. All problems are returned
+/// together, and if there is even one, `doc` is not changed. `validate` validates the whole changed
+/// config (Config and build_targets).
 pub fn apply_patch(
     doc: &mut Mapping,
     patch: &SettingsPatch,
@@ -263,7 +272,8 @@ pub fn apply_patch(
             None => {
                 container.remove(leaf);
             }
-            // 既存のキーはその場で差し替え (ファイルの並びを保つ)、無ければ末尾に足す
+            // Replace an existing key in place (keeping the file's order); otherwise append at the
+            // end
             Some(value) => match container.get_mut(leaf) {
                 Some(slot) => *slot = value,
                 None => {
@@ -292,9 +302,9 @@ pub fn apply_patch(
     Ok(())
 }
 
-/// `field` の値が override から来るか: その項目自身か親が上書きされている、または子が
-/// 上書きされている (`startupTab` や `targets` は丸ごと書き換えるので、子の 1 つでも override に
-/// あれば触らせない)。
+/// Whether the value of `field` comes from the override: the item itself or a parent is overridden,
+/// or a child is overridden (`startupTab` and `targets` are rewritten whole, so if even one child
+/// is in the override, they can't be touched).
 pub fn is_overridden(override_keys: &[String], field: &str) -> bool {
     override_keys.iter().any(|key| {
         key == field
@@ -307,9 +317,9 @@ pub fn is_overridden(override_keys: &[String], field: &str) -> bool {
     })
 }
 
-/// 構造から書き直すと消える YAML コメントがあるか。行頭か空白の後の `#` をコメントと
-/// みなす。クォートは解釈しないので文字列中の `" #"` も数えるが、確認が 1 回増える
-/// だけなので安全側。
+/// Whether there are YAML comments that rewriting from the structure would lose. A `#` at the start
+/// of a line or after whitespace is taken as a comment. Quotes are not interpreted, so `" #"`
+/// inside a string counts too, but that only adds one confirmation, so it errs on the safe side.
 pub fn has_comments(text: &str) -> bool {
     text.lines().any(|line| {
         line.trim_start().starts_with('#') || line.contains(" #") || line.contains("\t#")
@@ -334,14 +344,16 @@ pub fn validate_command(value: &str) -> Result<(), String> {
     }
 }
 
-/// `path` が symlink (dotfiles 管理の設定) でも、リンク先を書き換えてリンクを保つため
-/// の書き込み先。リンク切れでもリンク先に作る。
+/// The destination to write to so that, even when `path` is a symlink (settings managed as
+/// dotfiles), the link target is rewritten and the link is kept. Even with a broken link, it is
+/// created at the link target.
 pub fn resolve_write_target(path: &Path) -> Result<PathBuf, String> {
     if let Ok(real) = std::fs::canonicalize(path) {
         return Ok(crate::target::plain_path(real));
     }
-    // リンク切れ。最後のリンク先まで辿る (1 段だけだと、多段のリンクの途中のリンクを
-    // rename で普通のファイルに置き換えてしまう)。循環は段数の上限で止める
+    // A broken link. Follow it to the last link target (with only one level, an intermediate link
+    // in a multi-level chain would be replaced by rename with a regular file). Cycles stop at the
+    // level limit
     let mut target = path.to_path_buf();
     let mut hops = 0;
     while let Ok(link) = std::fs::read_link(&target) {
@@ -365,9 +377,10 @@ pub fn resolve_write_target(path: &Path) -> Result<PathBuf, String> {
     Ok(target)
 }
 
-/// `target` と同じディレクトリに、まだ存在しない一時ファイルの名前を作る。
-/// 固定名にすると、そこに置かれた symlink を辿って別のファイル (設定本体を含む) を
-/// 切り詰めうるので、プロセス ID と時刻と連番で一意にし、`create_new` で開く。
+/// Makes a name for a temporary file that doesn't exist yet in the same directory as `target`. A
+/// fixed name could follow a symlink placed there and truncate another file (including the settings
+/// themselves), so it is made unique with the process ID, time and a counter and opened with
+/// `create_new`.
 fn unique_temp_path(target: &Path) -> PathBuf {
     use std::sync::atomic::{AtomicU64, Ordering};
     static SEQ: AtomicU64 = AtomicU64::new(0);
@@ -386,8 +399,9 @@ fn unique_temp_path(target: &Path) -> PathBuf {
     ))
 }
 
-/// 中身を一時ファイルに書き切ってから rename する。パーミッションは常に 600
-/// (API キーが平文で入りうるため)。一時ファイルは `create_new` (O_EXCL) で作る。
+/// Writes the content in full to a temporary file and then renames it. Permissions are always 600
+/// (an API key may be in it in plain text). The temporary file is created with `create_new`
+/// (O_EXCL).
 fn write_file_atomically(target: &Path, content: &str) -> Result<(), String> {
     let temp = unique_temp_path(target);
     let result = (|| -> std::io::Result<()> {
@@ -400,7 +414,8 @@ fn write_file_atomically(target: &Path, content: &str) -> Result<(), String> {
             options.mode(0o600);
         }
         let mut file = options.open(&temp)?;
-        // mode は umask で更に絞られるだけだが、所有者ビットが落ちる異常な umask に備える
+        // mode is only narrowed further by umask, but guard against an abnormal umask that drops
+        // owner bits
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
@@ -417,7 +432,8 @@ fn write_file_atomically(target: &Path, content: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// Settings 画面が最初に上書きする前のファイルを残すバックアップのパス。
+/// The path of the backup that keeps the file as it was before the Settings screen first overwrites
+/// it.
 pub fn backup_path_for(target: &Path) -> PathBuf {
     let name = target
         .file_name()
@@ -426,8 +442,9 @@ pub fn backup_path_for(target: &Path) -> PathBuf {
     target.with_file_name(format!("{name}.bak"))
 }
 
-/// バックアップが無ければ作る。既にあれば触らない (最初の保存より前の状態こそ残す価値がある)。
-/// 書き切ってから rename するので、失敗で途中までの `.bak` が残ることはない。
+/// Creates the backup if there is none. Leaves it alone if it already exists (the state before the
+/// first save is what is worth keeping). It is written in full and then renamed, so a failure never
+/// leaves a partial `.bak`.
 fn write_backup_once(target: &Path, original: &str) -> Result<Option<PathBuf>, String> {
     let backup = backup_path_for(target);
     if std::fs::symlink_metadata(&backup).is_ok() {
@@ -437,7 +454,8 @@ fn write_backup_once(target: &Path, original: &str) -> Result<Option<PathBuf>, S
     Ok(Some(backup))
 }
 
-/// ローカル設定のテキストをパースする。マッピングでなければエラー (呼び出し側は書かない)。
+/// Parses the text of the local settings. An error if it is not a mapping (the caller doesn't
+/// write).
 pub fn parse_local(text: &str) -> Result<Mapping, String> {
     let value: Value = serde_yaml::from_str(text).map_err(|e| {
         format!(
@@ -446,7 +464,7 @@ pub fn parse_local(text: &str) -> Result<Mapping, String> {
     })?;
     match value {
         Value::Mapping(map) => Ok(map),
-        // コメントだけ・空のファイルは null になる
+        // A file with only comments, or an empty one, becomes null
         Value::Null => Ok(Mapping::new()),
         _ => Err(
             "config.yaml is not a YAML mapping, so the Settings window will not save over it"
@@ -455,8 +473,9 @@ pub fn parse_local(text: &str) -> Result<Mapping, String> {
     }
 }
 
-/// `path` の設定ファイルへ `patch` を保存する。ファイルが無ければ空の設定から作る。
-/// ロックの中でファイルを読み直すので、今のディスクの内容に変更を当て、触ったキーだけが変わる。
+/// Saves `patch` to the settings file at `path`. If the file doesn't exist, creates it from an
+/// empty config. The file is re-read inside the lock, so the change is applied to what's on disk
+/// now and only the touched keys change.
 pub fn save_patch(
     path: &Path,
     patch: &SettingsPatch,

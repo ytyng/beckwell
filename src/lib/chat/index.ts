@@ -19,9 +19,9 @@ export function createProtocol(agent: ChatAgent, host: ChatHost, options: Protoc
   }
 }
 
-// 起動時に選べるモデル。空ならモデルの選択欄を出さない。
-// Claude は、起動後にエージェントが報告した一覧 (ChatHost.setModels) で置き換わる。
-// Codex は相手の ~/.codex/config.toml の既定に従う。OpenCode は、起動後に報告された一覧だけを出す
+// Models selectable at startup. If empty, the model selector is not shown.
+// For Claude, this is replaced after startup by the list the agent reports (ChatHost.setModels).
+// Codex follows the default in the remote ~/.codex/config.toml. OpenCode shows only the list reported after startup
 export function modelChoices(agent: ChatAgent): ModelChoice[] {
   if (agent !== 'claude') return [];
   return [

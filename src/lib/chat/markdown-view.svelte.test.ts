@@ -8,7 +8,7 @@ describe('Markdown.svelte', () => {
 
   beforeEach(() => {
     vi.useFakeTimers();
-    // 最初の描画が「前回から 100ms 以上」と判定されるよう、時計を進めておく
+    // Advance the clock so the first render counts as "100ms or more since the last one"
     vi.advanceTimersByTime(1000);
     target = document.createElement('div');
   });

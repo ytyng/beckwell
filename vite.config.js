@@ -39,7 +39,7 @@ function listBundledModules(file) {
 export default defineConfig(async () => ({
   plugins: [tailwindcss(), sveltekit(), ...(bundledModulesFile ? [listBundledModules(bundledModulesFile)] : [])],
 
-  // vitest でコンポーネントを mount するため、svelte のブラウザ用のビルドを解決させる (既定ではサーバー用が選ばれる)
+  // Resolve svelte's browser build so that vitest can mount components (the server build is chosen by default)
   // @ts-expect-error process is a nodejs global
   resolve: process.env.VITEST ? { conditions: ["browser"] } : undefined,
 

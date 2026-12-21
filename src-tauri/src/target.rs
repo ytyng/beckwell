@@ -1,4 +1,4 @@
-// 接続先 (ローカル / SSH / Kubernetes) の設定と、接続先ごとのコマンドの組み立て
+// Settings for targets (local / SSH / Kubernetes), and building the commands for each target
 use portable_pty::CommandBuilder;
 use serde::{Deserialize, Serialize};
 use std::process::Command;
@@ -9,31 +9,38 @@ pub const LOCAL_TARGET: &str = "local";
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct TargetConfig {
     pub name: String,
-    // ssh に渡す接続先 (~/.ssh/config の Host、または user@host)
+    // The target passed to ssh (a Host in ~/.ssh/config, or user@host)
     pub ssh: Option<String>,
     pub kubernetes: Option<KubernetesConfig>,
     pub working_directory: Option<String>,
-    // その接続先で使えるエージェント (claude / codex)。省略時は両方。入っていないものは新規タブの画面で選べない
+    // Agents available on this target (claude / codex). Both when omitted. Those not listed cannot
+    // be chosen on the new-tab screen
     pub agents: Option<Vec<Agent>>,
-    // 権限確認を飛ばしてエージェントを起動する (Claude は --dangerously-skip-permissions、Codex は承認なし・サンドボックスなし)
+    // Start the agent without permission prompts (--dangerously-skip-permissions for Claude; no
+    // approvals and no sandbox for Codex)
     #[serde(default)]
     pub skip_permissions: bool,
-    // ssh のエージェントフォワーディング (ssh だけ)。省略時は -a で無効にする。
-    // Option なのは、Kubernetes の接続先に書かれた時に (false でも) 設定の誤りとして断るため
+    // ssh agent forwarding (ssh only). Disabled with -a when omitted.
+    // It is an Option so that, when written on a Kubernetes target, it is rejected as a settings
+    // error (even when false)
     pub forward_agent: Option<bool>,
-    // タブと会話の先頭に出すアバター。http(s) の URL か、手元の画像ファイルのパス (avatar.rs)
+    // Avatar shown on the tab and at the start of the conversation. An http(s) URL or the path of a
+    // local image file (avatar.rs)
     pub avatar: Option<String>,
-    // op-bridge の逆トンネル (ssh だけ)。接続先の op が Mac の 1Password に読み取りを頼めるようにする
+    // Reverse tunnel for op-bridge (ssh only). Lets op on the target ask the Mac's 1Password for
+    // reads
     pub op_bridge: Option<OpBridgeConfig>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct OpBridgeConfig {
-    // 接続先のホームディレクトリ。転送先のソケットは <remoteHome>/.op-bridge/ に作る。
-    // ssh の -R は接続先の ~ を展開しないので、絶対パスで書く
+    // The home directory on the target. The forwarded socket is created in
+    // <remoteHome>/.op-bridge/.
+    // ssh's -R does not expand ~ on the target, so write an absolute path
     pub remote_home: String,
-    // Mac 側のソケット名 (~/.op-bridge/<host>.sock)。承認ダイアログに出る名前でもある。省略時は接続先の name
+    // The socket name on the Mac (~/.op-bridge/<host>.sock). Also the name shown in the approval
+    // dialog. Defaults to the target's name
     pub host: Option<String>,
 }
 
@@ -49,7 +56,7 @@ pub struct KubernetesConfig {
     pub kubeconfig: Option<String>,
     pub context: Option<String>,
     pub namespace: Option<String>,
-    // pod は `kubectl exec deploy/<名前>` に選ばせる
+    // Let `kubectl exec deploy/<name>` pick the pod
     pub deployment: String,
     pub container: Option<String>,
 }
@@ -66,7 +73,7 @@ pub struct Target {
     pub name: String,
     pub connection: Connection,
     pub working_directory: Option<String>,
-    // この接続先で使えるエージェント (Shell は含めない。Shell は常に開ける)
+    // Agents available on this target (Shell is not included. Shell can always be opened)
     pub agents: Vec<Agent>,
     pub skip_permissions: bool,
     pub forward_agent: bool,
@@ -81,7 +88,8 @@ impl Target {
             connection: Connection::Local,
             working_directory,
             agents: ALL_AGENTS.to_vec(),
-            // ローカルは config.yaml の targets に書けないので、手元で権限確認を飛ばす経路は無い
+            // Local cannot be written in config.yaml's targets, so there is no way to skip
+            // permission prompts locally
             skip_permissions: false,
             forward_agent: false,
             avatar: None,
@@ -89,7 +97,7 @@ impl Target {
         }
     }
 
-    // この接続先でそのエージェントを起動してよいか。素のシェルは常に開ける
+    // Whether this agent may be started on this target. A plain shell can always be opened
     pub fn check_agent(&self, agent: Agent) -> Result<(), String> {
         if agent == Agent::Shell || self.agents.contains(&agent) {
             Ok(())
@@ -111,7 +119,7 @@ impl Target {
     }
 }
 
-// タブで起動するもの。shell はターミナルタブ専用 (素のシェル)
+// What a tab starts. shell is for terminal tabs only (a plain shell)
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Agent {
@@ -121,14 +129,16 @@ pub enum Agent {
     Shell,
 }
 
-// 外したエージェントの名前 (pi は 0.58.0 で外した。CYBERNEURA-DEV-1573)
+// Names of removed agents (pi was removed in 0.58.0. CYBERNEURA-DEV-1573)
 const REMOVED_AGENTS: &[&str] = &["pi"];
 
-/// 外したエージェントを、Config へデシリアライズする前の設定 (YAML) から取り除く。
-/// 前の版で書いた `targets[].agents: [claude, pi]` や `startupTab.agent: pi` が 1 か所でも残っていると、
-/// `Agent` のデシリアライズに失敗して、無関係な接続先や設定まで丸ごと読めなくなるため。
-/// `agents` から取り除いて空になった接続先は、`build_targets` が設定の誤りとして断る
-/// (空を「省略」とみなして全てのエージェントを許すと、利用者が絞った接続先で使えるものが増える)
+/// Removes the removed agents from the settings (YAML) before they are deserialized into Config.
+/// If even one `targets[].agents: [claude, pi]` or `startupTab.agent: pi` written by an earlier
+/// version remains, deserializing `Agent` fails and the whole file, including unrelated targets and
+/// settings, can no longer be read.
+/// A target whose `agents` becomes empty after the removal is rejected by `build_targets` as a
+/// settings error (treating empty as "omitted" and allowing every agent would widen what is
+/// available on a target the user had narrowed down)
 pub fn drop_removed_agents(doc: &mut serde_yaml::Mapping) {
     let removed = |value: &serde_yaml::Value| value.as_str().is_some_and(|name| REMOVED_AGENTS.contains(&name));
     if let Some(serde_yaml::Value::Sequence(targets)) = doc.get_mut("targets") {
@@ -138,17 +148,19 @@ pub fn drop_removed_agents(doc: &mut serde_yaml::Mapping) {
             }
         }
     }
-    // 起動時のタブは省略時の既定 (ローカルの Claude のチャット) に戻す
+    // Reset the startup tab to the default used when it is omitted (a local Claude chat)
     if doc.get("startupTab").and_then(|tab| tab.get("agent")).is_some_and(removed) {
         doc.remove("startupTab");
     }
 }
 
-// 接続先の agents を省略した時に使えるエージェント
+// Agents available when a target omits agents
 const ALL_AGENTS: [Agent; 3] = [Agent::Claude, Agent::Codex, Agent::OpenCode];
 
-// 権限確認を飛ばす時に足す引数。チャットの `codex app-server` にはターミナルの `--dangerously-bypass-approvals-and-sandbox`
-// に当たるフラグが無いので、設定の上書き (-c) で渡す (thread/start の既定の承認方針とサンドボックスになる。codex 0.162 で確認)
+// Arguments added to skip permission prompts. The chat's `codex app-server` has no flag matching
+// the terminal's `--dangerously-bypass-approvals-and-sandbox`, so pass them as config overrides
+// (-c) (they become the default approval policy and sandbox of thread/start. Checked with codex
+// 0.162)
 const CLAUDE_SKIP_PERMISSIONS: &[&str] = &["--dangerously-skip-permissions"];
 const CODEX_TERMINAL_SKIP_PERMISSIONS: &[&str] = &["--dangerously-bypass-approvals-and-sandbox"];
 const CODEX_CHAT_SKIP_PERMISSIONS: &[&str] = &["-c", "approval_policy=\"never\"", "-c", "sandbox_mode=\"danger-full-access\""];
@@ -163,7 +175,7 @@ impl Agent {
         }
     }
 
-    // ターミナルタブでエージェントを起動するコマンド行 (シェルに打ち込む)
+    // The command line that starts the agent in a terminal tab (typed into the shell)
     fn terminal_command(self, skip_permissions: bool) -> Option<String> {
         let command = self.command()?;
         let args: &[&str] = match (self, skip_permissions) {
@@ -174,19 +186,19 @@ impl Agent {
         Some(std::iter::once(command).chain(args.iter().copied()).collect::<Vec<_>>().join(" "))
     }
 
-    // チャットタブで権限確認を飛ばす時に、起動コマンドに足す引数
+    // Arguments added to the start command when skipping permission prompts in a chat tab
     pub fn chat_skip_permissions_args(self) -> &'static [&'static str] {
         match self {
             Agent::Claude => CLAUDE_SKIP_PERMISSIONS,
             Agent::Codex => CODEX_CHAT_SKIP_PERMISSIONS,
-            // OpenCode は自分の設定 (permission) に従う
+            // OpenCode follows its own settings (permission)
             Agent::OpenCode | Agent::Shell => &[],
         }
     }
 }
 
-// `-` で始まる値をコマンドの引数に置くと、ssh / kubectl のオプションとして解釈される
-// (例: ssh の `-oProxyCommand=...` は任意のコマンドを実行できる)
+// A value starting with `-` in a command argument is interpreted as an ssh / kubectl option
+// (e.g. ssh's `-oProxyCommand=...` can run any command)
 fn reject_option_like(label: &str, value: &str) -> Result<(), String> {
     if value.trim().is_empty() {
         return Err(format!("{} is empty", label));
@@ -282,8 +294,8 @@ pub fn build_targets(configs: &[TargetConfig]) -> Result<Vec<Target>, String> {
     Ok(targets)
 }
 
-// ソケットのパスは `-R <remote>:<local>` に入れる。ssh は `:` で区切り、`\\` をエスケープとして消費する。
-// 空白は home-files の `$(op-bridge ssh-forward-arg ...)` と同じく断っておく
+// The socket path goes into `-R <remote>:<local>`. ssh splits on `:` and consumes `\\` as an
+// escape. Whitespace is also rejected, as in home-files' `$(op-bridge ssh-forward-arg ...)`
 fn unsafe_in_forward(path: &str) -> bool {
     path.contains(':') || path.contains('\\') || path.chars().any(char::is_whitespace)
 }
@@ -314,10 +326,13 @@ fn op_bridge_socket_dir() -> Option<std::path::PathBuf> {
     dirs::home_dir().map(|h| h.join(".op-bridge"))
 }
 
-// ssh に足す `-o ControlPath=none -R <remote>:<local>`。ControlPath=none は、接続共有 (ControlMaster) の親接続に
-// 転送を載せないため (載るとタブを閉じても転送が残る)。Mac 側で op-bridge daemon が動いていない (ソケットが無い) 時は何も足さない。
-// 転送先のソケットは ssh ごとに別の名前にする。sshd は切断時にソケットのファイルを消さないので、
-// 同じ名前だと次の接続が bind に失敗する (接続先の op-bridge が、繋がらないソケットを消して生きているものを探す)
+// The `-o ControlPath=none -R <remote>:<local>` added to ssh. ControlPath=none keeps the forward
+// off the master connection of connection sharing (ControlMaster) (otherwise the forward remains
+// after the tab is closed). Adds nothing when the op-bridge daemon is not running on the Mac (no
+// socket).
+// The forwarded socket gets a different name for each ssh. sshd does not remove the socket file on
+// disconnect, so with the same name the next connection fails to bind (op-bridge on the target
+// removes sockets that do not connect and looks for a live one)
 #[cfg(unix)]
 fn op_bridge_forward(op: &OpBridge, local_dir: &std::path::Path) -> Option<[String; 4]> {
     use std::os::unix::fs::FileTypeExt;
@@ -343,7 +358,7 @@ fn op_bridge_forward(op: &OpBridge, local_dir: &std::path::Path) -> Option<[Stri
     Some(["-o".to_string(), "ControlPath=none".to_string(), "-R".to_string(), format!("{}:{}", remote, local)])
 }
 
-// op-bridge の daemon は Unix ソケットで待つ。Windows には無いので何も足さない
+// The op-bridge daemon listens on a Unix socket. Windows has none, so nothing is added
 #[cfg(not(unix))]
 fn op_bridge_forward(_op: &OpBridge, _local_dir: &std::path::Path) -> Option<[String; 4]> {
     None
@@ -358,8 +373,9 @@ pub fn expand_home(path: &str) -> String {
     path.to_string()
 }
 
-// canonicalize の結果を、ほかのプログラムに渡せる形にする。Windows の canonicalize は `\\?\C:\...` を返し、
-// これを作業ディレクトリにすると cmd.exe が断り、Claude Code は記録のディレクトリを別の名前にする
+// Makes a canonicalize result usable by other programs. On Windows, canonicalize returns
+// `\\?\C:\...`; as a working directory, cmd.exe rejects it and Claude Code names its record
+// directory differently
 pub(crate) fn plain_path(path: std::path::PathBuf) -> std::path::PathBuf {
     #[cfg(windows)]
     if let Some(rest) = path.to_str().and_then(|p| p.strip_prefix(r"\\?\")) {
@@ -374,7 +390,7 @@ pub(crate) fn sh_quote(value: &str) -> String {
     format!("'{}'", value.replace('\'', "'\\''"))
 }
 
-// sh の `cd --` に渡す引数。`~` は引用符の中では展開されないので $HOME に置き換える
+// The argument for sh's `cd --`. `~` is not expanded inside quotes, so it is replaced with $HOME
 fn cd_argument(directory: &str) -> String {
     if directory == "~" {
         "\"$HOME\"".to_string()
@@ -385,28 +401,33 @@ fn cd_argument(directory: &str) -> String {
     }
 }
 
-// 接続先の側で使うログインシェル。コンテナでは SHELL が無いことがあり、その時は bash があれば bash、無ければ sh。
-// concat! に渡すのでマクロにしてある
+// The login shell used on the target. Containers may have no SHELL; then bash if available,
+// otherwise sh.
+// A macro because it is passed to concat!
 macro_rules! login_shell {
     () => {
         "${SHELL:-$(command -v bash || echo /bin/sh)}"
     };
 }
 
-// argv を起動する sh スクリプト (手元でも、接続先の側でも使う)。
-// PATH を .zshrc などの対話シェル用の rc ファイルでしか通していない環境があるので、対話ログインシェル (-lic) を経由する。
-// rc ファイルが出力するもの (バナーや「no job control」の警告) が JSON 行の中継に混ざらないよう、
-// rc の実行中は標準出力と標準エラーを捨て、コマンドを exec する時に fd 3 / 4 から元へ戻す。
-// 途中は全て exec で置き換えるので、このスクリプトを起動したプロセスの PID が、最後に起動するプログラムの PID になる
-// (アプリはその PID に SIGTERM を送る)。
-// ただし bash 3.2 (macOS の /bin/bash) は対話ログインシェルの起動時に fd 3 以降を閉じるので、
-// 先に fd 3 へ書けるかを試し、書けなければ非対話のログインシェル (-lc) にする
+// sh script that starts argv (used both locally and on the target).
+// Some environments set PATH only in rc files for interactive shells such as .zshrc, so go through
+// an interactive login shell (-lic).
+// So that what the rc files print (banners, "no job control" warnings) does not mix into the
+// relayed JSON lines, stdout and stderr are discarded while the rc runs, and restored from fd 3 / 4
+// when the command is exec'd.
+// Every step is replaced with exec, so the PID of the process that started this script becomes the
+// PID of the program started last (the app sends SIGTERM to that PID).
+// However, bash 3.2 (macOS's /bin/bash) closes fd 3 and above when starting as an interactive
+// login shell, so first try writing to fd 3, and if that fails use a non-interactive login shell
+// (-lc)
 fn launch_script(working_directory: Option<&str>, argv: &[String]) -> String {
     let mut script = String::new();
     if let Some(directory) = working_directory {
         script.push_str(&format!("cd -- {} || exit 1\n", cd_argument(directory)));
     }
-    // rc には標準入力も見せない (rc が読むと、最初の JSON 行が失われる)。rc が cd しても、exec の前に元のディレクトリへ戻る
+    // Do not show stdin to the rc either (if the rc reads it, the first JSON line is lost). Even if
+    // the rc runs cd, it returns to the original directory before exec
     script.push_str(concat!(
         "exec 3>&1 4>&2 5<&0 1>/dev/null 2>/dev/null </dev/null\n",
         "s=\"", login_shell!(), "\"\n",
@@ -423,10 +444,11 @@ fn launch_script(working_directory: Option<&str>, argv: &[String]) -> String {
     script
 }
 
-// 手元で起動するプログラムと引数 (ssh / kubectl)。ローカルの接続先では None。
-// op_bridge_dir は Mac 側の op-bridge のソケットのディレクトリ。タブが開いている間続く接続 (ターミナル・チャットの
-// エージェント) にだけ渡し、op-bridge の逆トンネルを付ける (一覧の取得などの短い ssh に付けると、
-// 終わるたびに使えないソケットが接続先に残る)
+// The program and arguments started locally (ssh / kubectl). None for the local target.
+// op_bridge_dir is the directory of op-bridge's sockets on the Mac. It is passed only for
+// connections that last while the tab is open (the terminal and chat agents) and adds the op-bridge
+// reverse tunnel (on short ssh runs such as fetching lists, each run would leave an unusable socket
+// on the target)
 fn connector(target: &Target, tty: bool, op_bridge_dir: Option<&std::path::Path>, remote_command: &[String]) -> Option<Vec<String>> {
     match &target.connection {
         Connection::Local => None,
@@ -435,8 +457,10 @@ fn connector(target: &Target, tty: bool, op_bridge_dir: Option<&std::path::Path>
             if tty {
                 args.push("-t".into());
             } else {
-                // パイプで繋ぐ時はパスワードなどを尋ねられても答えられないので、尋ねずに失敗させる。
-                // 回線が黙って切れた時に 1 分ほどで気づけるよう、キープアライブを送る (チャットタブは切断を待つ以外に知る手段が無い)
+                // When connected through a pipe, prompts such as passwords cannot be answered, so
+                // fail instead of asking.
+                // Send keepalives so a silently dropped connection is noticed within about a minute
+                // (a chat tab has no other way to know than waiting for the disconnect)
                 args.extend([
                     "-T".into(),
                     "-o".into(),
@@ -447,7 +471,8 @@ fn connector(target: &Target, tty: bool, op_bridge_dir: Option<&std::path::Path>
                     "ServerAliveCountMax=4".into(),
                 ]);
             }
-            // 無効の時も -a を明示する。~/.ssh/config の ForwardAgent yes が効かないように
+            // Pass -a explicitly even when disabled, so ForwardAgent yes in ~/.ssh/config does not
+            // apply
             args.push(if target.forward_agent { "-A" } else { "-a" }.into());
             if let (Some(op), Some(dir)) = (&target.op_bridge, op_bridge_dir) {
                 if let Some(forward) = op_bridge_forward(op, dir) {
@@ -455,7 +480,8 @@ fn connector(target: &Target, tty: bool, op_bridge_dir: Option<&std::path::Path>
                 }
             }
             args.extend(["--".into(), destination.clone()]);
-            // ssh は残りの引数を空白で連結して相手のログインシェルに渡すので、1 つの文字列にまとめて引用する
+            // ssh joins the remaining arguments with spaces and passes them to the remote login
+            // shell, so quote them into one string
             let joined: Vec<String> = remote_command.iter().map(|a| sh_quote(a)).collect();
             args.push(joined.join(" "));
             Some(args)
@@ -488,16 +514,19 @@ fn local_shell() -> String {
     std::env::var("SHELL").unwrap_or_else(|_| "/bin/zsh".to_string())
 }
 
-// stdin / stdout をパイプで繋いで argv を起動するコマンド (チャットタブ用)。
-// GUI アプリはシェルの PATH を引き継がないので、手元で起動するもの (claude / codex / ssh / kubectl) も
-// launch_script で対話ログインシェル経由にする (開発時はターミナルの PATH を引き継ぐので、-lc でも見つかってしまう)。
-// スクリプトは最後まで exec で置き換えるので、子プロセスの PID は起動したプログラム自身を指す。
-// Windows では手元のシェルを挟まずに直接起動する (下の pipe_command_with)
+// The command that starts argv with stdin / stdout connected through pipes (for chat tabs).
+// GUI apps do not inherit the shell's PATH, so the things started locally (claude / codex / ssh /
+// kubectl) also go through an interactive login shell via launch_script (during development the
+// terminal's PATH is inherited, so they are found even with -lc).
+// The script replaces itself with exec all the way, so the child process's PID points to the
+// started program itself.
+// On Windows they are started directly without a local shell (pipe_command_with below)
 pub fn pipe_command(target: &Target, working_directory: Option<&str>, argv: &[String]) -> Command {
     pipe_command_with(target, working_directory, argv, None)
 }
 
-// チャットタブのエージェント用。タブが開いている間続くので、op-bridge の逆トンネルを付ける
+// For the chat tab's agent. It lasts while the tab is open, so the op-bridge reverse tunnel is
+// added
 pub fn agent_pipe_command(target: &Target, working_directory: Option<&str>, argv: &[String]) -> Command {
     pipe_command_with(target, working_directory, argv, op_bridge_socket_dir().as_deref())
 }
@@ -523,8 +552,9 @@ fn pipe_command_with(
     command
 }
 
-// Windows の GUI アプリは利用者の PATH を引き継ぐので、ログインシェルを挟まない (sh があるとも限らない)。
-// 接続先の側で動かすスクリプトは Unix と同じ
+// Windows GUI apps inherit the user's PATH, so no login shell is put in between (sh may not exist
+// either).
+// The script run on the target is the same as on Unix
 #[cfg(windows)]
 fn pipe_command_with(
     target: &Target,
@@ -551,7 +581,8 @@ fn pipe_command_with(
     command
 }
 
-// GUI アプリからコンソールのプログラムを起動すると、そのたびにコンソールのウィンドウが開く。Windows 以外では何もしない
+// Starting a console program from a GUI app opens a console window each time. Does nothing outside
+// Windows
 pub(crate) fn hide_console(command: &mut Command) {
     #[cfg(windows)]
     {
@@ -567,19 +598,21 @@ pub(crate) fn hide_console(command: &mut Command) {
 pub(crate) mod windows {
     use std::path::{Path, PathBuf};
 
-    // cmd.exe は、名前だけのコマンドを PATH より先に作業ディレクトリから探す。作業ディレクトリは利用者が開いた
-    // プロジェクトなので、そこに置かれた node.exe などを .cmd のシム (npm が入れる claude / codex) が起動してしまう。
-    // この変数があると、cmd.exe は作業ディレクトリを探さない。子孫にも引き継がれる
+    // cmd.exe looks for a bare command name in the working directory before PATH. The working
+    // directory is the project the user opened, so a .cmd shim (the claude / codex npm installs)
+    // would start a node.exe or similar placed there.
+    // With this variable, cmd.exe does not search the working directory. Descendants inherit it
     pub const NO_CURRENT_DIRECTORY_ENV: &str = "NoDefaultCurrentDirectoryInExePath";
 
-    // CreateProcess は .exe しか PATH から探さない。npm が入れる codex などは .cmd なので、拡張子を補って探す。
-    // 見つからなければ名前のまま返す (起動の失敗として呼び出し元に伝わる)
+    // CreateProcess only looks up .exe on PATH. codex and others installed by npm are .cmd, so look
+    // up with the extension added.
+    // If nothing is found, return the name as is (the caller sees it as a start failure)
     pub fn resolve_program(name: &str) -> PathBuf {
         if name.contains(['/', '\\']) || Path::new(name).extension().is_some() {
             return PathBuf::from(name);
         }
         let path = std::env::var_os("PATH").unwrap_or_default();
-        // Claude Code のネイティブ版のインストール先 (~/.local/bin) は、PATH に入っていないことがある
+        // The install location of Claude Code's native build (~/.local/bin) may not be on PATH
         let local_bin = dirs::home_dir().map(|home| home.join(".local").join("bin"));
         if let Some(found) = find_in(std::env::split_paths(&path).chain(local_bin), name) {
             return found;
@@ -594,7 +627,8 @@ pub(crate) mod windows {
 
     fn find_in(directories: impl Iterator<Item = PathBuf>, name: &str) -> Option<PathBuf> {
         for directory in directories {
-            // 相対の項目 (`.` や空) は作業ディレクトリを指すので、そこからは起動しない
+            // Relative entries (`.` or empty) point to the working directory, so nothing is started
+            // from them
             if !directory.is_absolute() {
                 continue;
             }
@@ -613,11 +647,13 @@ pub(crate) mod windows {
         find_in(directories.into_iter(), name)
     }
 
-    // Git for Windows の sh。Explorer から起動したアプリの PATH には Git\cmd しか無く、sh は見つからない。
-    // usr\bin\sh.exe ではなく bin\sh.exe を使う (こちらは grep や awk のある usr\bin を PATH に足してから起動する)
+    // Git for Windows' sh. An app started from Explorer has only Git\cmd on PATH, so sh is not
+    // found.
+    // Use bin\sh.exe rather than usr\bin\sh.exe (it adds usr\bin, which has grep and awk, to PATH
+    // before starting)
     fn git_sh() -> Option<PathBuf> {
         let mut roots: Vec<PathBuf> = Vec::new();
-        // Claude Code が使う bash の場所 (<Git>\bin\bash.exe) を教える変数
+        // The variable that tells Claude Code where bash is (<Git>\bin\bash.exe)
         if let Some(bash) = std::env::var_os("CLAUDE_CODE_GIT_BASH_PATH") {
             if let Some(root) = Path::new(&bash).parent().and_then(Path::parent) {
                 roots.push(root.to_path_buf());
@@ -641,14 +677,16 @@ pub(crate) mod windows {
         roots.into_iter().map(|root| root.join("bin").join("sh.exe")).find(|sh| sh.is_file())
     }
 
-    // ターミナルタブのシェル。PowerShell 7 があればそれ、無ければ Windows に付属の Windows PowerShell
+    // The terminal tab's shell. PowerShell 7 if present, otherwise the Windows PowerShell bundled
+    // with Windows
     pub fn local_shell() -> PathBuf {
         let path = std::env::var_os("PATH").unwrap_or_default();
         find_in(std::env::split_paths(&path), "pwsh").unwrap_or_else(|| PathBuf::from("powershell.exe"))
     }
 
-    // プロセスを子孫ごと止める。Windows には SIGTERM に当たるものが無く、.cmd 経由で起動したプログラム
-    // (cmd.exe の子の node) は、起動した子プロセスを止めただけでは残る
+    // Stops a process together with its descendants. Windows has nothing like SIGTERM, and a
+    // program started through a .cmd (node, a child of cmd.exe) remains when only the started child
+    // process is stopped
     pub fn kill_process_tree(pid: u32) {
         let mut command = std::process::Command::new("taskkill");
         command
@@ -661,10 +699,11 @@ pub(crate) mod windows {
     }
 }
 
-// 接続先の側でターミナル用のシェルを開く sh スクリプト。作業ディレクトリへ移動し、エージェントを選んでいれば
-// 対話ログインシェル経由で実行し、それが終わったらログインシェルに移る。
-// シェルが開いてからコマンドを打ち込む方法は取らない。ssh がパスワードやホスト鍵の確認を尋ねた時、
-// 先に送った入力がその応答として読まれてしまう
+// sh script that opens the terminal's shell on the target. It moves to the working directory, runs
+// the agent through an interactive login shell if one was chosen, and moves on to a login shell
+// when that ends.
+// Typing the command after the shell opens is not used: when ssh asks for a password or host key
+// confirmation, the input sent earlier would be read as the answer
 fn remote_pty_script(working_directory: Option<&str>, agent: Agent, skip_permissions: bool) -> String {
     let mut script = String::new();
     if let Some(directory) = working_directory {
@@ -678,7 +717,7 @@ fn remote_pty_script(working_directory: Option<&str>, agent: Agent, skip_permiss
     script
 }
 
-// PTY で起動するシェル (ターミナルタブ用)
+// The shell started in a PTY (for terminal tabs)
 #[cfg(not(windows))]
 pub fn pty_command(target: &Target, agent: Agent) -> CommandBuilder {
     let mut command = CommandBuilder::new(local_shell());
@@ -689,7 +728,8 @@ pub fn pty_command(target: &Target, agent: Agent) -> CommandBuilder {
     ];
     match connector(target, true, op_bridge_socket_dir().as_deref(), &remote_command) {
         Some(args) => {
-            // ssh / kubectl も対話ログインシェルの PATH で探す。端末に繋がっているので、rc の出力はそのまま見せる
+            // Look up ssh / kubectl on the interactive login shell's PATH too. It is attached to a
+            // terminal, so the rc output is shown as is
             command.args(["-lic", "exec \"$@\"", "sh"]);
             command.args(args);
         }
@@ -700,7 +740,7 @@ pub fn pty_command(target: &Target, agent: Agent) -> CommandBuilder {
     command
 }
 
-// Windows では、ローカルは PowerShell を、リモートは ssh / kubectl を直接 PTY (ConPTY) で起動する
+// On Windows, PowerShell is started locally, and ssh / kubectl remotely, directly in a PTY (ConPTY)
 #[cfg(windows)]
 pub fn pty_command(target: &Target, agent: Agent) -> CommandBuilder {
     let remote_command = vec![
@@ -724,13 +764,15 @@ pub fn pty_command(target: &Target, agent: Agent) -> CommandBuilder {
     command
 }
 
-// ローカルのシェルが開いた後に、最初の入力として送るコマンド行。
-// startupCommand は素のシェル用で、エージェントを選んだ時はそのコマンドだけを実行する。
-// リモートでは pty_command が起動時のコマンドとして渡すので、何も送らない。
-// restore_cwd の時は、rc ファイルが cd していても指定のディレクトリへ戻す。ディレクトリ名は打ち込まず、
-// 環境変数 (CWD_ENV。spawn_shell が設定する) で渡す。キー入力として送ると、クォートしても名前の中の制御文字
-// (Ctrl-U など。ロケールが UTF-8 でなければ多バイト文字の途中のバイトも) を行エディタが編集キーとして解釈し、
-// 後ろの文字がコマンドとして実行される (ディレクトリ名は他人が付けたものでありうる)
+// The command line sent as the first input after the local shell opens.
+// startupCommand is for the plain shell; when an agent is chosen, only its command is run.
+// Remotely, pty_command passes it as the startup command, so nothing is sent.
+// With restore_cwd, it returns to the given directory even if the rc files ran cd. The directory
+// name is not typed; it is passed in an environment variable (CWD_ENV, set by spawn_shell). If it
+// were sent as keystrokes, even quoted, control characters in the name (such as Ctrl-U, and when
+// the locale is not UTF-8, bytes in the middle of multibyte characters) would be interpreted by the
+// line editor as editing keys, and the rest would run as a command (the directory name may have
+// been chosen by someone else)
 pub const CWD_ENV: &str = "BECKWELL_CWD";
 
 pub fn pty_initial_input(target: &Target, agent: Agent, startup_command: Option<&str>, restore_cwd: bool) -> Option<String> {
@@ -741,7 +783,8 @@ pub fn pty_initial_input(target: &Target, agent: Agent, startup_command: Option<
         Some(command) => Some(command),
         None => startup_command.map(|c| c.to_string()),
     };
-    // Windows のシェル (PowerShell) は sh の構文を読めない。cwd は起動時に渡してあるので、戻す入力は送らない
+    // The Windows shell (PowerShell) cannot read sh syntax. cwd is passed at start, so no input to
+    // return to it is sent
     if !restore_cwd || cfg!(windows) {
         return input;
     }
@@ -758,7 +801,7 @@ mod tests {
 
     #[test]
     fn drop_removed_agents_keeps_a_config_written_with_pi_readable() {
-        // Arrange: pi を外す前の版で書いた設定
+        // Arrange: settings written by a version from before pi was removed
         let mut doc: serde_yaml::Mapping = serde_yaml::from_str(
             "targets:\n  - name: amedeo\n    ssh: amedeo\n    agents: [claude, pi]\n  - name: only-pi\n    ssh: only-pi\n    agents: [pi]\n  - name: york\n    ssh: york\nstartupTab:\n  mode: chat\n  agent: pi\n",
         )
@@ -768,7 +811,8 @@ mod tests {
         drop_removed_agents(&mut doc);
         let targets: Vec<TargetConfig> = serde_yaml::from_value(doc.get("targets").unwrap().clone()).unwrap();
 
-        // Assert: pi だけを落とし、他の接続先はそのまま読める。pi だけだった接続先は空になり、build_targets が断る
+        // Assert: only pi is dropped, and the other targets are read as is. A target that had only
+        // pi becomes empty, and build_targets rejects it
         assert_eq!(targets[0].agents, Some(vec![Agent::Claude]));
         assert_eq!(targets[1].agents, Some(vec![]));
         assert_eq!(targets[2].agents, None);
@@ -826,7 +870,8 @@ mod tests {
         values.iter().map(|v| v.to_string()).collect()
     }
 
-    // sh が実際に解釈した結果で確かめる (引用の規則を手で書き写して比べない)
+    // Check against what sh actually interprets (rather than copying the quoting rules by hand and
+    // comparing)
     #[cfg(unix)]
     fn sh_eval(script: &str) -> String {
         let output = Command::new("sh").arg("-c").arg(script).output().unwrap();
@@ -865,10 +910,11 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn launch_script_runs_argv_and_hides_rc_output() {
-        // Arrange: rc ファイルの代わりに、標準出力と標準エラーへ書いてから argv を exec する偽のシェルを使う
+        // Arrange: instead of rc files, use a fake shell that writes to stdout and stderr and then
+        // exec's argv
         let dir = std::env::temp_dir().join(format!("beckwell-test-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
-        // macOS の一時ディレクトリはシンボリックリンクの先にあるので、pwd -P と比べられる形にしておく
+        // macOS's temporary directory is behind a symbolic link, so make it comparable with pwd -P
         let dir = std::fs::canonicalize(&dir).unwrap();
         let fake_shell = dir.join("fake-shell");
         std::fs::write(
@@ -892,7 +938,8 @@ mod tests {
             .output()
             .unwrap();
 
-        // Assert: argv はそのまま届き、作業ディレクトリで動き、rc の出力はどちらにも出ない
+        // Assert: argv arrives as is, runs in the working directory, and the rc output appears on
+        // neither stream
         let stdout = String::from_utf8(output.stdout).unwrap();
         let stderr = String::from_utf8(output.stderr).unwrap();
         assert_eq!(stdout, format!("{}\na b|c'd|", dir.to_string_lossy()));
@@ -900,11 +947,12 @@ mod tests {
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
-    // 偽のシェルでは分からない、実際のシェルごとの差 (bash 3.2 は対話ログインシェルで fd 3 以降を閉じる) を確かめる
+    // Check the real per-shell differences a fake shell cannot show (bash 3.2 closes fd 3 and above
+    // as an interactive login shell)
     #[cfg(unix)]
     #[test]
     fn launch_script_works_with_real_login_shells() {
-        // Arrange: rc ファイルの無い HOME を使い、利用者の rc に左右されないようにする
+        // Arrange: use a HOME without rc files so the user's rc does not affect the result
         let home = std::env::temp_dir().join(format!("beckwell-home-{}", std::process::id()));
         std::fs::create_dir_all(&home).unwrap();
         let shells: Vec<&str> = ["/bin/zsh", "/bin/bash", "/bin/dash", "/bin/sh"]
@@ -930,14 +978,15 @@ mod tests {
             let ok = run(shell, &["sh", "-c", "printf out; printf err >&2"]);
             let missing = run(shell, &["beckwell-no-such-command"]);
 
-            // Assert: 出力はそのまま届き、コマンドが無い時は理由が標準エラーに出る
+            // Assert: the output arrives as is, and when the command is missing the reason goes to
+            // stderr
             assert_eq!(String::from_utf8_lossy(&ok.stdout), "out", "stdout with {}", shell);
             assert_eq!(String::from_utf8_lossy(&ok.stderr), "err", "stderr with {}", shell);
             assert!(!missing.status.success(), "exit status with {}", shell);
             assert!(!missing.stderr.is_empty(), "error message with {}", shell);
         }
 
-        // Act: SHELL が無い環境 (コンテナ) でも起動できる
+        // Act: it can start even without SHELL (containers)
         let without_shell = Command::new("sh")
             .arg("-c")
             .arg(launch_script(None, &strings(&["sh", "-c", "printf out"])))
@@ -960,16 +1009,17 @@ mod tests {
         // Act
         let output = Command::new("sh").arg("-c").arg(&script).output().unwrap();
 
-        // Assert: 別のディレクトリで起動してしまわない
+        // Assert: it does not start in another directory
         assert!(!output.status.success());
         assert_eq!(String::from_utf8(output.stdout).unwrap(), "");
     }
 
-    // GUI から起動したアプリと同じく、PATH に何も通っていない状態から、ログインシェルの rc が通す PATH でコマンドを見つける
+    // Like an app started from the GUI, start with nothing on PATH and find the command on the PATH
+    // set by the login shell's rc
     #[cfg(unix)]
     #[test]
     fn pipe_command_finds_local_command_through_interactive_login_shell() {
-        // Arrange: 対話シェルの rc (.zshrc) でだけ PATH を通す HOME を作る
+        // Arrange: create a HOME that sets PATH only in the interactive shell's rc (.zshrc)
         let home = std::env::temp_dir().join(format!("beckwell-pipe-{}", std::process::id()));
         let bin = home.join("bin");
         std::fs::create_dir_all(&bin).unwrap();
@@ -994,13 +1044,14 @@ mod tests {
             .output()
             .unwrap();
 
-        // Assert: rc の出力は混ざらず、コマンドの出力だけが届く
+        // Assert: the rc output does not mix in, and only the command's output arrives
         assert_eq!(String::from_utf8_lossy(&output.stdout), "tool:a b");
         assert!(output.status.success());
         std::fs::remove_dir_all(&home).unwrap();
     }
 
-    // .zshrc でだけ PATH を通し、cd と標準入力の読み取りも行う HOME。bin に置いたコマンドが PATH から見つかる
+    // A HOME that sets PATH only in .zshrc and also runs cd and reads stdin. A command placed in
+    // bin is found on PATH
     #[cfg(unix)]
     fn home_with_interfering_rc(name: &str, commands: &[(&str, &str)]) -> std::path::PathBuf {
         let home = std::env::temp_dir().join(format!("beckwell-{}-{}", name, std::process::id()));
@@ -1043,8 +1094,10 @@ mod tests {
         (pid, child.wait_with_output().unwrap())
     }
 
-    // アプリは起動した子プロセスの PID に SIGTERM を送るので、最後に動くプログラムがその PID でなければならない。
-    // rc が cd や標準入力の読み取りをしても、作業ディレクトリと最初の入力行は保たれる
+    // The app sends SIGTERM to the PID of the child it started, so the program that runs last must
+    // have that PID.
+    // Even if the rc runs cd or reads stdin, the working directory and the first input line are
+    // kept
     #[cfg(unix)]
     #[test]
     fn pipe_command_keeps_pid_directory_and_stdin_for_local_target() {
@@ -1066,8 +1119,9 @@ mod tests {
         std::fs::remove_dir_all(&home).unwrap();
     }
 
-    // リモートの経路では、手元のスクリプトの中に、接続先で実行するスクリプトが入れ子になる。
-    // 偽の ssh (引数を連結して sh に解釈させる。接続先のログインシェルの代わり) で、引用が 2 段を通って元に戻ることを確かめる
+    // On the remote path, the script run on the target is nested inside the local script.
+    // With a fake ssh (joins its arguments and has sh interpret them, standing in for the target's
+    // login shell), check that quoting survives both levels and comes back unchanged
     #[cfg(unix)]
     #[test]
     fn pipe_command_passes_nested_script_through_ssh() {
@@ -1125,7 +1179,7 @@ mod tests {
         // Act
         let args = connector(&target, false, None, &remote_command).unwrap();
 
-        // Assert: 相手のシェルが解釈すると元の 3 引数に戻る
+        // Assert: when the remote shell interprets it, it comes back as the original 3 arguments
         assert_eq!(
             &args[..11],
             &strings(&["ssh", "-T", "-o", "BatchMode=yes", "-o", "ServerAliveInterval=15", "-o", "ServerAliveCountMax=4", "-a", "--", "user@host"])[..]
@@ -1212,7 +1266,7 @@ mod tests {
         let short_lived = connector(&target, false, None, &remote_command).unwrap();
         let not_configured = connector(&without, true, Some(&dir), &remote_command).unwrap();
 
-        // Assert: -R は宛先 (--) より前に入る
+        // Assert: -R comes before the destination (--)
         let r = long_lived.iter().position(|a| a == "-R").expect("long-lived ssh gets -R");
         assert_eq!(long_lived[r - 2..r], strings(&["-o", "ControlPath=none"])[..]);
         assert!(r < long_lived.iter().position(|a| a == "--").unwrap());
@@ -1233,7 +1287,8 @@ mod tests {
         let on_terminal = connector(&targets[0], true, None, &remote_command).unwrap();
         let off_terminal = connector(&targets[1], true, None, &remote_command).unwrap();
 
-        // Assert: 既定は -a を明示して無効にする。Kubernetes には false でも書けない
+        // Assert: by default -a is passed explicitly to disable it. It cannot be written for
+        // Kubernetes, even as false
         assert_eq!(&on_chat[..4], &strings(&["ssh", "-T", "-o", "BatchMode=yes"])[..]);
         assert_eq!(&on_chat[8..11], &strings(&["-A", "--", "user@host"])[..]);
         assert_eq!(&on_terminal[..5], &strings(&["ssh", "-t", "-A", "--", "user@host"])[..]);
@@ -1348,7 +1403,8 @@ mod tests {
         let default = build_targets(&[with_agents(None)]).unwrap().remove(0);
         let claude_only = build_targets(&[with_agents(Some(vec![Agent::Claude]))]).unwrap().remove(0);
 
-        // Assert: 省略時は両方。指定した時は、入っていないエージェントだけを断る。素のシェルは常に開ける
+        // Assert: both when omitted. When given, only agents not listed are rejected. A plain shell
+        // can always be opened
         assert!(default.check_agent(Agent::Claude).is_ok());
         assert!(default.check_agent(Agent::Codex).is_ok());
         assert!(claude_only.check_agent(Agent::Claude).is_ok());
@@ -1381,7 +1437,7 @@ mod tests {
         let mut local = Target::local(None);
         local.skip_permissions = true;
 
-        // Act / Assert: 素のシェルの startupCommand には何も付けない
+        // Act / Assert: nothing is added to the plain shell's startupCommand
         assert_eq!(
             pty_initial_input(&local, Agent::Claude, Some("echo hi"), false),
             Some("claude --dangerously-skip-permissions".to_string())
@@ -1407,8 +1463,9 @@ mod tests {
         assert_eq!(pty_initial_input(&remote, Agent::Shell, Some("echo hi"), true), None);
     }
 
-    // Windows はコマンドラインを 1 つの文字列 (32,767 文字まで) で渡す。いちばん長い永続セッションのスクリプトを
-    // ssh の引数にしても収まること (収まらないと、Windows では起動の時点で失敗する)
+    // Windows passes the command line as one string (up to 32,767 characters). The longest
+    // persistent session script must fit when used as an ssh argument (if it does not, starting
+    // fails on Windows)
     #[test]
     fn persistent_session_command_fits_the_windows_command_line() {
         // Arrange
@@ -1421,7 +1478,8 @@ mod tests {
         // Act
         let args = connector(&target, false, None, &remote).unwrap();
 
-        // Assert: 引数ごとの引用符と区切り、" と \ のエスケープ (多めに見て 2 倍) を足しても収まる
+        // Assert: it fits even after adding per-argument quotes and separators and escapes for "
+        // and \ (counting generously as double)
         let length: usize = args.iter().map(|a| a.len() + 3 + a.matches(['"', '\\']).count()).sum();
         assert!(length < 32_767, "{} characters", length);
     }
@@ -1432,7 +1490,8 @@ mod tests {
         // Arrange
         let local = Target::local(None);
 
-        // Act / Assert: cwd は起動時に渡すので、PowerShell が読めない `cd -- "$VAR" &&` を送らない
+        // Act / Assert: cwd is passed at start, so `cd -- "$VAR" &&`, which PowerShell cannot read,
+        // is not sent
         assert_eq!(pty_initial_input(&local, Agent::Codex, None, true), Some("codex".to_string()));
         assert_eq!(pty_initial_input(&local, Agent::Shell, None, true), None);
     }
@@ -1440,7 +1499,8 @@ mod tests {
     #[cfg(windows)]
     #[test]
     fn resolve_program_finds_cmd_shims_and_leaves_unknown_names() {
-        // Arrange: npm が入れるコマンドと同じ、.cmd だけがあるディレクトリを PATH の先頭に置く
+        // Arrange: put a directory containing only a .cmd, like the commands npm installs, at the
+        // front of PATH
         let dir = std::env::temp_dir().join(format!("beckwell-resolve-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let shim = dir.join("beckwell-test-shim.cmd");
@@ -1449,7 +1509,8 @@ mod tests {
             std::iter::once(dir.clone()).chain(std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default())),
         )
         .unwrap();
-        // PATH はプロセス全体のものだが、足すだけなので並行して走るテストには影響しない
+        // PATH is process-wide, but this only adds to it, so it does not affect tests running in
+        // parallel
         std::env::set_var("PATH", &path);
 
         // Act
@@ -1460,7 +1521,7 @@ mod tests {
             .output()
             .unwrap();
 
-        // Assert: .cmd は拡張子付きのパスになり、そのまま起動できる
+        // Assert: the .cmd becomes a path with the extension and can be started as is
         assert_eq!(found, shim);
         assert_eq!(missing, std::path::PathBuf::from("beckwell-no-such-command"));
         assert_eq!(explicit, std::path::PathBuf::from(r"C:\somewhere\tool"));
@@ -1471,8 +1532,8 @@ mod tests {
     #[cfg(windows)]
     #[test]
     fn cmd_shim_does_not_run_a_program_planted_in_the_working_directory() {
-        // Arrange: PATH のディレクトリに、名前だけで別のコマンドを呼ぶシムと本物を置き、
-        // 作業ディレクトリ (開いたプロジェクト) には同じ名前の偽物を置く
+        // Arrange: in a PATH directory, put a shim that calls another command by bare name, and the
+        // real one; in the working directory (the opened project), put a fake with the same name
         let root = std::env::temp_dir().join(format!("beckwell-plant-{}", std::process::id()));
         let bin = root.join("bin");
         let project = root.join("project");
@@ -1498,7 +1559,8 @@ mod tests {
         let unguarded = run(&mut bare);
         let relative = std::env::split_paths(".;bin").collect::<Vec<_>>();
 
-        // Assert: 守りが無いと偽物が動く (このテストが危険を再現できている) が、pipe_command では本物が動く
+        // Assert: without the guard the fake runs (this test can reproduce the danger), but with
+        // pipe_command the real one runs
         assert_eq!(unguarded, "planted");
         assert_eq!(guarded, "real");
         assert!(windows::find_in_for_test(relative, "beckwell-plant-tool").is_none());
@@ -1526,18 +1588,19 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn pty_initial_input_restores_explicit_directory_before_agent() {
-        // Arrange: rc ファイルが移動した後のシェルを再現する。ディレクトリ名には、打ち込むと行エディタが
-        // 編集キーとして解釈する制御文字 (Ctrl-U) を含める
+        // Arrange: reproduce the shell after the rc files moved it. The directory name includes a
+        // control character (Ctrl-U) that the line editor would interpret as an editing key if
+        // typed
         let local = Target::local(None);
         let directory = std::env::temp_dir().canonicalize().unwrap().join(format!("beckwell-cd-\u{15}touch pwned #-{}", std::process::id()));
         std::fs::create_dir_all(&directory).unwrap();
 
-        // Act: エージェントの代わりに pwd を実行する
+        // Act: run pwd in place of the agent
         let input = pty_initial_input(&local, Agent::Shell, Some("pwd"), true).unwrap();
         let output = Command::new("/bin/sh").args(["-c", &input]).env(CWD_ENV, &directory).current_dir("/").output().unwrap();
         let _ = std::fs::remove_dir(&directory);
 
-        // Assert: ディレクトリ名は打ち込む文字に含まれない
+        // Assert: the directory name is not in the typed characters
         assert!(output.status.success());
         assert_eq!(String::from_utf8_lossy(&output.stdout).trim_end_matches('\n'), directory.to_str().unwrap());
         assert!(!input.contains("pwned"));
@@ -1547,7 +1610,7 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn remote_pty_script_runs_agent_then_login_shell_in_working_directory() {
-        // Arrange: 呼ばれた時のディレクトリと引数を記録するだけの偽のシェル
+        // Arrange: a fake shell that only records the directory and arguments it was called with
         let dir = std::env::temp_dir().join(format!("beckwell-pty-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let dir = std::fs::canonicalize(&dir).unwrap();
@@ -1587,7 +1650,7 @@ mod tests {
         assert_eq!(shell_only, (true, format!("{}|-l\n", here)));
         assert_eq!(without_directory, (true, "/|-lic codex\n/|-l\n".to_string()));
         assert_eq!(missing_directory, (false, String::new()));
-        // skipPermissions は各エージェントのフラグを足す。素のシェルには何も付けない
+        // skipPermissions adds each agent's flag. Nothing is added to the plain shell
         assert_eq!(claude_skipping, (true, format!("{0}|-lic claude --dangerously-skip-permissions\n{0}|-l\n", here)));
         assert_eq!(codex_skipping, (true, "/|-lic codex --dangerously-bypass-approvals-and-sandbox\n/|-l\n".to_string()));
         assert_eq!(shell_skipping, (true, format!("{}|-l\n", here)));

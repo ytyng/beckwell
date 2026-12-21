@@ -1,8 +1,8 @@
 import { getCurrentWindow } from '@tauri-apps/api/window';
 
-// macOS の WKWebView は最初の描画まで白く、tauri.conf.json の backgroundColor も効かない
-// (wry は WebView への背景色適用を iOS でしか行わない)。
-// ウィンドウは非表示で作り、ダークの画面が描画されてから表示する
+// macOS's WKWebView is white until the first paint, and backgroundColor in tauri.conf.json does not take effect either
+// (wry applies the background color to the WebView only on iOS).
+// The window is created hidden and shown after the dark screen has been painted
 export function showWindowAfterFirstPaint() {
   requestAnimationFrame(() => requestAnimationFrame(() => getCurrentWindow().show()));
 }

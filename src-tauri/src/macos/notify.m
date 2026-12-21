@@ -1,13 +1,15 @@
-// OS の通知を出す。呼び出し側は `notify.rs`。
+// Shows OS notifications. The caller is `notify.rs`.
 //
-// tauri-plugin-notification を使わないのは、macOS では非推奨の NSUserNotification で出し、アプリが前面に
-// いる間はバナーが出ないため。コマンドラインからの要求はウィンドウを前面に出すので、ちょうどそれに当たる。
+// tauri-plugin-notification is not used because on macOS it shows them with the deprecated
+// NSUserNotification, and no banner appears while the app is in front. Requests from the command
+// line bring the window to the front, so they hit exactly that case.
 
 #import <Foundation/Foundation.h>
 #import <UserNotifications/UserNotifications.h>
 
-// 前面にいる時の表示の選択肢 (Banner / List) は macOS 11 から。それより前では無視されるだけなので分岐しない
-// (@available は compiler-rt の関数を要求し、rustc のリンクでは見つからないことがある)
+// The options for display while in front (Banner / List) are from macOS 11. Before that they are
+// just ignored, so no branch (@available requires a compiler-rt function, which the rustc link may
+// not find)
 #pragma clang diagnostic ignored "-Wunguarded-availability-new"
 
 @interface BeckwellNotificationDelegate : NSObject <UNUserNotificationCenterDelegate>
@@ -23,7 +25,7 @@
 @end
 
 static void deliver(UNUserNotificationCenter *center, NSString *title, NSString *body) {
-    // OS のキューから呼ばれるので、beckwell_notify の @try は効かない
+    // Called from an OS queue, so beckwell_notify's @try doesn't apply
     @try {
         UNMutableNotificationContent *content = [[[UNMutableNotificationContent alloc] init] autorelease];
         content.title = title;
@@ -42,12 +44,14 @@ static void deliver(UNUserNotificationCenter *center, NSString *title, NSString 
     }
 }
 
-// どのスレッドから呼んでもよい。初回は OS が通知の許可を尋ね、許可されてから出す
+// May be called from any thread. The first time, the OS asks for notification permission, and it is
+// shown once permitted
 void beckwell_notify(const char *title_utf8, const char *body_utf8) {
     @autoreleasepool {
-        // 例外が Rust のフレームに届くと abort するので、全体を囲む
+        // An exception reaching a Rust frame aborts, so wrap the whole thing
         @try {
-            // .app の外の実行ファイル (pnpm tauri dev) では currentNotificationCenter が例外を投げる
+            // For an executable outside a .app (pnpm tauri dev), currentNotificationCenter throws
+            // an exception
             if (![[[NSBundle mainBundle] bundlePath] hasSuffix:@".app"]) {
                 NSLog(@"Beckwell: notifications need the .app bundle");
                 return;
@@ -55,7 +59,7 @@ void beckwell_notify(const char *title_utf8, const char *body_utf8) {
             NSString *title = [NSString stringWithUTF8String:title_utf8];
             NSString *body = [NSString stringWithUTF8String:body_utf8];
             UNUserNotificationCenter *center = [UNUserNotificationCenter currentNotificationCenter];
-            // center は delegate を保持しないので、放さずに持ち続ける
+            // center doesn't retain its delegate, so keep holding it without releasing it
             static BeckwellNotificationDelegate *delegate = nil;
             static dispatch_once_t once;
             dispatch_once(&once, ^{

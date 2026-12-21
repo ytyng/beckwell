@@ -1,15 +1,15 @@
 <script lang="ts">
-  // 書きかけの文字が残っているチャットタブを閉じる前の確認。
-  // 誤って押した Cmd+W の続きで打ったキーで閉じてしまわないよう、最初のフォーカスは Cancel に置く
-  // (そのまま打ち続けた Enter は「閉じない」になる)。フォーカスを自分に移すのは、チャットタブの Esc
-  // (応答の中止) や Cmd+F が、タブの外にフォーカスがあるキーを無視するため (SettingsModal と同じ)
+  // The confirmation before closing a chat tab that still has unfinished text.
+  // So that keys typed after an accidental Cmd+W do not close it, the initial focus is on Cancel
+  // (an Enter typed while carrying on means "do not close"). Focus is moved to this dialog because the chat tab's Esc
+  // (stopping the response) and Cmd+F ignore keys when focus is outside the tab (same as SettingsModal)
   import { onMount } from 'svelte';
 
   type Props = {
-    // 閉じるタブの名前と接続先 (下書きはその接続先ごとに残す)
+    // The name and target of the tab being closed (drafts are kept per target)
     title: string;
     target: string;
-    // 下書きを記録に書けなかった (閉じると、アプリを終了した時に失われる)
+    // The draft could not be written to the record (if closed, it is lost when the app quits)
     unsaved?: boolean;
     onConfirm: () => void;
     onCancel: () => void;
@@ -32,14 +32,14 @@
       event.stopPropagation();
       onCancel();
     } else if (event.key === 'Tab') {
-      // フォーカスを 2 つのボタンの間に閉じ込める
+      // Trap focus between the two buttons
       event.preventDefault();
       (document.activeElement === cancelButton ? confirmButton : cancelButton)?.focus();
     }
   }
 
-  // 確認を出している間に、後ろの入力欄がフォーカスを取ることがある (エージェントの起動や画像の取り込みが終わった時に
-  // ChatTab が入力欄へフォーカスする)。そのままだと、確認の後ろで文字を打ったり送ったりできてしまうので戻す
+  // While the confirmation is shown, the input box behind it may take focus (ChatTab focuses the input box when an agent finishes starting
+  // or an image finishes importing). Left like that, text could be typed or sent behind the confirmation, so take focus back
   function handleFocusIn(event: FocusEvent) {
     if (event.target instanceof Node && dialog && !dialog.contains(event.target)) cancelButton?.focus();
   }
