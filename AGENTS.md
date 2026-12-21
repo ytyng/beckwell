@@ -564,6 +564,14 @@ macOS の WKWebView は初回描画まで白く、wry は `backgroundColor` を 
 
 `config.yaml` の `startupTab` (`target` / `mode` / `agent`) で、起動時に開くタブを選べる。無ければローカルの Claude のチャット。`targets` に無い接続先はローカルに、その接続先で使えないエージェントは使えるものに寄せる。実機確認では、新規タブの画面をキーで操作しなくても目的のタブを開けるので、これを使うとよい。
 
+### Command+Q asks before quitting (macOS, `src-tauri/src/quit.rs`)
+
+An NSEvent local key monitor (installed in `setup`) catches Command+Q before the menu and shows a sheet on the main
+window (the app is brought back first if it was hidden). Quit, or a second Command+Q sent to the main window or its
+sheet while the sheet is still up, quits; a held-down key does not answer. The app menu's Quit is a plain item without
+the shortcut (`quit::menu_item`, id `app_menu_quit`), so a Command+Q the monitor misses does nothing instead of
+quitting without asking. Ported from cyberneura/dagscape by way of cyberneura/astragal; keep them in step.
+
 ## OpenCode の検証環境
 
 `docker/agent-test/` に、opencode を入れて sshd を動かすコンテナがある。Beckwell には SSH の接続先として登録し、リモートの経路ごと確かめる。

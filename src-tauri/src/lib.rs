@@ -19,6 +19,8 @@ mod config_override;
 mod crash_log;
 mod notify;
 mod persistent_session;
+#[cfg(target_os = "macos")]
+mod quit;
 mod session_summaries;
 mod settings;
 mod tab_state;
@@ -577,6 +579,10 @@ fn build_menu(app: &tauri::App) -> tauri::Result<tauri::menu::Menu<tauri::Wry>> 
         .hide_others()
         .show_all()
         .separator();
+    // ⌘Q asks first (`quit.rs`): Quit is an item without the shortcut instead of the predefined one
+    #[cfg(target_os = "macos")]
+    let app_menu = app_menu.item(&quit::menu_item(app)?).build()?;
+    #[cfg(not(target_os = "macos"))]
     let app_menu = app_menu.quit().build()?;
     let shell_menu = SubmenuBuilder::new(app, "Shell")
         .item(&new_tab)
@@ -609,6 +615,11 @@ fn build_menu(app: &tauri::App) -> tauri::Result<tauri::menu::Menu<tauri::Wry>> 
 // タブの操作は全てフロントが行う (タブの一覧を持っているのはフロントなので)
 fn handle_menu_event(app_handle: &AppHandle, event: tauri::menu::MenuEvent) {
     let action = event.id().as_ref();
+    #[cfg(target_os = "macos")]
+    if action == quit::MENU_ID {
+        app_handle.exit(0);
+        return;
+    }
     if action == "install_cli" {
         install_cli(app_handle.clone());
         return;
@@ -1056,6 +1067,8 @@ pub fn run() {
             }
             let menu = build_menu(app)?;
             app.set_menu(menu)?;
+            #[cfg(target_os = "macos")]
+            quit::watch_command_q(app.handle());
 
             // メインウインドウのクローズイベントをハンドル
             let app_handle = app.handle().clone();

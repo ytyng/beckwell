@@ -360,6 +360,13 @@ npx skills add ytyng/beckwell --skill beckwell      # ./<agent>/skills へ (こ�
 npx skills add ytyng/beckwell --skill beckwell -g   # ~/<agent>/skills へ (全プロジェクト)
 ```
 
+### Quitting (macOS)
+
+Command+Q asks before quitting ("Quit Beckwell?" as a sheet on the window), because every tab closes with the app
+(chat agents and terminal sessions stop; persistent SSH sessions keep running on the server). Press Quit (the
+default button, so Return works too) or Command+Q again to quit. Choosing Quit Beckwell in the app menu
+with the mouse, the Dock's Quit, logging out and shutting down quit without asking.
+
 ### 落ちた時
 
 落ちた理由を、macOS では `~/Library/Logs/Beckwell/`、Windows では `%LOCALAPPDATA%\beckwell\logs\` に残す。不具合を報告する時は、クラッシュレポートと一緒に送ってほしい。

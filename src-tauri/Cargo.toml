@@ -1,6 +1,6 @@
 [package]
 name = "beckwell"
-version = "0.61.0"
+version = "0.62.0"
 description = "A Tauri App"
 authors = ["you"]
 edition = "2021"
@@ -38,6 +38,13 @@ reqwest = { version = "0.12", default-features = false, features = ["json", "nat
 # macOS は UNUserNotificationCenter を直接呼ぶ (src/macos/notify.m)
 [target.'cfg(not(target_os = "macos"))'.dependencies]
 tauri-plugin-notification = "2.3.3"
+
+# Command+Q asks before quitting (quit.rs): an NSEvent key monitor. The versions tao already uses, with
+# only the features it needs, so the lock gains no crates
+[target.'cfg(target_os = "macos")'.dependencies]
+block2 = { version = "0.6", default-features = false, features = ["std"] }
+objc2 = "0.6"
+objc2-app-kit = { version = "0.3.2", default-features = false, features = ["std", "block2", "NSEvent", "NSResponder", "NSWindow"] }
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
