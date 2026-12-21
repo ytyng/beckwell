@@ -227,6 +227,31 @@ jobs:
       - name: Run Rust tests
         run: cargo test --manifest-path src-tauri/Cargo.toml
 
+      # Regenerate THIRD-PARTY-NOTICES.txt and compare it with the committed file. cargo test only
+      # checks the direct dependencies, and would miss a dependency update that adds only transitive
+      # packages (or a bundle change on the JavaScript side). The targets are fixed in
+      # src-tauri/about.toml, so the result is the same on every OS; checking on macOS is enough.
+      # cargo-about comes as a prebuilt binary (cargo install takes minutes). Its output format can
+      # change between versions, so install the CARGO_ABOUT_VERSION of the script (the script also
+      # stops on another version).
+      - name: Read cargo-about version
+        id: cargo-about
+        if: runner.os == 'macOS'
+        run: |
+          version=$(sed -n 's/^CARGO_ABOUT_VERSION=//p' scripts/generate-third-party-notices.sh)
+          test -n "$version"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
+      - name: Install cargo-about
+        if: runner.os == 'macOS'
+        uses: taiki-e/install-action@4cef1412cce204788f482e778a0b9187f9626a29 # v2.87.21
+        with:
+          tool: cargo-about@${{ steps.cargo-about.outputs.version }}
+
+      - name: Check THIRD-PARTY-NOTICES.txt is up to date
+        if: runner.os == 'macOS'
+        run: bash scripts/generate-third-party-notices.sh --check
+
   # 成果物を上げる先の draft Release を、ビルドの前に 1 つだけ用意する。
   # macOS と Windows のビルドがそれぞれ「その tag の Release が無ければ作る」と、ほぼ同時に
   # 終わった時に draft が 2 つでき、片方の成果物が Release から欠ける。ここで作った id を

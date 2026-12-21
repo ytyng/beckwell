@@ -4,10 +4,40 @@ import tailwindcss from "@tailwindcss/vite";
 
 // @ts-expect-error process is a nodejs global
 const host = process.env.TAURI_DEV_HOST;
+// @ts-expect-error process is a nodejs global
+const bundledModulesFile = process.env.BECKWELL_BUNDLED_MODULES_FILE;
+
+// Writes the IDs of the modules that go into the client bundle (the web view) to a file, for
+// scripts/generate-third-party-notices.sh. Only active when BECKWELL_BUNDLED_MODULES_FILE is set,
+// and it does not change the build output.
+/**
+ * @param {string} file
+ * @returns {import("vite").Plugin}
+ */
+function listBundledModules(file) {
+  let ssr = false;
+  return {
+    name: "beckwell-list-bundled-modules",
+    apply: "build",
+    configResolved(config) {
+      ssr = Boolean(config.build.ssr);
+    },
+    async generateBundle(_options, bundle) {
+      if (ssr) return;
+      const ids = new Set();
+      for (const chunk of Object.values(bundle)) {
+        if (chunk.type === "chunk") for (const id of Object.keys(chunk.modules)) ids.add(id);
+      }
+      // @ts-expect-error node builtin
+      const fs = await import("node:fs");
+      fs.appendFileSync(file, [...ids].join("\n") + "\n");
+    },
+  };
+}
 
 // https://vite.dev/config/
 export default defineConfig(async () => ({
-  plugins: [tailwindcss(), sveltekit()],
+  plugins: [tailwindcss(), sveltekit(), ...(bundledModulesFile ? [listBundledModules(bundledModulesFile)] : [])],
 
   // vitest でコンポーネントを mount するため、svelte のブラウザ用のビルドを解決させる (既定ではサーバー用が選ばれる)
   // @ts-expect-error process is a nodejs global

@@ -4,8 +4,9 @@
   // macOS 標準の About パネルは 1 行しか出せないので自前で出す。値は Rust の about_info (src-tauri/src/about.rs)。
   // フォーカスを自分に移すのは、チャットタブの Esc (応答の中止) や Cmd+F がタブの外にフォーカスがあるキーを
   // 無視するため (SettingsModal / CloseTabConfirm と同じ)
-  import { onMount } from 'svelte';
+  import { onDestroy, onMount } from 'svelte';
   import { invoke } from '@tauri-apps/api/core';
+  import { rememberFocus, swallowEscapeRepeat, trapTab } from './modal-keys';
   import { builtLine } from './built';
 
   interface AboutInfo {
@@ -18,9 +19,17 @@
 
   interface Props {
     onClose: () => void;
+    /** Give the focus back to where it was when this screen closes (false when Settings is behind: it takes the focus itself) */
+    restoreFocus?: boolean;
   }
 
-  let { onClose }: Props = $props();
+  let { onClose, restoreFocus = true }: Props = $props();
+
+  // Taken before the focus moves to the Close button
+  const giveFocusBack = rememberFocus();
+  onDestroy(() => {
+    if (restoreFocus) giveFocusBack();
+  });
 
   let version = $state<string | null>(null);
   let built = $state<string | null>(null);
@@ -50,8 +59,12 @@
     if (event.key === 'Escape') {
       event.preventDefault();
       event.stopPropagation();
+      // The held key repeats after this screen is gone; keep the repeats away from the chat tab's Esc
+      swallowEscapeRepeat();
       onClose();
+      return;
     }
+    trapTab(event, dialog);
   }
 
   // 出している間に後ろの入力欄がフォーカスを取ることがある (エージェントの起動が終わった時など) ので戻す

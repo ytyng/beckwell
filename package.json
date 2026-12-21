@@ -1,6 +1,6 @@
 {
   "name": "beckwell",
-  "version": "0.62.0",
+  "version": "0.63.0",
   "description": "",
   "type": "module",
   "engines": {
@@ -14,7 +14,8 @@
     "check:watch": "svelte-kit sync && svelte-check --tsconfig ./tsconfig.json --watch",
     "test": "vitest run",
     "tauri": "tauri",
-    "local-deploy": "./scripts/local-deploy.sh"
+    "local-deploy": "./scripts/local-deploy.sh",
+    "notices": "bash scripts/generate-third-party-notices.sh"
   },
   "license": "MIT",
   "dependencies": {

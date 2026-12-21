@@ -323,6 +323,7 @@ beckwell -p "ls -la" --mode terminal --agent shell
 | `--title <TEXT>` | タブの名前。タブをダブルクリックして付けた名前と同じ扱いで、自動の名前に置き換わりません |
 | `--summary <TEXT>` | タブの要約。自動の要約 (`tabSummary`) に置き換わらず、タブを閉じるまで残ります |
 | `--notify` | タブを開く時に OS の通知を出す。題は `--title`、本文は `--summary` |
+| `--license` | Prints Beckwell's license and the third-party notices to stdout and exits (does not start or contact the app). The Windows release build is a GUI-subsystem program and shows nothing in a console, so redirect it there: `beckwell.exe --license > licenses.txt` |
 
 - `DIRECTORY` を指定すると、そのディレクトリを cwd にした新しいタブを開きます (`-t` は要りません)。ローカルの相対パスは CLI を実行したディレクトリから解決するため、`beckwell .` は `beckwell "${PWD}"` と同じです。`-t` が無ければ、標準入力のメッセージと組み合わせられます (`git diff | beckwell .`)。ローカルのチャット・ターミナル両方で使えます。リモートの接続先にはフォルダ引数を指定できません。接続先の `workingDirectory` を設定してください
 - `-p` も `-t` も無い時、標準入力がパイプかファイルなら、その内容をメッセージにします。端末からの入力は読みません
@@ -501,6 +502,19 @@ SSH の接続先は、パスワードを尋ねられずに接続できる必要�
 MIT License。[LICENSE](LICENSE) を参照。
 
 同梱しているフォント (`static/fonts/RobotoMonoNerdFontMono-*.ttf`, [Nerd Fonts](https://github.com/ryanoasis/nerd-fonts) の RobotoMono) は Apache License 2.0。[static/fonts/LICENSE.txt](static/fonts/LICENSE.txt) を参照。
+
+## Third-party licenses
+
+The licenses of the third-party libraries and assets bundled into the app (npm packages in the web view, Rust crates, the WebView2 loader on Windows, what the Windows NSIS installer embeds, and the RobotoMono Nerd Font with its glyph sets) are in [THIRD-PARTY-NOTICES.txt](THIRD-PARTY-NOTICES.txt). In the app, open **Beckwell → Third-Party Licenses** (directly below About Beckwell; the same menu on Windows); it shows Beckwell's own MIT license first, then the notices. `beckwell --license` prints the same text (on Windows, redirect it to a file: the release build is a GUI-subsystem program, so a console shows nothing).
+
+The file is generated; do not edit it by hand. After adding or upgrading a dependency (npm or Cargo), updating the `vendor/beckwell-ai-chat` submodule, or changing a bundled asset, regenerate it and commit the result:
+
+```bash
+pnpm install
+pnpm notices   # needs cargo-about (the version pinned in scripts/generate-third-party-notices.sh)
+```
+
+The PR CI runs `scripts/generate-third-party-notices.sh --check` and fails if the committed file is out of date.
 
 ## 参考プロジェクト
 
