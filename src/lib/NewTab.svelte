@@ -106,6 +106,11 @@
     if (active) root?.focus();
   });
 
+  /** 前面のまま、タブバーのタブを押し直した時 (active は変わらないので上の $effect は走らない) */
+  export function focus() {
+    root?.focus();
+  }
+
   onMount(async () => {
     // 開くたびに読み直すので、config.yaml を直した後はアプリを再起動しなくても反映される
     try {
