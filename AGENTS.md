@@ -25,6 +25,7 @@ pnpm check                      # svelte-check
 pnpm test                       # vitest (フロントのユニットテスト)
 cd src-tauri && cargo check
 cd src-tauri && cargo test      # 接続先のコマンド組み立てのテスト
+pnpm notices                    # regenerate THIRD-PARTY-NOTICES.txt (--check only compares)
 ```
 
 Claude Code の sandbox の中で `cargo test` を走らせると、`persistent_session` のテスト (`ps` を使う) と `op_bridge` のテスト (Unix ソケットを作る) が `PermissionDenied` で落ちる。sandbox の外か CI で確かめる。
@@ -142,6 +143,7 @@ cp /tmp/beckwell-icons-windows/icon.ico src-tauri/icons/
 - `src-tauri/src/avatar.rs`: 接続先のアバター (`targets[].avatar`) の解釈と、手元の画像ファイルの読み込み
 - `src-tauri/src/config_override.rs` / `src-tauri/src/settings.rs` / `src/lib/SettingsModal.svelte` / `src/lib/settings-form.ts`: `config_override_command` と Settings 画面 (下の「設定の GUI と config_override_command」)
 - `src/lib/AboutModal.svelte` / `src/lib/built.ts` / `src-tauri/src/about.rs`: About 画面 (バージョンとローカル時刻のビルド日時。下の「ネイティブメニュー」)
+- `src/lib/LicensesModal.svelte` / `src-tauri/src/notices.rs` / `scripts/generate-third-party-notices.sh` / `src-tauri/about.toml`: Third-Party Licenses (see "Third-party licenses" below)
 - 設定ファイル: `~/.config/beckwell/config.yaml` (`startupCommand`、`workingDirectory`、`targets`、`startupTab`、`restoreTabs`、`tabSummary`、`config_override_command`)。環境変数 `BECKWELL_CONFIG` で別のパスを読ませられる。タブの状態 (`tabs.json`) は設定ファイルと同じディレクトリに置く
 
 ## 設計上の要点
@@ -488,6 +490,7 @@ Tauri 標準メニューの Cmd+W は「ウィンドウを閉じる」で WebVie
 | Cmd+W | `close_tab` | タブを閉じる。タブが無ければ `hide_app` でアプリを隠す |
 | Cmd+Shift+] / Cmd+Shift+[ | `next_tab` / `prev_tab` | 次 / 前のタブ |
 | (なし) | `open_about` | About 画面を開く |
+| (none) | `open_licenses` | Opens the Third-Party Licenses screen |
 
 ウィンドウの閉じるボタンはアプリを隠す (`CloseRequested` を止めて `app_handle.hide()`)。
 
@@ -498,7 +501,27 @@ Tauri 標準メニューの Cmd+W は「ウィンドウを閉じる」で WebVie
 - `build.rs` の `emit_build_time` が `BECKWELL_BUILT_AT` (Unix 秒、UTC。`SOURCE_DATE_EPOCH` があればそれ。9999 年を超える値は無視) を埋め込む。整形済みの文字列は埋め込まない (ローカル時刻に変換できなくなる)。tauri-build は設定ファイルにしか `rerun-if-changed` を出さないので、リリースビルドだけ存在しないパスの `rerun-if-changed` で build.rs を毎回走らせる (開発ビルドは毎回の再コンパイルを避けて出さない。日時は古いことがある)
 - 略称は Rust の `about::zone_abbreviation` が `localtime_r` の `tm_zone` (システムの tzdata) から取る (`JST`、`PDT`、文字の無い地域は `+04`)。**`Intl` に替えないこと**: `Intl.DateTimeFormat(undefined, { timeZoneName: 'short' })` は表示言語に依存し、英語表示の Mac (Asia/Tokyo) では `GMT+9` になる。unix 以外は None で、`built.ts` が `Intl` の名前で代える
 - 年月日・時分はページが `Date` のローカルの getter で組む (`built.ts` の `builtLine`。`built.test.ts` はローカルの値で作った日時でテストする。CI は UTC)
-- 値は `about_info` コマンド (`version` / `built_at` / `zone`)。Third-Party Licenses のメニューは無い (配布していないため)
+- 値は `about_info` コマンド (`version` / `built_at` / `zone`)
+
+### Third-party licenses
+
+Beckwell is distributed as binaries (the macOS dmg and the Windows installer), so it ships the licenses of everything it bundles: `THIRD-PARTY-NOTICES.txt` at the repository root, shown by **Third-Party Licenses** directly below About Beckwell in the app menu (`open_licenses`; the app menu is built on Windows too). The page opens `LicensesModal.svelte`, which shows the text returned by the `third_party_notices` command (`src-tauri/src/notices.rs`: Beckwell's own `LICENSE` first, then the notices, both `include_str!`, so the app shows the text of the version it was built from). `beckwell --license` prints the same text (`notices::license_text`) and exits 0; `run()` checks for it first, before the symlink client, the GUI and standard input (`cli::license_requested` / `print_license`). The Windows release build is a GUI-subsystem program (`windows_subsystem = "windows"` in main.rs), so a console shows nothing; there, `--license` is used with a redirect (`beckwell.exe --license > licenses.txt`).
+
+Only one of Settings / About / Third-Party Licenses is in front. About and Licenses replace each other, and opening Settings closes them (they only show text). Opening About or Licenses while Settings is open keeps Settings mounted below with its edits, and `SettingsModal`'s `suspended` prop makes it ignore keys (Esc, Tab) until the screen above closes; it then takes the focus back. Settings is not closed because it may have unsaved edits. About and Licenses share `src/lib/modal-keys.ts`: Tab / Shift+Tab cycle inside the dialog (same rule as Settings' `trapTab`), the Esc that closes them also swallows its own key repeats until the key is released (`swallowEscapeRepeat`; otherwise the held key reaches the chat tab and stops the reply), and on close the focus goes back to where it was opened from (`rememberFocus`; not when Settings is behind, which takes the focus itself).
+
+**When you add or upgrade a dependency (npm or Cargo), move the `vendor/beckwell-ai-chat` submodule, or add a file to `static/`, run `pnpm notices` and commit `THIRD-PARTY-NOTICES.txt`.** Dependabot PRs need the same. The PR CI (macOS test job) runs `scripts/generate-third-party-notices.sh --check` and fails when the committed file differs; `src-tauri/src/notices.rs` also has tests (direct Rust dependencies at their Cargo.lock versions, listed crates and npm packages exist in the lock files, Beckwell itself is not listed).
+
+- Needs cargo-about at the version pinned in the script (`CARGO_ABOUT_VERSION`; `cargo install cargo-about --version <it> --locked --features cli`), `node_modules`, and the submodule. The script runs `vite build` (to `build/`, same output as `pnpm build`)
+- JavaScript: the packages are taken from the real client bundle. `vite.config.js` has a plugin that, only when `BECKWELL_BUNDLED_MODULES_FILE` is set, writes the IDs of the modules in the bundle; every `node_modules` package among them is listed (so bundled devDependencies such as svelte are in, and `@xterm/addon-canvas`, which nothing imports, is out). Tailwind (in the CSS), Vite's injected helpers and the chat engine submodule are added explicitly; an unknown module ID stops the script
+- Rust: cargo-about, run once per distributed target (`aarch64-apple-darwin`, `x86_64-apple-darwin`, `x86_64-pc-windows-msvc`) and merged. One run over all targets lists crates that are in no binary. Beckwell itself is dropped by the workspace members of `cargo metadata`. NOTICE files of crates are appended
+- Native libraries: every `*-sys` / `links` crate must be known to the script (`NATIVE`). `webview2-com-sys` statically links Microsoft's `WebView2LoaderStatic.lib` into the Windows binary; its license is in `vendor-licenses/webview2-com-sys@<version>/`
+- Windows installer: what the NSIS installer from `@tauri-apps/cli` embeds (NSIS 3.08 with its LZMA module, Modern UI 2 and plug-ins, tauri-bundler's installer script, the nsis_tauri_utils DLL and the crates in it), from `vendor-licenses/tauri-cli@<version>-nsis/`. The script reads the `@tauri-apps/cli` version from pnpm-lock.yaml and stops when it changes, until what the new version embeds has been checked
+- Every entry needs a non-empty license file (`LICENSE*` / `LICENCE*` / `COPYING*`; the single files of the fonts and glyph sets too); `NOTICE*` files are appended after it, and a NOTICE alone stops the script. Module IDs are compared with forward slashes, and `--check` drops a CR before the newline, so a Windows checkout gives the same result (`.gitattributes` keeps `*.sh` LF)
+- Code of other projects embedded in a bundled package is found by the legal comments the minifier keeps (`/*! ... */`, `@license`). Every such comment must be in `EMBEDDED` in the script; an embedded component's license (now: RequireJS text 0.25.0 in ace-builds, the regenerator-runtime helper of @babel/helpers in DOMPurify) is appended to the package's entry from `vendor-licenses/embedded/<package>@<version>/`
+- The Windows installer section also stops when `bundle.windows.webviewInstallMode` in tauri.conf.json is anything but `downloadBootstrapper` (the default): the other modes put Microsoft's WebView2 installer or runtime into the setup.exe
+- License texts that packages do not ship are copied from the upstream source of that version into `vendor-licenses/<name>@<version>/` (`vendor-licenses/README.md` says where from). The directory names carry the version, so an upgrade stops the script until the text is taken again
+- The font in `static/fonts/` (RobotoMono Nerd Font Mono, Nerd Fonts 3.3.0) is listed under "Other bundled assets": Roboto Mono (Apache-2.0) and the license of every Nerd Fonts glyph set, from `third-party/nerd-fonts-3.3.0/` (`SOURCES.md` there). The script reads the Nerd Fonts version from the font files and stops if it changes. Any other file in `static/` stops the script until it is listed (or added to `OWN_STATIC`)
+- A GPL / LGPL / AGPL license must not be added to `accepted` in `src-tauri/about.toml` without a human decision (it changes the terms of distribution)
 
 ### コマンドライン
 
@@ -554,6 +577,7 @@ macOS の WKWebView は初回描画まで白く、wry は `backgroundColor` を 
 ### フォント
 
 - RobotoMono Nerd Font Mono を `static/fonts/` に置き、`app.css` の `@font-face` で明示的に読み込む。WKWebView はシステムフォントを自動では拾わない
+- Its licenses (Roboto Mono and the Nerd Fonts glyph sets) are in THIRD-PARTY-NOTICES.txt. If you replace the font, take the license files of the new Nerd Fonts version into `third-party/` (see "Third-party licenses")
 - Terminal の `lineHeight` (1.2) と `fontFamily` は CSS 側と揃える
 
 ### リンク

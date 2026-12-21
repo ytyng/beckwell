@@ -17,6 +17,7 @@ mod claude_sessions;
 mod claude_transfer;
 mod config_override;
 mod crash_log;
+mod notices;
 mod notify;
 mod persistent_session;
 #[cfg(target_os = "macos")]
@@ -560,11 +561,15 @@ fn build_menu(app: &tauri::App) -> tauri::Result<tauri::menu::Menu<tauri::Wry>> 
         .build(app)?;
 
     let open_about = MenuItemBuilder::with_id("open_about", "About Beckwell").build(app)?;
+    // The licenses of the bundled third-party code (THIRD-PARTY-NOTICES.txt), shown in the page's
+    // LicensesModal.svelte. The app menu is built on Windows too, so it is reachable there as well
+    let open_licenses = MenuItemBuilder::with_id("open_licenses", "Third-Party Licenses").build(app)?;
 
     let app_menu = SubmenuBuilder::new(app, "Beckwell")
         // macOS 標準の About パネルは「Version X (Y)」の 1 行しか出せず、ビルド日時の 2 行目を置けないので、
         // フロントの About 画面 (AboutModal.svelte) を開く (CYBERNEURA-DEV-1460)
         .item(&open_about)
+        .item(&open_licenses)
         .separator()
         .item(&open_settings)
         .separator();
@@ -624,9 +629,10 @@ fn handle_menu_event(app_handle: &AppHandle, event: tauri::menu::MenuEvent) {
         install_cli(app_handle.clone());
         return;
     }
-    if action == "open_about" {
+    if action == "open_about" || action == "open_licenses" {
         // About はメインウインドウの中に出すので、最小化・隠した状態でも見えるように先に出す
         // (アプリのメニューはその状態でも選べる)
+        // Third-Party Licenses is shown in the window too, so it does the same
         #[cfg(target_os = "macos")]
         let _ = app_handle.show();
         if let Some(window) = app_handle.get_webview_window("main") {
@@ -637,7 +643,14 @@ fn handle_menu_event(app_handle: &AppHandle, event: tauri::menu::MenuEvent) {
     }
     if matches!(
         action,
-        "new_tab" | "new_terminal_tab" | "close_tab" | "next_tab" | "prev_tab" | "open_settings" | "open_about"
+        "new_tab"
+            | "new_terminal_tab"
+            | "close_tab"
+            | "next_tab"
+            | "prev_tab"
+            | "open_settings"
+            | "open_about"
+            | "open_licenses"
     ) {
         let _ = app_handle.emit("menu_action", action);
     }
@@ -1040,6 +1053,10 @@ async fn target_avatar(target: String) -> Result<Option<String>, String> {
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    // `beckwell --license` prints and exits before anything else (GUI, single-instance, stdin)
+    if cli::license_requested(std::env::args().skip(1)) {
+        std::process::exit(cli::print_license());
+    }
     if cli::invoked_via_symlink() {
         std::process::exit(cli::run_client());
     }
@@ -1092,6 +1109,7 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             about::about_info,
+            notices::third_party_notices,
             get_settings,
             save_settings,
             test_config_override_command,

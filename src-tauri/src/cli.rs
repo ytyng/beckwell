@@ -31,6 +31,7 @@ Options:
                                does not replace it)
       --notify                 Show an OS notification with the title and the summary
                                when the tab opens
+      --license                Print Beckwell's license and the third-party notices
   -h, --help                   Show this help
 
 If standard input is a pipe or a file and neither --preset-message nor
@@ -41,6 +42,7 @@ tab is opened.";
 #[derive(Debug, Default, PartialEq)]
 pub struct Options {
     pub help: bool,
+    pub license: bool,
     pub new_tab: bool,
     pub submit: bool,
     pub notify: bool,
@@ -100,11 +102,12 @@ pub fn parse_args<I: IntoIterator<Item = String>>(args: I) -> Result<Options, St
             _ => (arg.clone(), None),
         };
         // --submit=false を「送信する」と読まない
-        if inline_value.is_some() && matches!(name.as_str(), "--help" | "--new-tab" | "--submit" | "--notify") {
+        if inline_value.is_some() && matches!(name.as_str(), "--help" | "--license" | "--new-tab" | "--submit" | "--notify") {
             return Err(format!("{} does not take a value", name));
         }
         match name.as_str() {
             "-h" | "--help" => options.help = true,
+            "--license" => options.license = true,
             "-t" | "--new-tab" => options.new_tab = true,
             "-s" | "--submit" => options.submit = true,
             "--notify" => options.notify = true,
@@ -272,6 +275,33 @@ pub fn invoked_via_symlink() -> bool {
         .and_then(|path| path.symlink_metadata())
         .map(|metadata| metadata.file_type().is_symlink())
         .unwrap_or(false)
+}
+
+/// True when the command line asks for `--license`. Checked at the very start of `run()`, before the
+/// GUI starts or standard input is read, whether or not the binary was started through the symlink.
+/// A command line that does not parse is left to the usual path (which reports the error).
+pub fn license_requested<I: IntoIterator<Item = String>>(args: I) -> bool {
+    parse_args(args)
+        .map(|options| options.license)
+        .unwrap_or(false)
+}
+
+/// Prints Beckwell's license and the third-party notices to stdout and returns the exit code.
+/// A closed pipe (`beckwell --license | head`) is not an error.
+pub fn print_license() -> i32 {
+    use std::io::Write;
+    let mut stdout = std::io::stdout().lock();
+    match stdout
+        .write_all(crate::notices::license_text().as_bytes())
+        .and_then(|()| stdout.flush())
+    {
+        Ok(()) => 0,
+        Err(e) if e.kind() == std::io::ErrorKind::BrokenPipe => 0,
+        Err(e) => {
+            eprintln!("beckwell: {}", e);
+            1
+        }
+    }
 }
 
 // 終了コードを返す
@@ -516,6 +546,7 @@ mod tests {
             options,
             Options {
                 help: false,
+                license: false,
                 new_tab: true,
                 submit: false,
                 notify: false,
@@ -552,6 +583,28 @@ mod tests {
         assert!(parse_args(args(&["--submit=false", "-p", "hi"])).is_err());
         assert!(parse_args(args(&["--notify=false", "-t"])).is_err());
         assert!(parse_args(args(&["--agent", "gemini"])).is_err());
+    }
+
+    #[test]
+    fn parse_args_reads_license_flag_without_a_value() {
+        // Act
+        let options = parse_args(args(&["--license"])).unwrap();
+
+        // Assert
+        assert!(options.license);
+        assert!(!options.opens_tab());
+        assert!(parse_args(args(&["--license=yes"])).is_err());
+    }
+
+    #[test]
+    fn license_requested_only_for_a_valid_command_line_with_license() {
+        assert!(license_requested(args(&["--license"])));
+        assert!(license_requested(args(&["-t", "--license"])));
+        assert!(!license_requested(args(&[])));
+        assert!(!license_requested(args(&["-t"])));
+        // The value of --preset-message is text, not a flag
+        assert!(!license_requested(args(&["-p", "--license"])));
+        assert!(!license_requested(args(&["--license", "--unknown"])));
     }
 
     #[test]

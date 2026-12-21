@@ -28,9 +28,19 @@
     onClose: () => void;
     /// 保存した後に呼ぶ (接続先の一覧などを読み直すため)
     onSaved?: () => void;
+    /** About or Third-Party Licenses is shown above this screen: leave the keys to it (the edits stay) */
+    suspended?: boolean;
   }
 
-  let { onClose, onSaved }: Props = $props();
+  let { onClose, onSaved, suspended = false }: Props = $props();
+
+  // When the screen above closes, take the focus back (it would otherwise fall to the body, where a
+  // chat tab's Esc stops the response)
+  let wasSuspended = false;
+  $effect(() => {
+    if (wasSuspended && !suspended) dialog?.focus();
+    wasSuspended = suspended;
+  });
 
   let view = $state<SettingsView | null>(null);
   let loadError = $state<string | null>(null);
@@ -181,6 +191,7 @@
 
 <svelte:window
   onkeydown={(e) => {
+    if (suspended) return;
     trapTab(e);
     if (e.key === 'Escape') {
       e.preventDefault();

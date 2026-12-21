@@ -13,6 +13,7 @@
   import NewTab from '$lib/NewTab.svelte';
   import SettingsModal from '$lib/SettingsModal.svelte';
   import AboutModal from '$lib/AboutModal.svelte';
+  import LicensesModal from '$lib/LicensesModal.svelte';
   import CloseTabConfirm from '$lib/CloseTabConfirm.svelte';
   import TabTooltip from '$lib/TabTooltip.svelte';
   import { tabDrag } from '$lib/tab-drag';
@@ -67,6 +68,8 @@
   /// Settings 画面 (アプリのメニューの Settings…、Cmd+,。CYBERNEURA-DEV-1302)
   let showSettings = $state(false);
   let showAbout = $state(false);
+  // Third-Party Licenses in the app menu (THIRD-PARTY-NOTICES.txt). Treated like the About screen
+  let showLicenses = $state(false);
   // 書きかけの文字が残っているチャットタブを閉じる前の確認 (CYBERNEURA-DEV-1368)。id は閉じようとしているタブ
   // unsaved は、下書きを記録に書けなかった (localStorage を使えない・容量超過) ので、それを知らせて確かめ直している間
   let closeConfirm = $state<{ id: number; unsaved?: boolean } | null>(null);
@@ -478,7 +481,7 @@
     tabDragging = false;
     const focused = document.activeElement;
     const lost = focused === null || focused === document.body || (focused instanceof HTMLElement && focused.closest('[data-tab-id]') !== null);
-    if (lost && activeTabId !== null && !closeConfirm && !showSettings && !showAbout) focusTabInput(activeTabId);
+    if (lost && activeTabId !== null && !closeConfirm && !showSettings && !showAbout && !showLicenses) focusTabInput(activeTabId);
   }
 
   function startRenameTab(id: number) {
@@ -775,7 +778,7 @@
     // 確認に移していたフォーカスを入力欄に戻す (そのまま続きを打てるように)。確認が画面から外れてから行う
     // (出ている間は、確認が外へ移ったフォーカスを取り戻す)
     // Settings / About の画面が出ている時は、その後ろの入力欄へは戻さない
-    if (id !== undefined && !showSettings && !showAbout) void tick().then(() => chatTabs[id]?.focusInput());
+    if (id !== undefined && !showSettings && !showAbout && !showLicenses) void tick().then(() => chatTabs[id]?.focusInput());
   }
 
   function closeTab(id: number) {
@@ -848,6 +851,11 @@
           showAbout = false;
           break;
         }
+        // Same for the Third-Party Licenses screen
+        if (showLicenses) {
+          showLicenses = false;
+          break;
+        }
         // 閉じるタブが無い時は、ウィンドウを閉じる操作と同じくアプリを隠す
         // 確認を出している間の Cmd+W では閉じない (押しっぱなしのキーリピートで確認を素通りさせない)
         if (closeConfirm) break;
@@ -861,11 +869,25 @@
         activateRelativeTab(-1);
         break;
       case 'open_settings':
+        // About / Third-Party Licenses only show text, so nothing is lost by closing them
+        showAbout = false;
+        showLicenses = false;
         showSettings = true;
         break;
       case 'open_about':
         // タブを閉じる確認を出している間は開かない (2 つの画面がフォーカスを取り合う)
-        if (!closeConfirm) showAbout = true;
+        // An open Settings stays below (its unsaved edits are kept) with its keys suspended
+        if (!closeConfirm) {
+          showLicenses = false;
+          showAbout = true;
+        }
+        break;
+      case 'open_licenses':
+        // Like About: not while the close confirmation is up, and only one of the two screens at a time
+        if (!closeConfirm) {
+          showAbout = false;
+          showLicenses = true;
+        }
         break;
     }
   }
@@ -1331,11 +1353,15 @@
 </div>
 
 {#if showSettings}
-  <SettingsModal onClose={() => (showSettings = false)} />
+  <SettingsModal onClose={() => (showSettings = false)} suspended={showAbout || showLicenses} />
 {/if}
 
 {#if showAbout}
-  <AboutModal onClose={() => (showAbout = false)} />
+  <AboutModal onClose={() => (showAbout = false)} restoreFocus={!showSettings} />
+{/if}
+
+{#if showLicenses}
+  <LicensesModal onClose={() => (showLicenses = false)} restoreFocus={!showSettings} />
 {/if}
 
 {#if closeConfirm}
