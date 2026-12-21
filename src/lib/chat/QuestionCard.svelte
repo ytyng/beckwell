@@ -1,6 +1,6 @@
 <script lang="ts">
   // エージェントからの質問 (AskUserQuestion)。選択肢と自由記述欄を出し、全問に答えがそろったら Submit で返す
-  import { collectAnswers, emptyDraft, setText, toggleOption } from '$ai-chat/questions.ts';
+  import { collectAnswers, emptyDraft, isTextSetAside, restoreSetAsideText, setText, toggleOption } from '$ai-chat/questions.ts';
   import type { QuestionItem } from '$ai-chat/types.ts';
   import ChatActionIcon from './ChatActionIcon.svelte';
 
@@ -56,17 +56,21 @@
             {/each}
           </div>
         {/if}
+        {@const setAside = isTextSetAside(drafts[index])}
         <div class="mt-1.5 flex items-center gap-1">
           <!-- bind:value は type="number" で値を数値にするので、文字列のまま受け取る -->
+          <!-- 選択肢を選んで退避した自由記述は送られないので薄く出す。戻すのは押した時だけ (Tab で通り過ぎただけで答えを変えない) -->
           <input
             type={question.kind === 'number' ? 'number' : 'text'}
-            class="min-w-0 flex-1 bg-[#141414] border border-[#333] rounded px-2 py-1 text-[#ddd] focus:outline-none focus:border-[#666]"
+            class="min-w-0 flex-1 bg-[#141414] border border-[#333] rounded px-2 py-1 focus:outline-none focus:border-[#666] {setAside ? 'text-[#666]' : 'text-[#ddd]'}"
             placeholder={question.kind === 'choice' ? 'Other (type your own answer)' : question.placeholder || 'Type your answer'}
+            title={setAside ? 'Not sent while an option is selected. Click to use this answer.' : undefined}
             min={question.min ?? undefined}
             max={question.max ?? undefined}
             step={question.step ?? undefined}
             spellcheck="false"
-            value={drafts[index].text}
+            value={setAside ? drafts[index].aside : drafts[index].text}
+            onclick={() => restoreSetAsideText(drafts[index])}
             oninput={(event) => setText(question, drafts[index], event.currentTarget.value)}
             onkeydown={(event) => {
               // WKWebView は変換を確定する Enter を isComposing: false (keyCode 229) で送る
