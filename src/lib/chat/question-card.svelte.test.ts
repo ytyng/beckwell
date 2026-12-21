@@ -87,6 +87,66 @@ describe('QuestionCard.svelte', () => {
     unmount(component);
   });
 
+  it('keeps the Other text dimmed and unsent after an option is clicked, and uses it again when the box is clicked', () => {
+    // Arrange
+    const { target, button, onAnswer, component } = mountCard();
+    document.body.append(target);
+    const other = target.querySelectorAll('input')[0];
+    button('Intro').click();
+    other.value = 'Green';
+    other.dispatchEvent(new Event('input', { bubbles: true }));
+    flushSync();
+
+    // Act
+    button('Blue').click();
+    flushSync();
+    const keptValue = other.value;
+    const dimmed = other.classList.contains('text-[#666]');
+    other.focus();
+    flushSync();
+    button('Submit').click();
+    other.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+    other.click();
+    flushSync();
+    const dimmedAfterClick = other.classList.contains('text-[#666]');
+    button('Submit').click();
+
+    // Assert
+    expect(keptValue).toBe('Green');
+    expect(dimmed).toBe(true);
+    expect(dimmedAfterClick).toBe(false);
+    expect(button('Blue').getAttribute('aria-pressed')).toBe('false');
+    expect(onAnswer).toHaveBeenNthCalledWith(1, { 'Which color?': 'Blue', 'Which sections?': 'Intro' });
+    expect(onAnswer).toHaveBeenNthCalledWith(2, { 'Which color?': 'Blue', 'Which sections?': 'Intro' });
+    expect(onAnswer).toHaveBeenNthCalledWith(3, { 'Which color?': 'Green', 'Which sections?': 'Intro' });
+    unmount(component);
+    target.remove();
+  });
+
+  it('sends the edited text when the dimmed Other text is edited after tabbing into it', () => {
+    // Arrange
+    const { target, button, onAnswer, component } = mountCard();
+    const other = target.querySelectorAll('input')[0];
+    button('Intro').click();
+    other.value = 'Green';
+    other.dispatchEvent(new Event('input', { bubbles: true }));
+    flushSync();
+    button('Blue').click();
+    flushSync();
+
+    // Act
+    other.value = `${other.value}!`;
+    other.dispatchEvent(new Event('input', { bubbles: true }));
+    flushSync();
+    button('Submit').click();
+
+    // Assert
+    expect(other.classList.contains('text-[#666]')).toBe(false);
+    expect(button('Blue').getAttribute('aria-pressed')).toBe('false');
+    expect(onAnswer).toHaveBeenCalledWith({ 'Which color?': 'Green!', 'Which sections?': 'Intro' });
+    unmount(component);
+  });
+
   it('does not submit with the Enter that confirms an IME conversion', () => {
     // Arrange
     const { target, button, onAnswer, component } = mountCard();
