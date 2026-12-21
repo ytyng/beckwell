@@ -1,8 +1,8 @@
 <script lang="ts">
-  // config.yaml を GUI で編集する Settings 画面 (CYBERNEURA-DEV-1302)。
-  // 規則 (ローカルのファイルだけを書く / override の値は読み取り専用で書き戻さない /
-  // コメントは一度確認 / 初回の上書き前に .bak / 保存前に設定全体を検証) は
-  // src-tauri/src/settings.rs にある。CLAUDE.md の「Settings 画面」節も参照。
+  // The Settings screen for editing config.yaml in a GUI (CYBERNEURA-DEV-1302).
+  // The rules (write only the local file / override values are read-only and not written back /
+  // confirm comments once / .bak before the first overwrite / validate the whole config before saving) are
+  // in src-tauri/src/settings.rs. See also the "Settings screen" section in CLAUDE.md.
   import { onMount } from 'svelte';
   import { invoke } from '@tauri-apps/api/core';
   import {
@@ -26,7 +26,7 @@
 
   interface Props {
     onClose: () => void;
-    /// 保存した後に呼ぶ (接続先の一覧などを読み直すため)
+    /// Called after saving (to reload things like the target list)
     onSaved?: () => void;
     /** About or Third-Party Licenses is shown above this screen: leave the keys to it (the edits stay) */
     suspended?: boolean;
@@ -61,8 +61,8 @@
   const OVERRIDE_UNKNOWN_NOTE =
     'Locked: config_override_command failed, so it is not known whether it provides this value. Fix the command, then press Retry';
 
-  /// `loadOverride` が true の時だけ config_override_command を実行して待つ
-  /// (既定ではキャッシュ済みの結果しか見ない。コマンドが止まっていてもすぐ開けるように)
+  /// Run config_override_command and wait only when `loadOverride` is true
+  /// (by default only the cached result is used, so that it opens right away even if the command hangs)
   async function load(loadOverride = false) {
     loadError = null;
     try {
@@ -76,8 +76,8 @@
   }
 
   onMount(() => {
-    // フォーカスを画面へ移す。チャットタブのキー処理 (Esc で応答を止める等) は、
-    // タブの外にフォーカスがあるキーを無視する
+    // Move focus into the screen. Key handling in chat tabs (Esc stopping the response, etc.)
+    // ignores keys when focus is outside the tab
     dialog?.focus();
     void load();
   });
@@ -162,7 +162,7 @@
     }
   }
 
-  /// Tab / Shift+Tab を画面の中で回す
+  /// Cycle Tab / Shift+Tab within the screen
   function trapTab(e: KeyboardEvent) {
     if (e.key !== 'Tab' || !dialog) return;
     const focusable = Array.from(
@@ -254,7 +254,7 @@
       </div>
     </div>
 
-    <!-- 保存中と「Load」の読み込み中は入力させない (保存中の入力は保存に入らず、読み込みは応答でフォームを作り直す) -->
+    <!-- No input while saving or while "Load" is loading (input while saving does not go into the save, and loading rebuilds the form from the response) -->
     <fieldset class="flex min-w-0 flex-col gap-5 overflow-auto px-4 py-3 text-xs" disabled={saving || loadingOverride}>
       {#if loadError}
         <p class="whitespace-pre-wrap font-mono text-[#f87171]">{loadError}</p>

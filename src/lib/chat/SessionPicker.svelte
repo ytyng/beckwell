@@ -1,5 +1,5 @@
 <script lang="ts">
-  // 続きから始める過去のセッションの一覧。絞り込みの文字と、キーで選んでいる行はこの中に持つ
+  // The list of past sessions to resume. The filter text and the row selected by key are held in here
   import { formatAge } from './index';
   import { filterSessions } from './session-filter';
   import type { SessionSummary } from '$ai-chat/types.ts';
@@ -7,19 +7,19 @@
 
   type Props = {
     sessions: SessionSummary[];
-    // チャットタブで付いたタブ名と要約 (セッション ID ごと)。あれば記録の題の代わりに出す
+    // Tab names and summaries from chat tabs (per session ID). Shown instead of the record's title when present
     summaries?: SavedSessionSummaries;
     disabled: boolean;
     onResume: (id: string) => void;
-    // 絞り込みの欄が空の時の Esc (親がメッセージの入力欄へフォーカスを戻す)
+    // Esc while the filter field is empty (the parent returns focus to the message input field)
     onLeave: () => void;
   };
   let { sessions, summaries = new Map(), disabled, onResume, onLeave }: Props = $props();
 
   let query = $state('');
-  // キーで選んでいる行。行番号ではなく ID で持つ (絞り込み中に要約が届いて一致が増えると、同じ行番号が別のセッションを指す)
+  // The row selected by key. Held by ID, not by row number (if a summary arrives while filtering and adds matches, the same row number points at another session)
   let activeId = $state<string | null>(null);
-  // 選んでいた行が一覧から消えた時に、近い位置に残すための行番号
+  // Row number used to stay near the same position when the selected row disappears from the list
   let activeIndex = $state(0);
   let focused = $state(false);
   let lockedHeight = $state<number | null>(null);
@@ -28,7 +28,7 @@
 
   const filtering = $derived(query.trim() !== '');
   const matches = $derived(filterSessions(sessions, query, summaries));
-  // 選んでいた行が消えたら (一覧が読み直されて行が減った時など)、同じ位置か末尾の行を指す
+  // If the selected row disappears (e.g. the list was reloaded and has fewer rows), point at the same position or the last row
   const current = $derived.by(() => {
     const index = activeId === null ? -1 : matches.findIndex((match) => match.session.id === activeId);
     return index !== -1 ? index : Math.min(activeIndex, matches.length - 1);
@@ -39,19 +39,19 @@
   }
 
   function setQuery(value: string) {
-    // 行が減って一覧が縮むと、末尾まで送ってある会話ごと、打っている欄が画面の中で動く。
-    // 絞り込んでいる間は、絞り込む前の高さを保つ
+    // When rows drop out and the list shrinks, the field being typed in moves on screen, along with the conversation scrolled to the bottom.
+    // While filtering, keep the height from before filtering
     if (!value.trim()) lockedHeight = null;
     else if (!filtering) lockedHeight = listElement?.offsetHeight ?? null;
     query = value;
-    // 矢印キーを押さずに Enter を押す時も、選んでいる先頭の行を ID で押さえる
+    // Also pin the selected first row by ID when Enter is pressed without using the arrow keys
     activeId = filterSessions(sessions, value, summaries)[0]?.session.id ?? null;
     activeIndex = 0;
     if (listElement) listElement.scrollTop = 0;
   }
 
-  // 選んでいる行を一覧の見える範囲に入れる。Enter で始まるのは選んでいる行なので、見えていない行を選んだままにしない。
-  // scrollIntoView は外側の会話まで動かすので使わない
+  // Bring the selected row into the visible part of the list. Enter starts the selected row, so do not leave a hidden row selected.
+  // scrollIntoView also scrolls the outer conversation, so it is not used
   function reveal(index: number) {
     const row = listElement?.querySelector<HTMLElement>(`[data-index="${index}"]`);
     if (!listElement || !row) return;
@@ -68,14 +68,14 @@
     reveal(activeIndex);
   }
 
-  // 一覧をスクロールしてから欄に入った時、選んでいる行 (先頭) は見えていない
+  // When entering the field after scrolling the list, the selected row (the first one) is not visible
   function handleFocus() {
     focused = true;
     reveal(current);
   }
 
   function handleKeydown(event: KeyboardEvent) {
-    // IME の変換を確定する Enter や、取り消す Esc では動かない
+    // Do nothing on the Enter that confirms an IME conversion or the Esc that cancels one
     if (event.isComposing || event.keyCode === 229) return;
     if (event.metaKey || event.ctrlKey || event.altKey) return;
     if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
@@ -86,7 +86,7 @@
       const match = matches[current];
       if (match && !disabled) onResume(match.session.id);
     } else if (event.key === 'Escape') {
-      // チャットタブの Esc (検索を閉じる、応答を止める) に渡さない
+      // Do not pass it to the chat tab's Esc (close search, stop the reply)
       event.preventDefault();
       event.stopPropagation();
       if (query) setQuery('');
@@ -121,7 +121,7 @@
     {#each matches as { session, byId }, index (session.id)}
       {@const saved = summaries.get(session.id)}
       {@const title = saved?.title || session.title}
-      <!-- キーで選んでいる行は、絞り込みの欄にフォーカスがある間だけ見せる (起動時に出る一覧で、先頭が選ばれて見えないように) -->
+      <!-- Show the row selected by key only while the filter field has focus (so the list shown at startup does not look like its first row is selected) -->
       <button
         type="button"
         class="flex w-full items-start gap-3 px-3 py-1.5 text-left hover:bg-[#2a2a2a] disabled:opacity-40 {focused && index === current ? 'bg-[#2a2a2a]' : ''}"
@@ -131,7 +131,7 @@
         onclick={() => onResume(session.id)}
       >
         <span class="flex-1 min-w-0">
-          <!-- タブ名を出している時は、記録の題 (最後の指示など) をホバーで見せる -->
+          <!-- When a tab name is shown, show the record's title (the last instruction etc.) on hover -->
           <span class="block truncate {title ? '' : 'text-[#777]'}" data-annotate="past-session-title" title={saved?.title && session.title ? session.title : undefined}>{title || '(untitled)'}</span>
           {#if saved?.summary}
             <span class="block line-clamp-2 wrap-anywhere text-[11px] leading-4 text-[#8a8a8a]" data-annotate="past-session-summary">{saved.summary}</span>

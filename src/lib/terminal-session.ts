@@ -30,7 +30,7 @@ async function loadXtermModules(): Promise<XtermModules> {
       import('@xterm/addon-search'),
     ]);
 
-    // フォントを明示的にロード
+    // Load the font explicitly
     await document.fonts.ready;
     await document.fonts.load('14px "RobotoMono Nerd Font Mono"');
 
@@ -39,7 +39,7 @@ async function loadXtermModules(): Promise<XtermModules> {
   return xtermModulesPromise;
 }
 
-// 誤クリックで開かないよう、Cmd (Windows/Linux は Ctrl) を押している時だけ開く
+// Open only while Cmd (Ctrl on Windows/Linux) is held, so that a stray click does not open it
 function openLinkWithModifier(event: MouseEvent, uri: string) {
   if (!(event.metaKey || event.ctrlKey)) return;
   openUrl(uri).catch((e) => console.error('Failed to open link:', e));
@@ -49,40 +49,40 @@ export type FindResults = { resultIndex: number; resultCount: number };
 
 export type TerminalSessionOptions = {
   onTitleChange: (title: string) => void;
-  // 出力を画面に反映した時 (タブ名と要約の生成を予約するのに使う。tab-summary.ts)
+  // Called when output has been drawn to the screen (used to schedule generating the tab name and summary; tab-summary.ts)
   onOutput?: () => void;
 };
 
-// タブ 1 つぶんのターミナル (xterm.js + Rust 側の PTY)
+// The terminal for one tab (xterm.js + the PTY on the Rust side)
 export class TerminalSession {
   readonly id: number;
   readonly element: HTMLDivElement;
   private terminal: Terminal | null = null;
   private search: SearchAddon | null = null;
-  // 検索の件数が変わった時に呼ぶ (出力が増えると addon が自分で数え直して知らせてくる)
+  // Called when the search match count changes (when output grows, the addon recounts on its own and reports it)
   onFindResults: ((results: FindResults) => void) | null = null;
-  // 検索中か。検索中は最上部からの自動スクロールを止める (先頭近くの一致へ移ると viewportY が 0 になり、
-  // 止めないと 1 秒以内に最下部へ戻されて一致が見えなくなる)
+  // Whether a search is in progress. While searching, stop the auto-scroll from the top (moving to a match near the start sets viewportY to 0,
+  // and without stopping it, it is pulled back to the bottom within a second and the match can no longer be seen)
   private finding = false;
   private resizeObserver: ResizeObserver | null = null;
   private scrollPollingInterval: ReturnType<typeof setInterval> | null = null;
-  // ちらつき対策: 書き込みバッファリング用変数
+  // Flicker prevention: variables for write buffering
   private writeBufferData = '';
-  // xterm を open する前に届いた出力 (start_shell は open より先に投げるため)
+  // Output that arrived before xterm was opened (start_shell is sent before open)
   private preOpenOutput = '';
   private writeBufferPending = false;
   private writeBufferTimer: ReturnType<typeof setTimeout> | null = null;
-  // アダプティブレンダリング: 更新頻度に基づいて遅延を調整
+  // Adaptive rendering: adjust the delay based on how often updates come
   private lastWriteTime = 0;
   private recentWriteCount = 0;
   private adaptiveDelayMs = 16;
   private lastResizeTime = 0;
-  // start_shell と terminal_input を 1 本の Promise チェーンで直列化する。
-  // Tauri は invoke ごとに独立したタスクを立てるので、並行に投げると到着順が保証されない
+  // Serialize start_shell and terminal_input on a single Promise chain.
+  // Tauri starts a separate task for each invoke, so if they are sent concurrently their arrival order is not guaranteed
   private inputQueue: Promise<unknown> = Promise.resolve();
   private pendingInputs = 0;
   private disposed = false;
-  // Rust 側のキュー上限 (256) とは別に、invoke 完了待ちのクロージャが溜まり続けないようにする
+  // Apart from the queue limit on the Rust side (256), keep closures waiting for invoke to finish from piling up
   private static readonly MAX_PENDING_INPUTS = 512;
 
   constructor(id: number, host: HTMLElement) {
@@ -90,14 +90,14 @@ export class TerminalSession {
     this.element = document.createElement('div');
     this.element.className = 'absolute inset-0 overflow-hidden ps-2';
     this.element.style.backgroundColor = TERMINAL_BG_COLOR;
-    // display: none だとサイズ 0 で cols/rows が計算されて最小値まで縮むので、visibility で隠す
+    // With display: none, cols/rows are computed from a size of 0 and shrink to the minimum, so hide it with visibility instead
     this.element.style.visibility = 'hidden';
     host.appendChild(this.element);
   }
 
   async open(options: TerminalSessionOptions) {
     const { Terminal, WebglAddon, Unicode11Addon, WebLinksAddon, SearchAddon } = await loadXtermModules();
-    // モジュール読み込み中にタブが閉じられた場合、外された要素に xterm を作らない
+    // If the tab was closed while the module was loading, do not create xterm on the detached element
     if (this.disposed) return;
 
     const terminal = new Terminal({
@@ -111,23 +111,23 @@ export class TerminalSession {
         foreground: TERMINAL_FG_COLOR,
       },
       allowProposedApi: true,
-      // OSC 8 ハイパーリンク用。未指定だと xterm は confirm() で確認ダイアログを出す
+      // For OSC 8 hyperlinks. If not set, xterm shows a confirmation dialog with confirm()
       linkHandler: {
         activate: openLinkWithModifier,
       },
     });
     this.terminal = terminal;
 
-    // Unicode11 アドオンを読み込み
+    // Load the Unicode11 addon
     terminal.loadAddon(new Unicode11Addon());
     terminal.unicode.activeVersion = '11';
 
     terminal.loadAddon(new WebLinksAddon(openLinkWithModifier));
 
-    // Cmd+F の検索。addon は各行の文字をキャッシュし、改行・カーソル移動・リサイズの時だけ捨てる。
-    // 全画面のアプリが同じ位置にカーソルを戻して描き直すと古い文字で探すことになるので、書き込みのたびに捨てる。
-    // addon も onWriteParsed で一致を数え直すので、それより先に捨てるよう loadAddon の前に購読する。
-    // 非公開のメソッドなので、無ければ何もしない (cyberneura/astragal の search.ts と同じ対処)
+    // Cmd+F search. The addon caches the text of each line and only discards it on line feeds, cursor moves and resizes.
+    // When a full-screen app moves the cursor back to the same place and redraws, the search would run on stale text, so discard it on every write.
+    // The addon also recounts matches in onWriteParsed, so subscribe before loadAddon so that we discard first.
+    // This is a private method, so do nothing if it is missing (the same workaround as search.ts in cyberneura/astragal)
     const search = new SearchAddon({ highlightLimit: TERMINAL_FIND_HIGHLIGHT_LIMIT });
     terminal.onWriteParsed(() => (search as unknown as { _destroyLinesCache?: () => void })._destroyLinesCache?.());
     terminal.loadAddon(search);
@@ -135,7 +135,7 @@ export class TerminalSession {
     this.search = search;
     if (options.onOutput) terminal.onWriteParsed(options.onOutput);
 
-    // WebGL アドオンを読み込み (高速レンダリング)
+    // Load the WebGL addon (fast rendering)
     try {
       terminal.loadAddon(new WebglAddon());
     } catch (e) {
@@ -150,7 +150,7 @@ export class TerminalSession {
       this.write(buffered);
     }
 
-    // Shift + Enter を Alt + Enter に変換するキーハンドラー
+    // Key handler that turns Shift + Enter into Alt + Enter
     terminal.attachCustomKeyEventHandler((event: KeyboardEvent) => {
       if (
         event.type === 'keydown' &&
@@ -163,7 +163,7 @@ export class TerminalSession {
         event.preventDefault();
         event.stopPropagation();
 
-        // Alt+Enter のシーケンス (ESC + CR) を送信
+        // Send the Alt+Enter sequence (ESC + CR)
         this.sendInput('\x1b\r').catch((e) => console.error('Failed to send input:', e));
         return false;
       }
@@ -175,7 +175,7 @@ export class TerminalSession {
     });
 
     terminal.onResize((size: { cols: number; rows: number }) => {
-      // 入力と同じキューに乗せて、start_shell より前に飛ばないようにする
+      // Put it on the same queue as input so that it does not go out before start_shell
       this.enqueue(() => invoke('terminal_resize', { id: this.id, cols: size.cols, rows: size.rows })).catch((e) =>
         console.warn('Failed to resize PTY:', e),
       );
@@ -183,7 +183,7 @@ export class TerminalSession {
 
     terminal.onTitleChange(options.onTitleChange);
 
-    // 1秒ごとに最上部にいたら最下部にスクロールする
+    // Every second, if the view is at the very top, scroll to the bottom
     this.scrollPollingInterval = setInterval(() => {
       if (!this.finding && terminal.buffer.active.viewportY === 0) {
         terminal.scrollToBottom();
@@ -200,17 +200,17 @@ export class TerminalSession {
     });
     this.resizeObserver.observe(this.element);
 
-    // 初回のリサイズ
+    // Initial resize
     setTimeout(() => this.fitToElement(), 100);
   }
 
-  // Rust 側でシェルを起動する。以後の入力は起動完了を待ってから送られる。
-  // invoke はキューの continuation に乗せず同期的に投げ、以後の入力をその後ろに並べる。
-  // plain は startupCommand を実行しない素のシェル (チャットタブの横に開くターミナル)
+  // Start the shell on the Rust side. Later input is sent after the start has finished.
+  // invoke is sent synchronously rather than on the queue's continuation, and later input is queued behind it.
+  // plain is a bare shell that does not run startupCommand (the terminal opened beside a chat tab)
   start(generation: number, target: string, agent: Agent, cwd?: string, plain = false): Promise<void> {
     const started = invoke('start_shell', { id: this.id, generation, target, agent, cwd, plain }).then(async () => {
-      // 起動前に飛んだ terminal_resize は未登録のセッション宛てで捨てられているので、現在のサイズを送り直す。
-      // ここで失敗してもシェルは動いているので、起動失敗にはしない
+      // A terminal_resize sent before the start was addressed to an unregistered session and dropped, so send the current size again.
+      // Even if this fails the shell is running, so do not treat it as a start failure
       if (this.terminal) {
         await invoke('terminal_resize', { id: this.id, cols: this.terminal.cols, rows: this.terminal.rows }).catch(
           (e) => console.warn('Failed to resize PTY after start:', e),
@@ -221,7 +221,7 @@ export class TerminalSession {
     const tracked = started.finally(() => {
       this.pendingInputs -= 1;
     });
-    // 以後の enqueue はこの後ろに並ぶ
+    // Later enqueue calls are queued behind this
     this.inputQueue = this.inputQueue.catch(() => {}).then(() => tracked);
     return tracked;
   }
@@ -235,7 +235,7 @@ export class TerminalSession {
       return Promise.reject(new Error('Too many pending inputs'));
     }
     this.pendingInputs += 1;
-    // 前の処理が失敗していても後続は実行する (起動失敗後の入力は Rust 側が Err を返す)
+    // Run the following steps even if the previous one failed (input after a failed start gets an Err from the Rust side)
     const next = this.inputQueue
       .catch(() => {})
       .then(task)
@@ -250,8 +250,8 @@ export class TerminalSession {
     this.terminal?.focus();
   }
 
-  // 次 (1) / 前 (-1) の一致を選ぶ。incremental は入力のたびの検索で、今の一致が語に合い続ける限りそこに留まる。
-  // 空の語では強調と選択を消すだけで、件数は知らせてこない
+  // Select the next (1) / previous (-1) match. incremental is the search run on each keystroke; it stays on the current match as long as that match still fits the term.
+  // With an empty term it only clears the highlight and selection, and no count is reported
   find(term: string, direction: 1 | -1, incremental: boolean) {
     const search = this.search;
     if (!search) return;
@@ -261,9 +261,9 @@ export class TerminalSession {
     else search.findPrevious(term, options);
   }
 
-  // 強調を消す。今の一致の選択は残す (見つけた所をそのまま Cmd+C でコピーできるように)。
-  // addon は出力のたびに 200ms 後の数え直しを予約し、その時の検索語で探し直す。閉じた直後に走ると
-  // 消した (空の) 語で探して選択を外すので、予約を取り消す。非公開のプロパティなので、無ければ何もしない
+  // Clear the highlight. Keep the selection of the current match (so that what was found can be copied with Cmd+C as is).
+  // On each output the addon schedules a recount 200ms later and searches again with the term at that time. If that runs right after closing,
+  // it searches with the cleared (empty) term and drops the selection, so cancel the scheduled recount. This is a private property, so do nothing if it is missing
   clearFind() {
     this.finding = false;
     const search = this.search;
@@ -277,8 +277,8 @@ export class TerminalSession {
     return this.terminal?.getSelection() ?? '';
   }
 
-  // 通常バッファの末尾 lines 行の文字 (タブ名と要約に使う)。vim などの全画面のアプリの表示中でも、
-  // その前にシェルで打った内容の方がタブの用途をよく表すので、代替バッファは読まない
+  // The text of the last `lines` lines of the normal buffer (used for the tab name and summary). Even while a full-screen app such as vim is showing,
+  // what was typed in the shell before it says more about what the tab is for, so the alternate buffer is not read
   recentText(lines: number): string {
     const buffer = this.terminal?.buffer.normal;
     if (!buffer) return '';
@@ -293,7 +293,7 @@ export class TerminalSession {
     this.element.style.visibility = active ? 'visible' : 'hidden';
   }
 
-  // Rust から受け取った出力を書き込む (アダプティブレンダリング)
+  // Write output received from Rust (adaptive rendering)
   write(payload: string) {
     const terminal = this.terminal;
     if (!terminal) {
@@ -301,12 +301,12 @@ export class TerminalSession {
       return;
     }
 
-    // 全画面再描画を示すエスケープシーケンスを検知
-    // \x1b[2J = 画面クリア, \x1b[?1049h = 代替バッファ
-    // \x1b[H (カーソルホーム) は頻繁に来るので除外
+    // Detect escape sequences that indicate a full-screen redraw
+    // \x1b[2J = clear screen, \x1b[?1049h = alternate buffer
+    // \x1b[H (cursor home) comes often, so it is excluded
     const hasScreenClear = payload.includes('\x1b[2J') || payload.includes('\x1b[?1049');
 
-    // 更新頻度を追跡
+    // Track how often updates come
     const now = Date.now();
     if (now - this.lastWriteTime < 50) {
       this.recentWriteCount = Math.min(this.recentWriteCount + 1, 10);
@@ -315,7 +315,7 @@ export class TerminalSession {
     }
     this.lastWriteTime = now;
 
-    // 高頻度更新または画面クリアがある場合は遅延を増やす
+    // Increase the delay when updates are frequent or the screen was cleared
     if (hasScreenClear || this.recentWriteCount > 5) {
       this.adaptiveDelayMs = 50; // 50ms（20fps）
     } else if (this.recentWriteCount > 2) {
@@ -328,13 +328,13 @@ export class TerminalSession {
 
     if (!this.writeBufferPending) {
       this.writeBufferPending = true;
-      // 書き込み前にスクロール位置をチェック (最上部にいるか)
+      // Check the scroll position before writing (whether it is at the very top)
       const isAtTop = !this.finding && terminal.buffer.active.viewportY === 0;
 
       this.writeBufferTimer = setTimeout(() => {
         if (this.writeBufferData) {
           terminal.write(this.writeBufferData, () => {
-            // 書き込み完了後、最上部にいた場合は自動的に最下部までスクロール
+            // After the write finishes, if it was at the very top, scroll to the bottom automatically
             if (isAtTop) {
               terminal.scrollToBottom();
             }
@@ -355,7 +355,7 @@ export class TerminalSession {
     const availableWidth = terminalRect.width - 20;
     const availableHeight = terminalRect.height - 5;
 
-    // 文字幅を正確に測定
+    // Measure the character width accurately
     const measurer = document.createElement('div');
     measurer.style.position = 'absolute';
     measurer.style.visibility = 'hidden';
@@ -370,7 +370,7 @@ export class TerminalSession {
     const rawLineHeight = measurer.getBoundingClientRect().height;
     document.body.removeChild(measurer);
 
-    // 調整係数を適用
+    // Apply the adjustment factor
     const widthAdjustment = 0.95;
     const heightAdjustment = 1.34;
 

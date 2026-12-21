@@ -1,24 +1,24 @@
-// チャットタブの横に開くターミナルの、ウィンドウの広げ方と幅の計算。
-// ウィンドウの位置と大きさ、画面の作業領域は物理ピクセル、区画の幅は論理ピクセル (CSS の px)
+// How the window is widened, and widths are calculated, for the terminal opened beside a chat tab.
+// The window position and size and the screen's work area are in physical pixels; pane widths are in logical pixels (CSS px)
 export type Rect = { x: number; y: number; width: number; height: number };
 
 export type SidePlan =
-  // ウィンドウを window に広げ、増えたぶんをターミナルの区画にする
+  // Widen the window to window, and use the added part as the terminal pane
   | { kind: 'widen'; window: Rect; paneWidth: number }
-  // ウィンドウの大きさは変えず、今の中身を分ける
+  // Keep the window size and split the current content
   | { kind: 'split'; paneWidth: number };
 
-// 広げずに分ける時の区画の幅 (中身とサブターミナルを 2:1 にする。広げる時も、中身の半分を足すので 2:1 になる)
+// The pane width when splitting without widening (content and sub-terminal at 2:1. When widening, half the content width is added, so it is also 2:1)
 export function splitPaneWidth(contentWidth: number): number {
   return Math.floor(contentWidth / 3);
 }
 
-// 広げる幅の下限。これより狭くしか広げられない時は、広げずに分ける
+// The minimum widening. If it can only be widened by less than this, split without widening
 export const MIN_PANE_WIDTH = 400;
 const MIN_CHAT_WIDTH = 320;
 const MIN_DRAGGED_PANE_WIDTH = 200;
 
-// 広げる幅は今の中身の幅の半分 (MIN_PANE_WIDTH 以上)。右の空きで足りなければ、左の空きの分だけウィンドウを左へずらす
+// Widen by half the current content width (at least MIN_PANE_WIDTH). If the space on the right is not enough, move the window left by the space on the left
 export function planSidePane(window: Rect, workArea: Rect, contentWidth: number, scale: number): SidePlan {
   const roomRight = Math.max(0, workArea.x + workArea.width - (window.x + window.width));
   const roomLeft = Math.max(0, window.x - workArea.x);
@@ -34,8 +34,8 @@ export function planSidePane(window: Rect, workArea: Rect, contentWidth: number,
   };
 }
 
-// 広げたウィンドウを、ターミナルを閉じた時に戻す先。利用者が大きさを変えていれば戻さない (null)。
-// 動かしただけなら、動かした分はそのままにする
+// Where to restore the widened window to when the terminal is closed. If the user resized it, do not restore (null).
+// If it was only moved, keep the move as it is
 export function restoredWindow(original: Rect, applied: Rect, current: Rect): Rect | null {
   if (Math.abs(current.width - applied.width) > 1 || Math.abs(current.height - applied.height) > 1) return null;
   return {
@@ -46,7 +46,7 @@ export function restoredWindow(original: Rect, applied: Rect, current: Rect): Re
   };
 }
 
-// 境をドラッグした時の区画の幅。チャットにも区画にも最低限の幅を残す
+// The pane width when the divider is dragged. Leave a minimum width for both the chat and the pane
 export function clampPaneWidth(width: number, containerWidth: number): number {
   const max = Math.max(MIN_DRAGGED_PANE_WIDTH, containerWidth - MIN_CHAT_WIDTH);
   return Math.round(Math.min(max, Math.max(MIN_DRAGGED_PANE_WIDTH, width)));

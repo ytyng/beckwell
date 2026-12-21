@@ -19,7 +19,7 @@ function setup(generate: (content: string, otherTitles: string[]) => Promise<Tab
   return { summarizer, applied, titles };
 }
 
-// 予約したタイマーと、生成の Promise の後始末まで進める
+// Advance through the scheduled timers and the cleanup of the generation Promise
 async function advance(ms: number) {
   await vi.advanceTimersByTimeAsync(ms);
 }
@@ -46,7 +46,7 @@ describe('TabSummarizer', () => {
     expect(generate).toHaveBeenCalledWith('$ cargo test', ['Tab 2']);
     expect(applied.get(1)).toEqual({ title: '$ cargo test', summary: 's', key: null });
 
-    // 間隔の内側の変化は、間隔が空いてからまとめて送る
+    // Changes inside the interval are sent together once the interval has passed
     text = '$ cargo test\nok';
     summarizer.touch(1);
     await advance(IDLE_MS);
@@ -65,7 +65,7 @@ describe('TabSummarizer', () => {
     summarizer.touch(1);
     await advance(IDLE_MS);
 
-    // Act: /clear や別のセッションへの切り替えで、生成を待つ間に ID が替わる
+    // Act: the ID changes while waiting for generation, through /clear or switching to another session
     session = 'session-b';
     finish({ title: 'A', summary: 'about a' });
     await advance(0);
@@ -136,7 +136,7 @@ describe('TabSummarizer', () => {
     summarizer.touch(1);
     summarizer.touch(2);
     await advance(IDLE_MS);
-    // 1 の生成中に 2 が列に入っている。2 の中身が変わったら、また静かになるまで送らない
+    // 2 is in the queue while 1 is being generated. If 2's content changes, it is not sent until it goes quiet again
     expect(generate).toHaveBeenCalledTimes(1);
     summarizer.touch(2);
     release();

@@ -31,145 +31,145 @@
 
   type Props = {
     active: boolean;
-    // 接続先の名前 (config.yaml の targets、またはローカル)
+    // Name of the connection target (a target in config.yaml, or local)
     target: string;
-    // このタブで起動するエージェント
+    // Agent to launch in this tab
     agent: ChatAgent;
-    // 入力欄に最初から入れておく文字
+    // Text to put in the input box from the start
     presetMessage?: string;
-    // 最初に起動した後、エージェントの準備ができ次第送る文字 (コマンドラインの --submit)。入力欄には入れない
+    // Text to send as soon as the agent is ready after the first launch (--submit on the command line). Not put in the input box
     initialSubmit?: string;
     initialCwd?: string;
-    // 最初に起動する時に続きから始めるセッションの ID (別の接続先から移してきたセッション、開き直したタブ)
+    // ID of the session to resume on the first launch (a session moved from another target, or a reopened tab)
     initialResume?: string;
-    // 最初に起動する時に繋ぐ永続セッションの ID (開き直したタブ。persistent の時だけ)
+    // ID of the persistent session to attach to on the first launch (a reopened tab; only when persistent)
     initialAttach?: string;
-    // 最初に起動した後、続きの会話を並べ終えてから出す注記
+    // Note to show after the first launch, once the resumed conversation has been laid out
     initialNotes?: TransferNote[];
-    // agent_reset が返した世代。agent_start に添え、再読み込み前のページが送った起動要求と区別させる
+    // Generation returned by agent_reset. Passed with agent_start so it can be told apart from launch requests sent by the page before a reload
     generation: number;
-    // プロセス ID はページ全体で採番する (タブをまたいで重複させず、再利用もしない)
+    // Process IDs are numbered for the whole page (no duplicates across tabs, and never reused)
     allocateProcessId: () => number;
     onTitleChange: (title: string) => void;
-    // 接続先のアバター (img の src)。会話の先頭に出す。無ければ出さない
+    // Avatar of the connection target (img src). Shown at the top of the conversation. Not shown if absent
     avatar?: string;
-    // エージェントの状態が変わった時に呼ぶ (タブバーのインジケーターと色のため)
+    // Called when the agent's state changes (for the tab bar indicator and color)
     onAgentStateChange?: (state: AgentState) => void;
-    // セッションの記録を別の接続先へ移した後に呼ぶ。ページがこのタブを、移した先で続きから始めるタブに入れ替える
+    // Called after the session record has been moved to another target. The page replaces this tab with one that resumes at the destination
     onMoveSession?: (move: { target: string; cwd: string; resume: string; notes: TransferNote[]; message: string; model: string }) => void;
-    // 横にターミナルを開いているか。onToggleTerminal は開く (このタブの接続先と cwd で) か閉じる
+    // Whether a terminal is open beside this tab. onToggleTerminal opens it (with this tab's target and cwd) or closes it
     terminalOpen?: boolean;
     onToggleTerminal?: (cwd: string | null) => void;
-    // 最初に起動する時のモデル (移す前のタブで選んでいたもの)。空なら既定のモデル
+    // Model for the first launch (the one chosen in the tab before the move). Empty means the default model
     initialModel?: string;
-    // 永続セッション (ssh の接続先の Claude だけ)。エージェントを接続先で切り離して動かし、
-    // タブを閉じても回線が切れても動かし続ける。繋ぎ直すと、それまでの出力を再生してから続ける
+    // Persistent session (only Claude on an ssh target). Runs the agent detached on the target,
+    // and keeps it running even when the tab is closed or the connection drops. On reattach, it replays the output so far and then continues
     persistent?: boolean;
-    // 会話が増えた時・応答が終わった時に呼ぶ (タブ名と要約の生成を予約する。tab-summary.ts)
+    // Called when the conversation grows or a response ends (schedules generation of the tab name and summary; tab-summary.ts)
     onActivity?: () => void;
-    // 開き直すために保存する状態 (snapshot) が変わった時に呼ぶ (tab-state.ts)
+    // Called when the state saved for reopening (snapshot) changes (tab-state.ts)
     onStateChange?: () => void;
-    // 要約バー (タブバーの下の欄) を出しているか / 切り替えられるか (config.yaml の tabSummary が有効か)。
-    // ⋮ メニューの項目になる。状態はページが持つ
+    // Whether the summary bar (the strip below the tab bar) is shown / can be toggled (whether tabSummary is enabled in config.yaml).
+    // It becomes an item in the ⋮ menu. The page holds the state
     summaryBar?: boolean;
     summaryAvailable?: boolean;
     onToggleSummaryBar?: () => void;
-    // セッションごとに覚えておいたタブ名と要約。続きから始めるセッションの一覧に出す
+    // Tab names and summaries remembered per session. Shown in the list of sessions to resume
     sessionSummaries?: SavedSessionSummaries;
   };
   let { active, target, avatar, agent, presetMessage, initialSubmit, initialCwd, initialResume, initialAttach, initialNotes, initialModel, persistent = false, generation, allocateProcessId, onTitleChange, onAgentStateChange, onMoveSession, terminalOpen = false, onToggleTerminal, onActivity, onStateChange, summaryBar = false, summaryAvailable = false, onToggleSummaryBar, sessionSummaries }: Props = $props();
   const remote = target !== LOCAL_TARGET;
   const agentLabel = AGENT_LABELS[agent];
-  // 起動するとエージェントが報告した一覧に置き換わる (Claude)
+  // Replaced by the list the agent reports once it launches (Claude)
   let models = $state<ModelChoice[]>(modelChoices(agent));
-  // 入力欄で補完するスラッシュコマンド
+  // Slash commands to complete in the input box
   let commands: SlashCommand[] = withAppCommands([]);
 
   let items = $state<Item[]>([]);
-  // 最後の応答の相対時刻の表示用。表示は 10 秒より細かく変わらないので、その間隔で進める
+  // For displaying the relative time of the last response. The display never changes more finely than 10 seconds, so tick at that interval
   let now = $state(Date.now());
   const clock = setInterval(() => (now = Date.now()), 10_000);
   const lastResultIndex = $derived(items.findLastIndex((item) => item.kind === 'result'));
-  // ACE の内容。Send ボタンの活性判定用に change イベントで同期する
+  // Contents of ACE. Synced via the change event to decide whether the Send button is enabled
   let input = $state('');
-  // 入力欄のタブ (CYBERNEURA-DEV-1486、chat/input-tabs.ts)。ACE には前面のタブの文字だけを出し、裏のタブの文字はここに持つ
+  // Tabs of the input box (CYBERNEURA-DEV-1486, chat/input-tabs.ts). ACE shows only the front tab's text; the text of the tabs behind is held here
   let inputTabs = $state<InputTabs>(initialInputTabs());
   let cwdInput = $state(initialCwd ?? '');
   let model = $state(untrack(() => initialModel) ?? '');
   let busy = $state(false);
-  // 中止を求めて、ターンの終わりを待っている間
+  // While a stop has been requested and we are waiting for the end of the turn
   let stopping = $state(false);
-  // Send を押してから、添付の完了を待っている間 (入力欄を閉じる)
+  // After Send is pressed, while waiting for attachments to finish (the input box is closed)
   let sending = $state(false);
-  // 応答待ちの間に送られた指示。エージェントが受け付けられる状態になるたびに、古いものから 1 つずつ送る
+  // Instructions sent while waiting for a response. Each time the agent can accept input, the oldest one is sent, one at a time
   let queue = $state<QueuedMessage[]>([]);
-  // Stop / Restart の後は、列を自動では送らない (止めた直後に次の指示が走り出さないように)。Resume か直接の送信で解く
+  // After Stop / Restart, the queue is not sent automatically (so the next instruction does not start right after stopping). Resume or a direct send releases it
   let queueHeld = $state(false);
-  // 保留にした回数。Queue を押してから添付を待つ間に Stop / Restart があったかを、送る時に見分ける
+  // Number of times the queue was held. When sending, tells whether Stop / Restart happened while waiting for attachments after Queue was pressed
   let holdSerial = 0;
 
   function holdQueue() {
     queueHeld = true;
     holdSerial++;
   }
-  // 送ったターンの通し番号。中止の途中で await している間にターンが替わっていたら、次のターンを止めない
+  // Sequence number of the sent turn. If the turn changed while awaiting during a stop, do not stop the next turn
   let turnSerial = 0;
   let stopTimer: ReturnType<typeof setTimeout> | null = null;
   let running = $state(false);
-  // エージェントがメッセージを受け付けられる状態か (Codex はスレッドの開始を待つ)
+  // Whether the agent can accept messages (Codex waits for the thread to start)
   let ready = $state(false);
-  // 今のプロセスから出力が届いたか (列の自動送信の条件。queue.ts の DispatchState)
+  // Whether output has arrived from the current process (a condition for auto-sending the queue; DispatchState in queue.ts)
   let responded = $state(false);
-  // agent_stop / agent_start の往復中。この間の再実行は、止める人のいないプロセスを作るので弾く
+  // During an agent_stop / agent_start round trip. A rerun during this time is rejected, because it would create a process nobody stops
   let starting = $state(false);
-  // 新しいプロセスの agent_start の応答待ち。出力は応答より先に届くことがあるので、running を待たずに起動中とみなす
+  // Waiting for the agent_start response of a new process. Output can arrive before the response, so treat it as launching without waiting for running
   let launching = $state(false);
   let session = $state<SessionInfo | null>(null);
   let usage = $state<string | null>(null);
-  // Claude Code の sandbox が有効か。分からない時 (リモートの接続先、Codex) は null で、何も出さない
+  // Whether Claude Code's sandbox is enabled. When unknown (remote targets, Codex) it is null and nothing is shown
   let sandbox = $state<boolean | null>(null);
-  // sandbox の設定を書いている間。この間にもう一度押されても、設定の書き込みと起動し直しを重ねない
+  // While the sandbox setting is being written. If pressed again during this time, do not overlap the setting write and the relaunch
   let sandboxChanging = $state(false);
-  // Remote Control (/remote-control) の状態。繋いでいない時は null
+  // State of Remote Control (/remote-control). null when not connected
   let remoteControl = $state<RemoteControlState | null>(null);
-  // Claude Code の権限のモード (plan のバッヂに使う)
+  // Claude Code's permission mode (used for the plan badge)
   let permissionMode = $state<string | null>(null);
-  // バックグラウンドで動いているタスク (Claude)。プロセスごとのものなので、起動し直した時と終わった時に消す
+  // Tasks running in the background (Claude). They belong to the process, so they are cleared on relaunch and on exit
   let backgroundTasks = $state<BackgroundTask[]>([]);
-  // 行っている途中のアプリ側のコマンド (/plan など) の数。この間に送った指示は列に積み、済んでから送る
-  // (/plan の前に、plan のつもりの指示を前のモードで送らない)
+  // Number of app-side commands (/plan etc.) in progress. Instructions sent during this time are queued and sent after they finish
+  // (so an instruction meant for plan mode is not sent in the previous mode before /plan)
   let commandsRunning = $state(0);
-  // sandbox の状態の読み出しの通し番号。切り替えの前に始まった読み出しの結果で、切り替えた値を上書きしない
+  // Sequence number of sandbox state reads. A read that started before a toggle must not overwrite the toggled value with its result
   let sandboxRead = 0;
-  // 続きから始められる過去のセッション。会話が始まるまで、一覧を画面に出す
+  // Past sessions that can be resumed. The list is shown on screen until the conversation starts
   let pastSessions = $state<SessionSummary[]>([]);
-  // このタブが繋いでいる (繋いでいた) 永続セッションの ID。接続先のディレクトリ名
+  // ID of the persistent session this tab is (or was) attached to. The directory name on the target
   let persistentId = $state<string | null>(null);
-  // 繋いでいた永続セッションのエージェントが終わった。繋ぎ直す先が無い
+  // The agent of the attached persistent session has exited. There is nothing to reattach to
   let persistentEnded = $state(false);
-  // このタブが新しく起動し、まだ何も送っていない永続セッション。閉じた時に終わらせてよいのはこれだけ
-  // (画面の項目では判定しない。繋ぎ直しの途中は、会話のあるセッションでも画面が空になっている)。
-  // 切れた後は別のタブが繋いで使っているかもしれないので下ろす。終わらせる時も、接続先で未使用を確かめる (only_unused)
+  // A persistent session this tab newly launched and has not sent anything to yet. Only this may be ended when the tab closes
+  // (not judged by the items on screen: during a reattach, the screen is empty even for a session with a conversation).
+  // Cleared after a disconnect, since another tab may have attached and be using it. Even when ending it, check on the target that it is unused (only_unused)
   let persistentFresh = false;
-  // 今のプロセスに、永続セッションの中継から再生の終わり (beckwell_live) が届いた。届く前に切れた新しいセッションは、
-  // 起動に失敗したものとして扱う (ssh や cd の失敗では、接続先にセッションができていない)
+  // The current process received the end of replay (beckwell_live) from the persistent session relay. A new session that disconnects before it arrives
+  // is treated as having failed to launch (when ssh or cd fails, no session exists on the target)
   let persistentReached = false;
-  // 接続先で動いている、ほかの永続セッション。会話が始まるまで、繋ぐ先として一覧に出す
+  // Other persistent sessions running on the target. Listed as attach targets until the conversation starts
   let runningSessions = $state<PersistentSummary[]>([]);
-  // 繋いでいる (または繋ぎ直せる) 永続セッションがある。cwd 欄の Enter では起動し直さない
-  // (起動し直すと今のセッションを終わらせる。終わらせるのは End と Restart のボタンだけにする)
+  // There is a persistent session attached (or one that can be reattached). Enter in the cwd field does not relaunch
+  // (relaunching ends the current session; only the End and Restart buttons end it)
   const persistentLive = $derived(persistent && persistentId !== null && !persistentEnded);
-  // 回線が切れて (または繋ぐのに失敗して)、繋ぎ直せる状態
+  // The connection dropped (or attaching failed) and it can be reattached
   const canReconnect = $derived(persistent && !running && !starting && persistentId !== null && !persistentEnded);
-  // /resume で、会話の途中でも一覧を出している間
+  // While /resume is showing the list, even in the middle of a conversation
   let sessionPickerOpen = $state(false);
   let sessionPicker = $state<SessionPicker>();
-  // 権限確認や質問の返事を待っている間は利用者の番 (`isWaitingForInput`)。エージェントが動いている表示は出さず、
-  // ページに知らせてタブバーに印を出してもらう (裏のタブで待たれていても気づけるように)
+  // While waiting for an answer to a permission prompt or question, it is the user's turn (`isWaitingForInput`). Do not show that the agent is working;
+  // tell the page so it marks the tab bar (so the user notices even if a tab behind is waiting)
   const waitingForInput = $derived(isWaitingForInput(items));
   const showActivity = $derived(busy && !waitingForInput);
   const currentAgentState = $derived(agentState({
-    // 永続セッションの終わりの知らせから agent_exit までは、running でも返事を届ける先が無い
+    // From the persistent session's end notice until agent_exit, there is nowhere to deliver an answer even while running
     alive: (running || launching) && !persistentEnded,
     canReconnect,
     ready,
@@ -180,15 +180,15 @@
   $effect(() => {
     onAgentStateChange?.(currentAgentState);
   });
-  // ストリーミングの差分のたびには呼ばない (項目の数と応答待ちの切り替わりだけを見る)。
-  // 送るのは静かになってからなので、応答の終わりで busy が下りた時に最後の状態が送られる
+  // Not called on every streaming delta (only the item count and the waiting-for-response toggle are watched).
+  // It is sent once things go quiet, so the final state is sent when busy drops at the end of a response
   $effect(() => {
     void items.length;
     void busy;
     untrack(() => onActivity?.());
   });
   const activityText = $derived(stopping ? 'Stopping…' : `${agentLabel} is working…`);
-  // 会話が始まったか。注記とアプリの側で行ったコマンド (/status など) だけなら、まだ始まっていない
+  // Whether the conversation has started. If there are only notes and app-side commands (/status etc.), it has not started yet
   const startsConversation = (item: Item) => item.kind !== 'note' && item.kind !== 'command';
   const showPastSessions = $derived(
     pastSessions.length > 0 && (sessionPickerOpen || !items.some(startsConversation)),
@@ -199,25 +199,25 @@
   let editorElement: HTMLDivElement;
   let editor: any;
 
-  // 現在のプロセスの ID。再起動のたびに採番し直し、古いプロセスの残りイベントを捨てる
+  // ID of the current process. Renumbered on every restart, so leftover events from old processes are discarded
   let processId = 0;
-  // 現在のプロセスとの通信の解釈。スレッド ID などプロセスごとの状態を持つので、起動のたびに作り直す
+  // Interpreter of communication with the current process. It holds per-process state such as the thread ID, so it is recreated on every launch
   let protocol: ChatProtocol | null = null;
-  // タブが閉じられた後に agent_start の応答が届いた時、そのプロセスを止めるための印
+  // Marker for stopping the process when the agent_start response arrives after the tab has been closed
   let destroyed = false;
-  // agent_start の応答より先に agent_exit が届いた時に、running を true に戻さないための記録
+  // Record so that running is not set back to true when agent_exit arrives before the agent_start response
   let exitedId = 0;
-  // 現在のプロセスを過去のセッションの続きとして起動した時の、そのセッションの ID
-  // Move のボタンの表示に使うので $state
+  // ID of the past session the current process was launched to resume
+  // $state because it is used to show the Move button
   let processResume = $state<string | null>(null);
-  // 現在のプロセスを起動した時の cwd 欄の値。過去のセッションの一覧は、このディレクトリのもの
+  // Value of the cwd field when the current process was launched. The list of past sessions is for this directory
   let processCwd = '';
-  // エージェントが報告した作業ディレクトリ (リモートで指定無しに起動した時は、processCwd が空でこちらだけ分かる)
+  // Working directory reported by the agent (when launched remotely without one specified, processCwd is empty and only this is known)
   let reportedCwd = '';
   let rootElement = $state<HTMLDivElement>();
-  // 中止の後にプロセスを起動し直した時、続きの会話を並べ終えてから出す注記
+  // Note to show after the resumed conversation has been laid out, when the process was relaunched after a stop
   let restartNote: string | null = null;
-  // 別の接続先から移してきたセッションの注記。restartNote と同じく、続きの会話を並べ終えてから出す
+  // Note for a session moved from another target. Like restartNote, shown after the resumed conversation has been laid out
   let pendingNotes: TransferNote[] = untrack(() => initialNotes ?? []);
   const unlisteners: UnlistenFn[] = [];
 
@@ -230,10 +230,10 @@
     push({ kind: 'note', text, level });
   }
 
-  // 過去の会話を並べる時は項目を続けて数百個足すので、画面の更新 1 回につき 1 度だけスクロールする
+  // Laying out a past conversation adds hundreds of items in a row, so scroll only once per screen update
   let scrollScheduled = false;
-  // 会話の末尾を読んでいるか。利用者が上へ動かしたら止め、下端まで戻ったら再開する (scroll.ts)。
-  // 項目が増える前の位置で決めたいので、スクロールのたびに記録しておく (足した後に測ると、増えた分だけ末尾から離れて見える)
+  // Whether the end of the conversation is being read. Stops when the user scrolls up and resumes on returning to the bottom (scroll.ts).
+  // We want to decide based on the position before items are added, so record it on every scroll (measured after adding, it looks as far from the end as was added)
   let followBottom = true;
   let lastScroll: ScrollMetrics = { scrollTop: 0, scrollHeight: 0, clientHeight: 0 };
   function readScroll(): ScrollMetrics {
@@ -246,45 +246,45 @@
     lastScroll = metrics;
   }
 
-  // 末尾を読んでいる時だけ末尾へ送る。履歴の途中を読んでいる時は動かさない。
-  // 利用者が自分で送った時など、末尾を見せるべき時は force で送る
+  // Scroll to the end only while the end is being read. Do not move while reading the middle of the history.
+  // When the end must be shown, such as when the user sent something themselves, scroll with force
   async function scrollToBottom(force = false) {
     if (force) followBottom = true;
-    // 検索の一致を見ている間は、ストリーミングの描画で末尾へ引き戻さない
+    // While looking at a search match, do not pull back to the end on streaming renders
     if (scrollScheduled || !followBottom || (findOpen && findCount > 0)) return;
     scrollScheduled = true;
     await tick();
     scrollScheduled = false;
-    // 待つ間に利用者が上へ戻っていたら送らない
+    // Do not scroll if the user went back up while waiting
     if (!followBottom || !logElement) return;
     logElement.scrollTo({ top: logElement.scrollHeight });
-    // scroll イベントは画面の更新ごとにまとめて届くので、ここで送った直後に利用者が上へ動かすと、
-    // イベントには動かした後の位置だけが入る。送った位置を控えておき、そこからの減りを拾う
+    // scroll events arrive batched per screen update, so if the user scrolls up right after we scroll here,
+    // the event carries only the position after their scroll. Remember where we scrolled to and detect the decrease from there
     lastScroll = readScroll();
   }
 
   function setTitle(cwd: string | null) {
-    // Windows の手元のパス (C:\...) は \ で区切る
+    // Local Windows paths (C:\...) are separated by \
     const separator = cwd && /^[A-Za-z]:[\\/]/.test(cwd) ? /[\\/]+/ : /\/+/;
     const directory = cwd ? cwd.split(separator).filter(Boolean).pop() || cwd : '';
     if (remote) onTitleChange(directory ? `${target}: ${directory}` : target);
     else if (directory) onTitleChange(directory);
   }
 
-  // プロセス id との通信に使う口。再起動後に、前のプロセスの応答が今の画面の状態を書き換えないようにする
+  // Channel for communicating with process id. Keeps responses from the previous process from rewriting the current screen state after a restart
   function createHost(id: number): ChatHost {
     const current = () => id === processId;
     let writeQueue: Promise<boolean> = Promise.resolve(true);
     return {
-      // 再起動後に、前のプロセスの処理の続き (記録の読み出しの後など) が今の画面の項目を書き換えないよう、空を見せる
+      // Show empty, so that after a restart the continuation of the previous process's work (e.g. after reading the record) does not rewrite the current items
       get items() {
         return current() ? items : [];
       },
       push: (item) => current() && push(item),
       note: (text, level) => current() && note(text, level),
       scrollToBottom: () => current() && scrollToBottom(),
-      // Tauri の invoke は並行に投げると到着順が保証されないので、前の書き込みが終わってから次を投げる
-      // (モデルを切り替えた直後に送ったメッセージが、切り替えより先に届かないようにする)
+      // Tauri's invoke does not guarantee arrival order when called concurrently, so send the next write only after the previous one finishes
+      // (so a message sent right after switching models does not arrive before the switch)
       write(payload) {
         const written = writeQueue.then(async () => {
           if (!current()) return false;
@@ -316,21 +316,21 @@
       },
       setSession: (value) => current() && (session = value),
       setUsage: (value) => current() && (usage = value),
-      // リモートで作業ディレクトリの指定が無い時は、ここで初めて実際のディレクトリが分かる
+      // When no working directory was specified remotely, this is the first time the actual directory is known
       setWorkingDirectory: (cwd) => {
         if (!current()) return;
         reportedCwd = cwd ?? '';
         setTitle(cwd);
       },
       setCommands: (value) => current() && (commands = withAppCommands([...(protocol?.hostCommands ?? []), ...value])),
-      // 一覧に無いモデルを選んでいても、選択はそのままにする (次の起動で --model に渡る)
+      // Keep the selection even if a model not in the list is selected (it is passed to --model on the next launch)
       setModels: (value) => current() && value.length > 0 && (models = value),
       clear: () => {
         if (!current()) return;
         items = [];
         followBottom = true;
-        // 始め直した会話のセッション ID は、次の init イベントまで分からない。
-        // それまでに起動し直す時 (sandbox の切り替え) に、消した会話の続きにしない
+        // The session ID of a restarted conversation is not known until the next init event.
+        // If relaunching before then (sandbox toggle), do not resume the cleared conversation
         session = null;
         processResume = null;
       },
@@ -343,13 +343,13 @@
       setRemoteControl: (value) => {
         if (!current()) return;
         remoteControl = value;
-        // Remote Control で他の端末から続けるつもりの永続セッションを、タブを閉じた時に未使用として終わらせない
-        // (claude.ai から送られたメッセージは in.jsonl に残らないので、接続先の未使用の判定では分からない)
+        // Do not end, as unused on tab close, a persistent session meant to be continued from another device via Remote Control
+        // (messages sent from claude.ai are not left in in.jsonl, so the unused check on the target cannot tell)
         if (value) persistentFresh = false;
       },
       setPermissionMode: (value) => current() && (permissionMode = value),
       setBackgroundTasks: (value) => current() && (backgroundTasks = value),
-      // リモートの接続先の設定ファイルは書けない (/sandbox は表示だけにする)
+      // Settings files on remote targets cannot be written (/sandbox only shows the state)
       ...(remote
         ? {}
         : {
@@ -378,9 +378,9 @@
     }
   }
 
-  // 永続セッションのエージェントを接続先で終わらせる (Claude Code のセッションの記録は残るので、後から続きを始められる)。
-  // onlyUnused は、誰も使っていない時だけ終わらせる (使われていれば kept)。
-  // 終わらせられなかった時は null (接続先に残っているかもしれないので、呼び出し元は ID を捨てない)
+  // End the persistent session's agent on the target (Claude Code's session record remains, so it can be resumed later).
+  // onlyUnused ends it only when nobody has used it yet (kept if it has been used).
+  // null when it could not be ended (it may still remain on the target, so the caller must not discard the ID)
   async function stopPersistent(id: string, onlyUnused = false): Promise<'stopped' | 'kept' | null> {
     try {
       return (await invoke<boolean>('persistent_session_stop', { target, id, onlyUnused })) ? 'stopped' : 'kept';
@@ -390,15 +390,15 @@
     }
   }
 
-  // resume は続きから始めるセッションの ID。無ければ新しいセッション。
-  // attach は繋ぐ永続セッションの ID (永続セッションのタブだけ)。
-  // 今の永続セッションと違うものに替える時、今のものは誰も使っていなければ終わらせ、使われていれば接続先に残す
-  // (一覧から繋ぎ直せる)。end (Restart のボタン) の時だけ、このタブが繋いでいるものを使われていても終わらせる。
-  // 切れた後は別のタブが引き継いで使っているかもしれないので、end でも使われていれば残す
+  // resume is the ID of the session to resume. Absent means a new session.
+  // attach is the ID of the persistent session to attach to (persistent-session tabs only).
+  // When switching to a different one from the current persistent session, the current one is ended if nobody has used it, and left on the target if it has been used
+  // (it can be reattached from the list). Only with end (the Restart button) is the one this tab is attached to ended even if it has been used.
+  // After a disconnect another tab may have taken it over, so even with end it is kept if in use
   async function startSession(resume: string | null = null, attach: string | null = null, end = false) {
     if (starting || moving) return;
     starting = true;
-    // 起動し直した後に、溜まっていた指示を黙って送り始めない
+    // After relaunching, do not silently start sending the queued instructions
     holdQueue();
     try {
       const wasConnected = running;
@@ -408,16 +408,16 @@
       }
       if (destroyed) return;
       const nextPersistentId = persistent ? (attach ?? crypto.randomUUID()) : null;
-      // 同じ永続セッションへの繋ぎ直し。タスクは接続先で動き続けているので、再生で置き換わるまで最後の一覧を残す
-      // (繋げずに終わっても消さない。一覧が空でなければ記録にタスクのイベントがあり、再生で必ず送り直される)
+      // Reattaching to the same persistent session. Tasks keep running on the target, so keep the last list until the replay replaces it
+      // (do not clear it even if attaching fails. If the list is not empty, the record has task events and the replay always resends them)
       const sameSession = attach !== null && attach === persistentId && !persistentEnded;
       if (persistentId && persistentId !== nextPersistentId && !persistentEnded) {
         const previous = persistentId;
-        // Remote Control を繋いだものは、他の端末で使っているかもしれないので残す (End と一覧の ✕ では終わらせる)
+        // Keep sessions that have Remote Control connected, since they may be in use on another device (End and the ✕ in the list do end them)
         const result = remoteControl && !(end && wasConnected) ? 'kept' : await stopPersistent(previous, !(end && wasConnected));
-        // 終わらせられなかった時は、新しく始めない (今のセッションに Reconnect / End で戻れるように残す)
+        // If it could not be ended, do not start a new one (leave it so the user can go back to the current session with Reconnect / End)
         if (result === null || destroyed) return;
-        // 画面はこの後で空にするので、起動し終えてから出す
+        // The screen is cleared after this, so show it after the launch finishes
         if (result === 'kept') {
           pendingNotes.push({ text: `the persistent session ${previous.slice(0, 8)} keeps running on ${target}. Connect to it again or end it from the session list`, level: 'info' });
         }
@@ -438,21 +438,21 @@
       responded = false;
       pastSessions = [];
       sessionPickerOpen = false;
-      // 前のプロセスが報告したコマンド (作業ディレクトリごとのスキルを含む) を、新しいプロセスの報告が届くまで残さない
+      // Do not keep the commands reported by the previous process (including per-working-directory skills) until the new process reports
       commands = withAppCommands([]);
       remoteControl = null;
       permissionMode = null;
       if (!sameSession) backgroundTasks = [];
-      // 前のプロセスのコマンドは、終わっても数えない (dispatch が processId で見分ける)
+      // Commands of the previous process are not counted even when they finish (dispatch tells them apart by processId)
       commandsRunning = 0;
       processResume = resume;
-      // 前のプロセスが報告した作業ディレクトリを、サブターミナルの cwd に使わせない
+      // Do not let the sub-terminal use the working directory reported by the previous process as its cwd
       reportedCwd = '';
       const cwd = cwdInput || null;
-      // 起動の応答より先に出力が届くことがあるので、先に作っておく
+      // Output can arrive before the launch response, so create it first
       protocol = createProtocol(agent, createHost(id), {
         resume,
-        // エージェントの起動と同じ cwd を渡し、同じディレクトリの記録を読ませる
+        // Pass the same cwd as the agent launch, so it reads the records of the same directory
         readClaudeSessions: (sessionId) => invoke<string>('claude_sessions', { target, cwd, sessionId }),
         persistent,
         model: model || null,
@@ -472,20 +472,20 @@
       });
       if (destroyed) {
         await invoke('agent_stop', { id });
-        // まだ何も送っていない新しい永続セッションは、繋ぐ人がいなくなるので終わらせる
+        // A new persistent session that has not been sent anything is ended, since nobody will attach to it
         if (nextPersistentId && attach === null) void stopPersistent(nextPersistentId, true);
         return;
       }
-      // リモートで作業ディレクトリの指定が無い時は null。cwd 欄は空のままにして、Restart でも指定無しで起動させる。
-      // 永続セッションに繋いだ時も null (起動した時のディレクトリへは移らない)。cwd 欄は、繋ぐ前に入れたセッションのものを残す
+      // null when no working directory was specified remotely. Leave the cwd field empty so Restart also launches without one.
+      // Also null when attached to a persistent session (we do not move to the directory it was launched in). The cwd field keeps the session's value entered before attaching
       cwdInput = started.cwd ?? (attach !== null ? cwdInput : '');
-      // 作業ディレクトリが変わったら、sandbox の表示を消して読み直しを待つ。前のディレクトリの状態のまま
-      // Sandbox のボタンを出していると、押した時に新しいディレクトリの側の設定を書き換える
+      // When the working directory changes, clear the sandbox display and wait for the reread. If the Sandbox button stayed up
+      // with the previous directory's state, pressing it would rewrite the new directory's settings
       if (processCwd !== cwdInput) sandbox = null;
       processCwd = cwdInput;
       setTitle(started.cwd);
       const where = started.cwd ? ` in ${started.cwd}` : '';
-      // リモートでは、この時点で起動できているのは手元の ssh / kubectl まで (接続の失敗はこの後に届く)
+      // Remotely, what has launched at this point is only the local ssh / kubectl (connection failures arrive after this)
       if (attach) note(`connecting to the persistent session ${attach.slice(0, 8)} on ${target}`);
       else note(remote ? `connecting to ${target}: ${agent}${where}${persistent ? ' (persistent)' : ''}` : `${agent} started${where}`);
       if (exitedId !== id) {
@@ -501,13 +501,13 @@
     }
   }
 
-  // 回線が切れた永続セッションに繋ぎ直す。画面はそれまでの出力の再生で作り直す
+  // Reattach to a persistent session whose connection dropped. The screen is rebuilt from the replay of the output so far
   function reconnect() {
     if (!canReconnect || !persistentId) return;
     startSession(null, persistentId);
   }
 
-  // Restart や過去のセッションの続きが、そのセッションのディレクトリで起動するように cwd 欄を合わせてから繋ぐ
+  // Set the cwd field first so that Restart or resuming a past session launches in that session's directory, then attach
   function attachSession(other: PersistentSummary) {
     if (starting) return;
     cwdInput = other.cwd;
@@ -520,7 +520,7 @@
     if ((await stopPersistent(id)) === null) runningSessions = before;
   }
 
-  // このタブの永続セッションを終わらせる。タブは止まった状態で残る (Start で新しく始められる)
+  // End this tab's persistent session. The tab stays in the stopped state (Start begins a new one)
   async function endPersistent() {
     if (!persistentId || starting) return;
     const id = persistentId;
@@ -534,7 +534,7 @@
       }
       if ((await stopPersistent(id)) !== null) {
         persistentId = null;
-        // agent_stop で止めたプロセスには agent_exit が届かないので、ここで消す
+        // A process stopped with agent_stop gets no agent_exit, so clear it here
         backgroundTasks = [];
         note(`ended the persistent session ${id.slice(0, 8)}`);
       }
@@ -543,7 +543,7 @@
     }
   }
 
-  // 中止しても止まらなかったコマンドを、プロセスごと終わらせる。同じセッションの続きとして起動し直す
+  // End, along with the process, a command that did not stop when interrupted. Relaunch as a continuation of the same session
   async function restartAfterInterrupt(text: string) {
     if (starting) return;
     restartNote = text;
@@ -551,15 +551,15 @@
     await startSession(session?.sessionId || processResume);
   }
 
-  // セッションを別の接続先 (または別のディレクトリ) へ移す画面。Claude だけ (記録を Claude Code の形式で読み書きする)
+  // Screen for moving the session to another target (or another directory). Claude only (the record is read and written in Claude Code's format)
   let moveOpen = $state(false);
   let moveTargets = $state<TargetInfo[]>([]);
   let moveTarget = $state('');
   let moveCwd = $state('');
   let moving = $state(false);
   let moveError = $state('');
-  // 移せるセッション。まだ何も送っていない続きのセッションは、init イベントが届かず session が空のまま
-  // 永続セッションは移さない (記録を写しても、接続先で動いているエージェントは元の場所に残る)
+  // Session that can be moved. A resumed session that has not been sent anything gets no init event and session stays empty
+  // Persistent sessions are not moved (copying the record leaves the agent running on the target where it was)
   const movableSessionId = $derived(agent === 'claude' && !persistent ? session?.sessionId || processResume : null);
 
   async function openMove() {
@@ -578,13 +578,13 @@
     }
   }
 
-  // 記録を移した先へ書いてから、ページにタブを入れ替えてもらう (このタブのプロセスは入れ替えで止まる)。
-  // 移す元の記録は消さないので、失敗してもこのタブはそのまま使える
+  // Write the record to the destination, then have the page replace the tab (this tab's process stops on replacement).
+  // The source record is not deleted, so this tab stays usable if it fails
   async function moveSession() {
     const sessionId = movableSessionId;
-    // 添付を待って送ろうとしている間 (sending) も移さない。待ち終えた送信が、写した後の元のプロセスに届いてしまう
-    // 貼り付け / ドロップした画像を取り込んでいる間 (pendingBatches) も移さない。取り込み終えた印が、写した後の消えるタブに入ってしまう
-    // sandbox を切り替えている間 (sandboxChanging) も移さない。切り替えの起動し直しが、移している間は行われずに終わる
+    // Also do not move while waiting for attachments to send (sending). The send, once done waiting, would reach the original process after the copy
+    // Also do not move while pasted / dropped images are being imported (pendingBatches). The marker, once imported, would go into the tab that disappears after the copy
+    // Also do not move while the sandbox is being toggled (sandboxChanging). The toggle's relaunch would not happen during the move and would be lost
     if (!sessionId || !moveTarget || moving || busy || starting || sending || pendingBatches > 0 || sandboxChanging) return;
     moving = true;
     moveError = '';
@@ -600,8 +600,8 @@
         toCwd: to.cwd || null,
       });
       if (destroyed) return;
-      // 書きかけの下書き (裏の入力欄のタブも含む) と、まだ送っていない列の指示は、移した先の入力欄の下に残す
-      // (タブの入れ替えで消えないように)
+      // Keep the unfinished draft (including the input tabs behind) and the unsent queued instructions below the destination's input box
+      // (so they are not lost when the tab is replaced)
       const leftovers = [editor ? inputTabsDraft(inputTabs, editor.getValue()) : '', ...queue.map((q) => q.text)].map((t) => t.trim()).filter(Boolean);
       const message = [movedSessionMessage(from, to), ...leftovers].join('\n\n');
       const notes = transferNotes(sessionId, from, to, result);
@@ -616,19 +616,19 @@
     }
   }
 
-  // 応答の途中のターンを中止する。プロセスは止めず、続けてメッセージを送れる状態に戻す
+  // Interrupt the turn in the middle of a response. The process is not stopped; it returns to a state where messages can be sent again
   async function interrupt() {
     if (!busy || stopping || !protocol) return;
     stopping = true;
-    // 止めるのは次の指示を差し込むためなので、溜まっていた指示をターンの終わりで送り始めない
+    // We stop in order to slip in the next instruction, so do not start sending the queued instructions at the end of the turn
     holdQueue();
     const id = processId;
     const turn = turnSerial;
     const current = protocol;
     const sameTurn = () => id === processId && current === protocol && turn === turnSerial && busy;
-    // 返事を待っている権限確認は断っておく (エージェントが応答を待ったまま、中止を処理しないことがないように)
-    // 対象は押した時点のものに固定し、1 つ断るたびにターンが替わっていないかを見る
-    // (await の間に次のターンが始まると、そのターンの権限確認まで断ってしまう)
+    // Decline pending permission prompts (so the agent does not keep waiting for an answer and never handle the interrupt)
+    // Fix the targets to those at the time of pressing, and check after each decline that the turn has not changed
+    // (if the next turn starts during an await, its permission prompts would be declined too)
     const pending = items.filter((item): item is PermissionItem | QuestionItem => (item.kind === 'permission' || item.kind === 'question') && !item.decision);
     for (const item of pending) {
       if (!sameTurn()) return;
@@ -643,7 +643,7 @@
       }
       return;
     }
-    // ターンの終わりが届かない時に、押し直せるように戻す
+    // Restore so it can be pressed again when the end of the turn never arrives
     if (stopTimer) clearTimeout(stopTimer);
     stopTimer = setTimeout(() => {
       stopTimer = null;
@@ -653,7 +653,7 @@
     }, INTERRUPT_TIMEOUT_MS);
   }
 
-  // 中止待ちを解き、Stop を押し直せる状態に戻す
+  // Clear the waiting-for-stop state so Stop can be pressed again
   function endStopping() {
     stopping = false;
     if (stopTimer) {
@@ -663,11 +663,11 @@
   }
 
   $effect(() => {
-    // ターンが終わったら (中止できても、その前に終わっても) 中止待ちを解く
+    // When the turn ends (whether it was interrupted or ended before that), clear the waiting-for-stop state
     if (!busy) endStopping();
   });
 
-  // sandbox の設定は Claude Code の外 (ターミナルの /sandbox など) からも変わるので、節目ごとに読み直す
+  // The sandbox setting can also change outside Claude Code (e.g. /sandbox in a terminal), so reread it at each milestone
   async function refreshSandbox() {
     if (agent !== 'claude' || remote) return;
     const id = processId;
@@ -680,22 +680,22 @@
     }
   }
 
-  // sandbox を有効 / 無効にする (ヘッダーの Sandbox と /sandbox on / off)。起動済みの claude が設定の変更を拾うとは限らないので、
-  // 同じセッションの続きとして起動し直す (まだ会話が無ければ、新しいセッションとして起動し直す)
+  // Enable / disable the sandbox (Sandbox in the header and /sandbox on / off). A running claude does not necessarily pick up the setting change,
+  // so relaunch as a continuation of the same session (if there is no conversation yet, relaunch as a new session)
   async function changeSandbox(enabled: boolean) {
-    // 断った時は列を保留にする (sandbox を切り替えたつもりで溜めた指示を、切り替えずに送らない)
+    // When refusing, hold the queue (do not send instructions queued on the assumption that the sandbox was toggled, without toggling it)
     const refuse = (text: string) => {
       note(text, 'error');
       holdQueue();
     };
     if (remote) return refuse('The sandbox setting can only be changed on the local target');
-    // /sandbox on / off は応答の途中でも送れる。起動し直すと実行中のターンが止まるので断る
+    // /sandbox on / off can be sent even mid-response. Relaunching would stop the running turn, so refuse
     if (starting || busy || sandboxChanging || moving) return refuse('Wait until the response finishes to change the sandbox');
-    // 起動し直すと Remote Control も切れる。別の端末から始めたターンは busy にならないので、ここで止めてしまうこともある
+    // Relaunching also cuts off Remote Control. A turn started from another device does not make us busy, so this may stop it
     if (remoteControl) return refuse('Disconnect Remote Control (/remote-control off) before changing the sandbox');
     sandboxChanging = true;
     try {
-      // 表示中の値は、外のツールが書き換えた後も古いままのことがあるので、読み直してから「既にそう」と判断する
+      // The displayed value may stay stale after an outside tool rewrote it, so reread before deciding it is "already so"
       const current = await invoke<boolean | null>('claude_sandbox_status', { target, cwd: processCwd || null });
       if (current === enabled) {
         sandboxRead++;
@@ -704,15 +704,15 @@
         return;
       }
       await invoke('claude_sandbox_set', { target, cwd: processCwd || null, enabled });
-      // 起動し直した後の読み直しを待たずに反映する (その間の /sandbox on / off を、古い値で「既にそう」と断らない)
+      // Apply it without waiting for the reread after the relaunch (so /sandbox on / off in the meantime is not refused as "already so" based on the old value)
       sandboxRead++;
       sandbox = enabled;
       cwdInput = processCwd;
       await startSession(session?.sessionId || processResume);
-      // startSession が起動し直さずに戻った時 (起動の途中など) も、切り替える前のプロセスへ溜めた指示を送らない
+      // Also when startSession returns without relaunching (e.g. mid-launch), do not send instructions queued for the process before the toggle
       holdQueue();
     } catch (e) {
-      // 書けなかった時も、切り替えたつもりで溜めた指示を送らない
+      // Also when it could not be written, do not send instructions queued on the assumption that it was toggled
       refuse(String(e));
     } finally {
       sandboxChanging = false;
@@ -720,29 +720,29 @@
   }
 
   $effect(() => {
-    // 前面に出た時と、応答が終わった時に読み直す
+    // Reread when brought to the front and when a response ends
     if (active && !busy && running) refreshSandbox();
   });
 
-  // 一覧を引いた後に cwd 欄が書き換えられていても、一覧を引いたディレクトリで続きを始める
-  // (別のディレクトリでは、選んだセッションの記録が見つからない)
+  // Even if the cwd field was rewritten after fetching the list, resume in the directory the list was fetched from
+  // (in another directory, the chosen session's record cannot be found)
   function resumeSession(sessionId: string) {
     if (starting) return;
     cwdInput = processCwd;
     startSession(sessionId);
   }
 
-  // /resume の一覧を待っている要求の番号。待つ間に別のメッセージを送ったら進めて、古い要求を無効にする
+  // Number of the request waiting for the /resume list. Advanced when another message is sent during the wait, which invalidates the old request
   let sessionPickerRequest = 0;
 
-  // /resume: 過去のセッションの一覧を、会話の途中でも出す。
-  // focusFilter は、入力欄から直接送った時。すぐ絞り込めるよう、絞り込みの欄にフォーカスを移す
-  // (列から送られた時は移さない。利用者が次の指示を打っている途中かもしれない)
+  // /resume: show the list of past sessions, even in the middle of a conversation.
+  // focusFilter means it was sent directly from the input box. Move focus to the filter field so the user can filter right away
+  // (not moved when sent from the queue; the user may be in the middle of typing the next instruction)
   async function openSessionPicker(focusFilter: boolean) {
     const id = processId;
     const request = ++sessionPickerRequest;
     await loadPastSessions(id);
-    // 一覧を待つ間に起動し直したか、別のメッセージを送っていたら、後から一覧を開かない
+    // If we relaunched or another message was sent while waiting for the list, do not open the list afterwards
     if (id !== processId || request !== sessionPickerRequest) return;
     if (pastSessions.length === 0) {
       note('No previous sessions in this directory');
@@ -750,43 +750,43 @@
     }
     sessionPickerOpen = true;
     scrollToBottom(true);
-    // 一覧を待つ間に次の指示を打ち始めていたら、その入力を奪わない
+    // If the user started typing the next instruction while waiting for the list, do not steal that input
     if (!focusFilter || input.trim()) return;
     await tick();
     if (!active || id !== processId || request !== sessionPickerRequest) return;
-    // 一覧を待つ間に Settings やサブターミナルへ移っていたら、そこからフォーカスを奪わない
-    // (このタブは前面のままなので、active では分からない)
+    // If the user moved to Settings or a sub-terminal while waiting for the list, do not steal focus from there
+    // (this tab stays in front, so active cannot tell)
     const focusedElement = document.activeElement;
     if (focusedElement && focusedElement !== document.body && !rootElement?.contains(focusedElement)) return;
     sessionPicker?.focusFilter();
   }
 
-  // ⋮ メニューでモデルを選んだ時。起動中に切り替えられるエージェントでは、その場で切り替える
-  // (切り替えられないエージェントと起動前は、次の起動で使う)。
-  // ready を待たない。書き込みは直列なので、過去の会話を並べている間に変えても、次のメッセージより先に届く
-  // 送っている途中のモデルの切り替えの要求。Move は書き込みを待ってから記録を写す。
-  // 結果が記録に入るのを待てるとは限らないので、選んだモデルは移した先のタブにも渡し、--model で起動させる
+  // When a model is chosen in the ⋮ menu. With agents that can switch while running, switch on the spot
+  // (with agents that cannot, and before launch, it is used on the next launch).
+  // Does not wait for ready. Writes are serialized, so even if changed while the past conversation is being laid out, it arrives before the next message
+  // The model switch request currently being sent. Move waits for the write before copying the record.
+  // We cannot always wait for the result to enter the record, so the chosen model is also passed to the destination tab and launched with --model
   let modelChange: Promise<void> = Promise.resolve();
 
   function changeModel(value: string) {
-    // 記録を移している間に切り替えると、その結果が写した記録に入らない (メニューの項目も押せない)
+    // Switching while the record is being moved would leave the result out of the copied record (the menu items cannot be pressed either)
     if (moving) return;
     model = value;
     if (running) modelChange = protocol?.setModel?.(model).catch(() => {}) ?? Promise.resolve();
   }
 
   async function send() {
-    // 記録を移している間は会話を進めない (写した記録に入らないまま、移した先のタブに入れ替わってしまう)
+    // Do not advance the conversation while the record is being moved (it would be left out of the copied record and the tab would be replaced by the destination's)
     if (moving) return;
-    // 押した時点の状態。添付を待つ間に応答が終わったり Stop されたりしても、押した時の意図 (応答中なら列に積む、
-    // Stop の前に書いた指示なら保留のまま) で扱う
+    // State at the time of pressing. Even if the response ends or Stop is pressed while waiting for attachments, handle it with the intent at the time of pressing (queue it if mid-response;
+    // keep it held if it was written before Stop)
     const pressedBusy = busy;
     const pressedHold = holdSerial;
-    // 押した時にコマンド (/plan など) や sandbox の切り替えを行っていたら、添付を待つ間にそれが済んでも列に積む
-    // (失敗していれば保留のまま)
+    // If a command (/plan etc.) or a sandbox toggle was in progress at the time of pressing, queue it even if that finishes while waiting for attachments
+    // (keep it held if it failed)
     const pressedCommand = commandsRunning > 0 || sandboxChanging;
-    // 添付の途中なら、印が入ってから送る (画像なしで送った後に印だけ残らないように)。
-    // 待っている間に次の添付が来ることがあるので、無くなるまで待つ。その間は入力欄を閉じ、打った文字が今の送信に混ざらないようにする
+    // If an attachment is in progress, send after its marker is inserted (so the marker is not left behind after sending without the image).
+    // The next attachment may arrive while waiting, so wait until there are none. Meanwhile close the input box so typed text does not mix into the current send
     if (pendingBatches > 0) {
       sending = true;
       try {
@@ -796,50 +796,50 @@
       }
     }
     const text = (editor?.getValue() ?? '').trim();
-    // 起動し直している間 (中止の後の Codex の再起動など) は、終わらせるプロセスに書き込んでしまうので送らない
+    // While relaunching (e.g. Codex restarting after a stop), do not send, since it would write to the process being ended
     if (!text || !running || !ready || starting || !protocol) return;
-    // コマンド名を打ち切って送ると、補完の候補が開いたまま残り、入力欄を空にした時に全ての候補で開き直る
+    // Sending a command name cut off leaves the completion popup open, and it reopens with every candidate when the input box is cleared
     editor.completer?.detach();
     editor.setValue('', -1);
-    // アプリの側で行うコマンド (/remote-control など) は、エージェントの応答を待たないので列に積まずにすぐ行う
+    // App-side commands (/remote-control etc.) do not wait for the agent's response, so run them immediately instead of queueing
     if (matchesCommand(text, protocol.hostCommands ?? [])) {
       await dispatch(text, true);
       return;
     }
-    // 応答待ちの間は列に積む。添付を待つ間に応答が終わっていても、送られる前の列があればその後ろに積む
-    // (直接送ると、先に積んだ指示を追い越す)。保留中の列は、直接の送信が再開の合図なので追い越してよい
-    // sandbox の設定を書いている間に送ると、書き終えた後の起動し直しでそのターンが止まるので、列に積む
+    // While waiting for a response, queue it. Even if the response ended while waiting for attachments, if there is an unsent queue, queue behind it
+    // (sending directly would overtake earlier queued instructions). A held queue may be overtaken, since a direct send is the signal to resume
+    // Sending while the sandbox setting is being written would have the turn stopped by the relaunch after the write, so queue it
     if (pressedBusy || pressedCommand || busy || sandboxChanging || commandsRunning > 0 || (queue.length > 0 && !queueHeld)) {
-      // 空の列に積む時は、前の Stop / Restart の保留を引きずらない
-      // (保留は Stop の時点で溜まっていた指示のためのもの。Stop してから打った指示は、止まり次第送ってよい)。
-      // 押した後に Stop された指示は、Stop の前に書いたものなので保留のままにする
+      // When queueing into an empty queue, do not carry over the hold from an earlier Stop / Restart
+      // (the hold is for instructions queued at the time of Stop; instructions typed after Stop may be sent as soon as it stops).
+      // An instruction where Stop was pressed after it was submitted was written before Stop, so keep it held
       if (queue.length === 0 && pressedHold === holdSerial) queueHeld = false;
       queue.push(createQueued(text));
       return;
     }
-    // 自分で送った以上、次の指示に進んでよい
+    // Since the user sent it themselves, it is fine to move on to the next instruction
     queueHeld = false;
     await dispatch(text, true);
   }
 
-  // 利用者のメッセージを送る (入力欄から直接、または列の先頭)。typed は入力欄から直接送った時
+  // Send the user's message (directly from the input box, or the head of the queue). typed means it was sent directly from the input box
   async function dispatch(text: string, typed = false) {
     if (!protocol) return;
     if (isResumeCommand(text)) {
-      // 一覧を出している間は busy にならないので、列の続きを送らない (送ると sessionPickerRequest が進んで一覧が消える)。
-      // 選べば startSession が保留を続け、選ばずに進めるなら Resume か直接の送信で解く
+      // While the list is shown we are not busy, so do not send the rest of the queue (sending would advance sessionPickerRequest and the list would disappear).
+      // If a session is chosen, startSession keeps the hold; to proceed without choosing, Resume or a direct send releases it
       holdQueue();
       await openSessionPicker(typed);
       return;
     }
-    // コマンドと結果はプロトコルが command の項目として並べる (user の項目にすると、応答の途中のターンを区切ってしまう)
+    // The protocol lays out commands and results as command items (making them user items would split a turn in the middle of a response)
     if (protocol.runCommand && matchesCommand(text, protocol.hostCommands ?? [])) {
       followBottom = true;
       const id = processId;
       commandsRunning++;
       try {
         const result = await protocol.runCommand(text);
-        // 失敗したら、待つ間に溜めた指示を自動では送らない (Resume で送る)
+        // If it failed, do not auto-send the instructions queued while waiting (Resume sends them)
         if (result && !result.ok && id === processId) holdQueue();
       } finally {
         if (id === processId) commandsRunning--;
@@ -851,13 +851,13 @@
     turnSerial++;
     busy = true;
     persistentFresh = false;
-    // 自分で送ったメッセージと、その応答は見えるようにする
+    // Keep the user's own message and its response visible
     followBottom = true;
     push({ kind: 'user', text });
     await protocol.send(text);
   }
 
-  // エージェントが受け付けられる状態になったら、列の先頭を送る。送ると busy になるので、次は応答が終わってから
+  // When the agent can accept input, send the head of the queue. Sending makes it busy, so the next one goes after the response ends
   $effect(() => {
     if (moving || sandboxChanging || commandsRunning > 0 || !canDispatch({ queued: queue.length, held: queueHeld, busy, ready, responded, running, starting })) return;
     const text = takeNext(queue);
@@ -886,7 +886,7 @@
     await protocol.respondPermission(item, decision);
   }
 
-  // 質問に答える。answers が null なら答えずに断る
+  // Answer a question. If answers is null, decline without answering
   async function answerQuestion(item: QuestionItem, answers: Record<string, string> | null) {
     if (item.decision || !protocol?.answerQuestion) return;
     item.decision = answers ? 'answered' : 'declined';
@@ -894,10 +894,10 @@
     await protocol.answerQuestion(item, answers);
   }
 
-  // 中止を求めてから、ターンの終わりが届くまで待つ時間
+  // Time to wait for the end of the turn after requesting a stop
   const INTERRUPT_TIMEOUT_MS = 10_000;
 
-  // 端末の色付けなどのエスケープシーケンス (Codex のログに含まれる)
+  // Escape sequences such as terminal coloring (contained in Codex logs)
   const ANSI_ESCAPE = /\u001b\[[0-9;?]*[ -/]*[@-~]/g;
 
   async function setupEditor() {
@@ -907,7 +907,7 @@
     await import('ace-builds/src-noconflict/keybinding-vscode');
     await import('ace-builds/src-noconflict/ext-language_tools');
 
-    // import を待つ間にタブが閉じられていたら、破棄する人のいないエディタを作らない
+    // If the tab was closed while waiting for the import, do not create an editor nobody will destroy
     if (destroyed) return;
     editor = ace.edit(editorElement);
     editor.setReadOnly(!running);
@@ -915,9 +915,9 @@
     editor.session.setMode('ace/mode/markdown');
     editor.setKeyboardHandler('ace/keyboard/vscode');
     editor.session.setUseWrapMode(true);
-    // 行頭で / を打つと、スラッシュコマンドの候補を出す。補完はこれだけにする (Markdown の単語の補完は出さない)
+    // Typing / at the start of a line shows slash command candidates. This is the only completion (no word completion for Markdown)
     const slashCompleter = {
-      // 既定では / : - が単語の区切りになり、候補の絞り込みに使う文字 (打ちかけのコマンド名) が途中で切れる
+      // By default / : - are word separators, so the characters used to filter candidates (the partly typed command name) get cut off
       identifierRegexps: [/[\w\/:.-]/],
       getCompletions(_editor: any, session: any, position: { row: number; column: number }, _prefix: string, callback: (error: null, completions: unknown[]) => void) {
         const before = session.getLine(position.row).slice(0, position.column);
@@ -930,8 +930,8 @@
       enableBasicAutocompletion: [slashCompleter],
       enableLiveAutocompletion: [slashCompleter],
     });
-    // 右下に重ねる入力欄のタブ (CYBERNEURA-DEV-1486) の高さぶん、末尾の後ろに余白を足す。
-    // 末尾までスクロールした時と、文字が入力欄に収まる時は、最後の行がタブの列に隠れない
+    // Add padding after the end for the height of the input tabs (CYBERNEURA-DEV-1486) overlaid at the bottom right.
+    // When scrolled to the end, and when the text fits in the input box, the last line is not hidden by the row of tabs
     editor.renderer.setScrollMargin(0, 20, 0, 0);
     editor.session.on('change', () => {
       input = editor.getValue();
@@ -944,7 +944,7 @@
       exec: send,
     });
     editorElement.addEventListener('paste', handlePaste, true);
-    // ACE のコマンドに届かないことがあるので、DOM 側でも拾う (メインページと同じ)
+    // It sometimes does not reach ACE's commands, so catch it on the DOM side as well (same as the main page)
     editorElement.addEventListener(
       'keydown',
       (event) => {
@@ -957,12 +957,12 @@
           busy &&
           !findOpen &&
           !editor?.completer?.activated &&
-          // IME の変換を取り消す Esc で、応答まで止めない
+          // Esc that cancels IME composition must not stop the response
           !event.isComposing &&
           event.keyCode !== 229
         ) {
-          // 補完の候補が開いている時の Esc は、候補を閉じるのに使う。
-          // 検索バーが開いている時は、handleWindowEscape が検索を閉じる
+          // Esc while completion candidates are open is used to close the candidates.
+          // When the find bar is open, handleWindowEscape closes the find
           event.preventDefault();
           event.stopPropagation();
           interrupt();
@@ -973,8 +973,8 @@
   }
 
   $effect(() => {
-    // editor は $state ではないので、running を先に読んで依存に登録する
-    // (editor?.setReadOnly(!running) だと、editor が無い間は running が読まれず、以後再実行されない)
+    // editor is not $state, so read running first to register it as a dependency
+    // (with editor?.setReadOnly(!running), running is not read while there is no editor, and the effect never reruns)
     const readOnly = !running || sending || moving;
     editor?.setReadOnly(readOnly);
   });
@@ -983,22 +983,22 @@
     if (active) editor?.focus();
   });
 
-  // 権限確認に答えると、作業中の表示が会話の末尾に戻ってくる。会話が長いと画面外に出るので、見える位置まで送る
+  // Answering a permission prompt brings the working indicator back to the end of the conversation. In a long conversation it goes off screen, so scroll it into view
   $effect(() => {
     if (showActivity) scrollToBottom();
   });
 
-  // 添付は 1 つずつ順に行う (続けてペースト / ドロップしても順が入れ替わらないように)。send はこれが空くのを待つ
+  // Attachments are processed one at a time in order (so the order does not swap when pasting / dropping in quick succession). send waits for this to be empty
   let attachmentQueue: Promise<void> = Promise.resolve();
-  // 入れる場所は、保存を待つ間に文字を打たれてもずれないよう ACE のアンカーで覚える。前の添付がまだ終わっていない間に
-  // 次のペースト / ドロップが来たら同じアンカーを使う (別に作ると同じ位置に残り、後の分が前に入る)
+  // The insertion point is remembered with an ACE anchor so it does not shift if text is typed while waiting for the save. If the next paste / drop arrives
+  // while the previous attachment is still in progress, use the same anchor (a separate one would stay at the same position and the later one would go in front)
   let pendingAnchor: any = null;
-  // Move の可否にも使うので $state
+  // $state because it is also used to decide whether Move is allowed
   let pendingBatches = $state(0);
 
-  // 1 回のペースト / ドロップの分をまとめて入れる。text は入れる文字 (印、またはそのままのパス) を返す。
-  // 1 つ入れるたびにアンカーをその後ろへ進める (アンカーは入れた文字の左に残るので、進めないと順が逆になる)。
-  // 失敗したものは注記にして次へ進む
+  // Insert everything from one paste / drop together. text returns the text to insert (a marker, or the path as is).
+  // Advance the anchor past each inserted item (the anchor stays to the left of inserted text, so without advancing the order would be reversed).
+  // Failures become notes and processing moves on to the next
   function insertInOrder(entries: { label: string; text: () => Promise<string> }[]) {
     if (!editor || entries.length === 0) return;
     if (!pendingAnchor) {
@@ -1015,7 +1015,7 @@
           const cursor = editor.getCursorPosition();
           const end = editor.session.insert(position, `${inserted} `);
           anchor.setPosition(end.row, end.column, true);
-          // カーソルが挿入位置のままなら、入れた文字の後ろへ進める
+          // If the cursor is still at the insertion point, move it past the inserted text
           if (cursor.row === position.row && cursor.column === position.column) editor.moveCursorToPosition(end);
         } catch (e) {
           note(`Could not attach ${label}: ${e}`, 'error');
@@ -1025,57 +1025,57 @@
         anchor.detach();
         pendingAnchor = null;
       }
-      // 待つ間に別のタブへ移っていたら、裏にある入力欄にフォーカスを奪わせない
+      // If the user moved to another tab while waiting, do not let the input box behind steal focus
       if (active) editor.focus();
     };
     attachmentQueue = attachmentQueue.then(batch, batch);
   }
 
-  // タブ名と要約に渡す、会話の最近の部分
+  // The recent part of the conversation, passed for the tab name and summary
   export function summaryText(): string {
     return chatSummaryText(items);
   }
 
-  // 応答の途中か (タブ名と要約は応答が終わってから作る)
+  // Whether a response is in progress (the tab name and summary are made after the response ends)
   export function isBusy(): boolean {
     return busy;
   }
 
-  // 今の会話のセッション ID (タブ名と要約をセッションごとに覚えるため)。続きから起動した直後は、
-  // 最初のメッセージまで init が届かないので、続きの元の ID。新しいセッションで何も送っていなければ null
+  // Session ID of the current conversation (to remember tab names and summaries per session). Right after a resumed launch,
+  // init does not arrive until the first message, so it is the ID resumed from. null for a new session that has not been sent anything
   export function sessionKey(): string | null {
     return session?.sessionId || processResume || null;
   }
 
-  // 次の起動で同じタブを開き直すための状態 (tab-state.ts)。cwd は cwd 欄 (Restart と同じ起動になる)。
-  // resume は、記録がディスクにあると分かるセッションだけ: この起動で利用者のメッセージを送っていれば今のセッション、
-  // そうでなければ続きから起動した時のセッション (Claude Code は最初のメッセージまで記録を書かないので、
-  // 何も送っていないセッションの ID で --resume すると起動に失敗する)。永続セッションは attach で繋ぎ直す
+  // State for reopening the same tab on the next launch (tab-state.ts). cwd is the cwd field (the same launch as Restart).
+  // resume is only for sessions whose record is known to be on disk: the current session if a user message was sent in this launch,
+  // otherwise the session it was resumed from (Claude Code does not write the record until the first message,
+  // so --resume with the ID of a session nothing was sent to fails to launch). Persistent sessions are reattached with attach
   export function snapshot(): { cwd: string; resume: string | null; attach: string | null; model: string; draft: string } {
     const attach = persistent && persistentId && !persistentEnded ? persistentId : null;
     const resume = attach ? null : (items.some((item) => item.kind === 'user') && session ? session.sessionId : processResume);
     return { cwd: cwdInput, resume, attach, model, draft: draftText() };
   }
 
-  // 入力欄の今の文字。入力欄 (ACE) ができるまでは、開く時に渡された文字を返す (その間に保存が走っても、
-  // 開き直した下書きや閉じたタブから戻した下書きを「空」として書かないように)。
-  // 入力欄のタブが複数ある時は、文字のあるタブを空行でつないだもの (裏のタブの文字も閉じる前の確認と記録に含める)
+  // Current text of the input box. Until the input box (ACE) exists, return the text passed when opening (so that even if a save runs in the meantime,
+  // a reopened draft or a draft restored from a closed tab is not written as "empty").
+  // When there are several input tabs, the tabs with text joined by blank lines (the text of tabs behind is included in the confirmation before closing and in the record)
   export function draftText(): string {
     return editor ? inputTabsDraft(inputTabs, input) : (presetMessage ?? '');
   }
 
-  // 入力欄のタブを切り替えられるか。添付の印を入れている間 (ACE のアンカーが今の文字を指している) と、
-  // 添付を待って送ろうとしている間・記録を移している間は切り替えない
+  // Whether the input tab can be switched. Not while attachment markers are being inserted (the ACE anchor points into the current text),
+  // while waiting for attachments to send, or while the record is being moved
   const inputTabsLocked = $derived(pendingBatches > 0 || sending || moving);
 
   function showInputTab(next: InputTabs & { text: string }) {
-    // 今のタブのまま (前面の番号を押した、上限で + が効かない) なら、文字も取り消しの履歴も触らない
+    // If staying on the current tab (the front tab's number was pressed, or + has no effect at the limit), touch neither the text nor the undo history
     if (next.active === inputTabs.active && next.slots.length === inputTabs.slots.length) return;
     inputTabs = { slots: next.slots, active: next.active };
     if (!editor) return;
     editor.completer?.detach();
     editor.setValue(next.text, 1);
-    // 取り消しで別のタブの文字に戻らないように、履歴は切り替えるたびに捨てる
+    // Discard the history on every switch, so undo does not go back to another tab's text
     editor.session.getUndoManager().reset();
     editor.focus();
   }
@@ -1090,21 +1090,21 @@
     showInputTab(addInputTab(inputTabs, editor.getValue()));
   }
 
-  // タブを閉じる前の確認 (CloseTabConfirm) を取り消した後に、フォーカスを入力欄へ戻す
+  // Return focus to the input box after the confirmation before closing the tab (CloseTabConfirm) is cancelled
   export function focusInput() {
     editor?.focus();
   }
 
-  // snapshot に入るものが変わったら、ページに保存を予約させる
+  // When something that goes into the snapshot changes, have the page schedule a save
   $effect(() => {
     void [input, inputTabs, cwdInput, model, session, processResume, persistentId, persistentEnded, items.length];
     untrack(() => onStateChange?.());
   });
 
-  // ウィンドウにドロップされたファイル。ドロップされた順にカーソル位置へ入れる。画像は tmp に複製して印に、
-  // それ以外はパスのまま (空白を含めば引用符で囲む)。リモートの接続先は手元の tmp を読めないので、画像もパスのまま
+  // Files dropped on the window. Inserted at the cursor in drop order. Images are copied to tmp and become markers,
+  // others stay as paths (quoted if they contain spaces). Remote targets cannot read the local tmp, so images also stay as paths
   export function insertPaths(paths: string[]) {
-    // 記録を移している間は受け付けない (取り込み終えた印が、移した後に消えるこのタブに入ってしまう)
+    // Not accepted while the record is being moved (the marker, once imported, would go into this tab, which disappears after the move)
     if (!editor || moving) return;
     if (remote && paths.some(isImagePath)) note('Images are not attached on remote targets (the path was inserted as is)');
     insertInOrder(
@@ -1115,13 +1115,13 @@
     );
   }
 
-  // 貼り付けられた画像。ACE が文字として受け取る前に拾い、tmp に置いて印を入れる
+  // Pasted images. Caught before ACE receives them as text, placed in tmp, and a marker is inserted
   function handlePaste(event: ClipboardEvent) {
     const files = imageFiles(event.clipboardData);
     if (files.length === 0) return;
     event.preventDefault();
     event.stopPropagation();
-    // insertPaths と同じく、記録を移している間は受け付けない
+    // Like insertPaths, not accepted while the record is being moved
     if (moving) return;
     if (remote) {
       note('Images cannot be pasted on remote targets');
@@ -1138,7 +1138,7 @@
         label: 'the pasted image',
         text: async () => {
           const bytes = new Uint8Array(await file.arrayBuffer());
-          // 本体は raw body で送る (JSON の base64 を経由しない)。形式はヘッダーで渡す
+          // The data is sent as a raw body (not via base64 in JSON). The format is passed in a header
           return attachmentMarker(await invoke<string>('save_attachment', bytes, { headers: { 'x-extension': extension } }));
         },
       });
@@ -1146,17 +1146,17 @@
     insertInOrder(entries);
   }
 
-  // 会話の中の検索 (Cmd+F)。一致は CSS Custom Highlight API で塗り、DOM には触らない
-  // (Markdown の描画やストリーミングが DOM を書き換えても、検索の側でやり直すだけで済む)。
-  // ハイライトの登録はページ全体で 1 つなので、前面のタブが自分の一致で上書きする。findOwner はこのタブの印
+  // Find in the conversation (Cmd+F). Matches are painted with the CSS Custom Highlight API, without touching the DOM
+  // (even if Markdown rendering or streaming rewrites the DOM, the find side just redoes its work).
+  // There is one highlight registration for the whole page, so the front tab overwrites it with its own matches. findOwner is this tab's marker
   const findOwner = {};
-  // macOS の Ctrl+F はキャレットの移動なので奪わない
+  // Ctrl+F on macOS moves the caret, so do not take it
   const isMac = typeof navigator !== 'undefined' && /Mac|iPhone|iPad/.test(navigator.platform);
   let findOpen = $state(false);
   let findQuery = $state('');
   let findCount = $state(0);
   let findTruncated = $state(false);
-  // 現在の一致の位置 (0 始まり)。一致が無い時は -1
+  // Position of the current match (0-based). -1 when there is no match
   let findIndex = $state(-1);
   let findRanges: Range[] = [];
   let findObserver: MutationObserver | null = null;
@@ -1166,8 +1166,8 @@
     paintHighlights(findOwner, findRanges, findRanges[findIndex]);
   }
 
-  // reveal: 現在の一致が見える位置までスクロールする。会話の更新に合わせた再検索ではスクロールしない
-  // (読んでいる場所が、エージェントの出力に引っ張られないように)
+  // reveal: scroll until the current match is visible. Re-searches following conversation updates do not scroll
+  // (so the reading position is not dragged along by the agent's output)
   function runFind(reveal: boolean) {
     if (!logElement) return;
     const result = findMatches(logElement, findQuery);
@@ -1181,13 +1181,13 @@
     if (reveal && findRanges[findIndex]) revealRange(findRanges[findIndex], logElement);
   }
 
-  // ストリーミング中は DOM が細かく書き換わるので、次のフレームにまとめて探し直す
+  // During streaming the DOM is rewritten in small steps, so search again once, on the next frame
   function scheduleFind() {
     if (findScheduled) return;
     findScheduled = true;
     requestAnimationFrame(() => {
       findScheduled = false;
-      // 閉じたタブで探し直すと、外された会話の DOM を指す Range をまた登録してしまう
+      // Searching again in a closed tab would register Ranges pointing into the removed conversation DOM again
       if (findOpen && !destroyed) runFind(false);
     });
   }
@@ -1196,7 +1196,7 @@
     if (!findOpen) {
       findOpen = true;
       findObserver = new MutationObserver(scheduleFind);
-      // ツールの項目の開閉 (open 属性) でも、探せる文字が変わる
+      // Opening / closing tool items (the open attribute) also changes the searchable text
       findObserver.observe(logElement, { childList: true, subtree: true, characterData: true, attributes: true, attributeFilter: ['open'] });
       if (findQuery) runFind(false);
     }
@@ -1224,9 +1224,9 @@
     revealRange(findRanges[findIndex], logElement);
   }
 
-  // Enter / Shift+Enter は検索欄の時だけ。Esc は handleWindowEscape が受ける
+  // Enter / Shift+Enter only in the find field. Esc is handled by handleWindowEscape
   function handleFindKeydown(event: KeyboardEvent) {
-    // IME の変換を確定する Enter では進まない
+    // Do not advance on the Enter that confirms IME composition
     if (event.isComposing || event.keyCode === 229) return;
     if (event.key === 'Enter' && event.target === findInput) {
       event.preventDefault();
@@ -1234,12 +1234,12 @@
     }
   }
 
-  // Esc は window で受ける (会話や入力欄をクリックして検索バーからフォーカスが外れた後でも閉じられるように)。
-  // capture ではなく bubble で受けるのは、入力欄の ACE が補完の一覧を閉じるのに使った Esc
-  // (ACE が伝播を止める) を横取りしないため。
-  // 検索バーが開いていれば検索を閉じるだけにする (応答の中止は取り消せないので、後回しにする)。
-  // 閉じていて応答待ちなら、会話の上 (入力欄の外) で押した Esc で中止する。入力欄の Esc は ACE の keydown で拾う
-  // 横に開いたターミナルなど、このタブの外で押されたキー
+  // Esc is handled on window (so the find bar can be closed even after focus leaves it by clicking the conversation or input box).
+  // It is handled in bubble rather than capture so as not to steal the Esc that the input box's ACE used to close the completion list
+  // (ACE stops propagation).
+  // If the find bar is open, only close the find (interrupting a response cannot be undone, so it comes second).
+  // If it is closed and waiting for a response, Esc pressed over the conversation (outside the input box) interrupts. Esc in the input box is caught by ACE's keydown
+  // Keys pressed outside this tab, such as in a terminal opened beside it
   function isOutside(event: KeyboardEvent) {
     const target = event.target;
     return target instanceof Node && target !== document.body && !rootElement?.contains(target);
@@ -1256,15 +1256,15 @@
     if (!busy) return;
     const target = event.target as Node | null;
     if (target && target !== document.body && !logElement?.contains(target)) return;
-    // 会話の中の入力欄 (質問の自由記述) で押した Esc で、ターンを止めない
+    // Esc pressed in an input inside the conversation (free text for a question) must not stop the turn
     if (target instanceof Element && target.closest('input, textarea')) return;
     event.preventDefault();
     interrupt();
   }
 
-  // Cmd+F (macOS 以外は Ctrl+F) で開き、Cmd+G / Cmd+Shift+G で次 / 前へ。
-  // ネイティブメニューは Cmd+F / Cmd+G を持たないので、keydown がそのまま届く。
-  // 入力欄の ACE も Cmd+F を自分の検索に使うので、capture で先に拾う
+  // Opened with Cmd+F (Ctrl+F outside macOS); Cmd+G / Cmd+Shift+G go to next / previous.
+  // The native menu has no Cmd+F / Cmd+G, so keydown arrives as is.
+  // The input box's ACE also uses Cmd+F for its own search, so catch it first in capture
   function handleWindowKeydown(event: KeyboardEvent) {
     if (!active || event.altKey || (isMac ? !event.metaKey || event.ctrlKey : !event.ctrlKey || event.metaKey) || isOutside(event)) return;
     const key = event.key.toLowerCase();
@@ -1280,7 +1280,7 @@
   }
 
   $effect(() => {
-    // 前面に出た時に、裏にいた間に他のタブが上書きしたハイライトを自分の一致に戻す
+    // When brought to the front, restore the highlight, which other tabs overwrote while this one was behind, to its own matches
     if (active && findOpen) paintFind();
   });
 
@@ -1295,7 +1295,7 @@
     return json.length > 120 ? json.slice(0, 120) + '…' : json;
   }
 
-  // 会話の中のリンクは外部のアプリで開く。整形済みテキストのコピーボタンもここで受ける
+  // Links in the conversation open in an external app. The copy button for formatted text is also handled here
   function handleLogClick(event: MouseEvent) {
     if (handleCopyClick(event)) return;
     const link = (event.target as Element | null)?.closest?.(`a[${LINK_ATTRIBUTE}]`);
@@ -1326,7 +1326,7 @@
           return;
         }
         responded = true;
-        // 永続セッションの中継が、エージェントの終了を知らせる行 (この後に agent_exit が届く)
+        // A line from the persistent session relay announcing that the agent has exited (agent_exit arrives after this)
         if (message?.type === 'beckwell_session_ended') {
           persistentEnded = true;
           return;
@@ -1353,11 +1353,11 @@
         } else if (persistentEnded) {
           note(`the persistent session has ended on ${target}`);
         } else if (code === 3) {
-          // 中継のスクリプトが、繋ぐ先のエージェントが動いていないと答えた
+          // The relay script answered that the agent to attach to is not running
           persistentEnded = true;
           note(`the persistent session is no longer running on ${target}`, 'error');
         } else if (fresh && !persistentReached) {
-          // 起動できなかった。接続先にできかけていれば (中継が live を出す前に切れた)、未使用なので終わらせる
+          // It could not launch. If a session was half-created on the target (cut off before the relay emitted live), it is unused, so end it
           persistentEnded = true;
           note(`could not start a persistent session on ${target} (code ${code ?? 'unknown'})`, 'error');
           if (persistentId) {
@@ -1368,7 +1368,7 @@
         } else {
           note(`disconnected from ${target} (code ${code ?? 'unknown'}). The session keeps running there. Press Reconnect to continue.`, 'error');
         }
-        // 永続セッションが切れただけなら、タスクは接続先で動き続けているので最後の一覧を残す (繋ぎ直すと再生で置き換わる)
+        // If the persistent session merely disconnected, tasks keep running on the target, so keep the last list (reattaching replaces it with the replay)
         if (!persistent || persistentEnded) backgroundTasks = [];
       }),
     );
@@ -1378,10 +1378,10 @@
       return;
     }
 
-    // listen の登録後に起動する (起動直後のプロセスの出力を取りこぼさない順)
+    // Launch after registering listen (the order that does not miss output right after the process starts)
     await startSession(untrack(() => initialResume) ?? null, untrack(() => (persistent ? initialAttach : undefined)) ?? null);
 
-    // startSession が列を保留にするので、その後に積んで解く。起動できなかった時は列に残り、利用者が送り直せる
+    // startSession holds the queue, so queue after that and release it. If launching fails it stays in the queue and the user can resend it
     const submit = untrack(() => initialSubmit);
     if (submit && !destroyed) {
       queue.push(createQueued(submit));
@@ -1396,14 +1396,14 @@
     if (stopTimer) clearTimeout(stopTimer);
     clearInterval(clock);
     findObserver?.disconnect();
-    // 裏にいる間に閉じられても、このタブの一致がまだ塗られていれば消す
+    // Even if closed while behind, clear this tab's matches if they are still painted
     clearHighlights(findOwner);
     editor?.destroy();
     unlisteners.forEach((unlisten) => unlisten());
-    // 起動の応答待ちの間はまだ登録されていないことがあるので、その場合は startSession が応答後に止める
+    // It may not be registered yet while waiting for the launch response; in that case startSession stops it after the response
     if (processId) invoke('agent_stop', { id: processId });
-    // 永続セッションは、閉じても接続先で動き続ける (止めるのは中継だけ)。
-    // ただし、まだ何も送っていないものは、後から繋ぐ理由が無いので終わらせる
+    // Persistent sessions keep running on the target even when closed (only the relay is stopped).
+    // However, ones that have not been sent anything are ended, since there is no reason to attach to them later
     if (persistentId && persistentFresh && !persistentEnded) {
       invoke('persistent_session_stop', { target, id: persistentId, onlyUnused: true }).catch((e) =>
         console.error('Failed to end the persistent session:', e),
@@ -1455,7 +1455,7 @@
           data-annotate="remote-control"
         >RC</button>
       {/if}
-      <!-- バッジはラベルの外に置く。中に置くと、ラベルのどこをクリックしても Sandbox のボタンが押される -->
+      <!-- Keep the badge outside the label. Inside, clicking anywhere on the label presses the Sandbox button -->
       <label class="flex items-center gap-1 min-w-0 flex-1">
         <span class="text-[#888]">cwd</span>
         <input
@@ -1512,8 +1512,8 @@
         data-annotate="end-persistent"
       ><ChatActionIcon name="end" /></button>
     {/if}
-    <!-- ⋮ メニュー (要約バーの表示、モデルの切り替え、Restart)。
-         切れている間は Start を出さない (押すと、繋ぎ直せる永続セッションを終わらせて新しく始めてしまう) -->
+    <!-- ⋮ menu (summary bar display, model switching, Restart).
+         Do not show Start while disconnected (pressing it would end the reattachable persistent session and start a new one) -->
     <ChatMenu
       {models}
       {model}
@@ -1573,7 +1573,7 @@
 
   <div class="relative flex-1 min-h-0 flex flex-col">
     {#if findOpen}
-      <!-- Esc は検索バー全体で受ける (前 / 次のボタンにフォーカスが移った後でも閉じられるように) -->
+      <!-- Esc is handled on the whole find bar (so it can be closed even after focus moves to the previous / next buttons) -->
       <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
       <div class="absolute top-2 right-4 z-10 flex items-center gap-1 rounded border border-[#444] bg-[#1e1e1e] px-2 py-1 text-xs shadow-lg" data-annotate="find-bar" role="search" onkeydown={handleFindKeydown}>
         <input
@@ -1583,7 +1583,7 @@
           placeholder="Find in conversation"
           spellcheck="false"
           oninput={(event) => {
-            // bind:value の更新より先に呼ばれることがあるので、入力欄の値を直接読む
+            // Can be called before the bind:value update, so read the input box's value directly
             findQuery = event.currentTarget.value;
             runFind(true);
           }}
@@ -1598,7 +1598,7 @@
     {/if}
     <div class="flex-1 overflow-y-auto px-4 py-3 space-y-3" bind:this={logElement} onscroll={handleLogScroll}>
       {#if avatar}
-        <!-- 接続先のアバター (CYBERNEURA-DEV-1146)。会話を消しても残る。読み込みに失敗した時はページがタブの表示と一緒に外す -->
+        <!-- Avatar of the connection target (CYBERNEURA-DEV-1146). Stays even when the conversation is cleared. If it fails to load, the page removes it along with the tab display -->
         <img src={avatar} alt={target} title={target} class="w-16 h-16 rounded-lg object-cover" referrerpolicy="no-referrer" draggable="false" data-find-ignore />
       {/if}
       {#each items as item, itemIndex}
@@ -1607,8 +1607,8 @@
             <Markdown text={item.text} class="max-w-[80%] rounded-lg px-3 py-2 bg-[#3a2a12]" />
           </div>
         {:else if item.kind === 'text'}
-          <!-- 応答を Markdown のままコピーするボタン (CYBERNEURA-DEV-1513)。ストリーミング中も出す (切断で確定の
-               イベントが届かず streaming のまま残った応答もコピーできるように。押した時点までの文をコピーする) -->
+          <!-- Button that copies the response as Markdown (CYBERNEURA-DEV-1513). Shown during streaming too (so a response left as streaming because
+               the final event never arrived due to a disconnect can still be copied. Copies the text up to the moment of pressing) -->
           <div class="reply-block">
             <Markdown text={item.text} streaming={item.streaming} class="leading-relaxed {item.streaming ? 'opacity-80' : ''}" onRender={() => scrollToBottom()} />
             <CopyMarkdownButton text={item.text} />
@@ -1624,7 +1624,7 @@
           <details class="rounded border border-[#3a3a3a] bg-[#1a1a1a] text-xs">
             <summary class="flex items-start gap-2 px-3 py-1.5 cursor-pointer select-none">
               <span class="shrink-0 font-semibold text-[#e0b36a]">{item.name}</span>
-              <!-- 1 行に収まらなければ 3 行まで折り返し、それを超えた分だけ省略する -->
+              <!-- Wrap up to 3 lines if it does not fit on 1 line, and truncate only what goes beyond that -->
               <span class="min-w-0 line-clamp-3 wrap-anywhere font-mono text-[#aaa]">{summarizeInput(item.name, item.input)}</span>
               <span class="ms-auto shrink-0 {item.result === null ? 'text-[#777]' : item.isError ? 'text-red-400' : 'text-emerald-400'}">
                 {item.result === null ? 'running' : item.isError ? 'error' : 'done'}
@@ -1731,8 +1731,8 @@
   <div class="flex shrink-0 border-t border-[#444]">
     <div class="relative flex-1 min-w-0 h-[100px]">
       <div class="w-full h-full" bind:this={editorElement}></div>
-      <!-- 入力欄のタブ (CYBERNEURA-DEV-1486)。あまり使わないので右下に小さく、普段は薄く出す。
-           番号はタブが 2 つ以上の時だけ。空のタブは離れた時に閉じる -->
+      <!-- Input tabs (CYBERNEURA-DEV-1486). Rarely used, so shown small at the bottom right and normally faint.
+           Numbers only when there are 2 or more tabs. An empty tab closes when you leave it -->
       <div class="absolute bottom-1 right-4 z-10 flex items-center gap-0.5 rounded bg-[#272822]/80 px-0.5 text-[10px] leading-none opacity-50 hover:opacity-100 focus-within:opacity-100 transition-opacity" data-annotate="input-tabs">
         {#if inputTabs.slots.length > 1}
           {#each inputTabs.slots as _, index (index)}
@@ -1758,7 +1758,7 @@
       </div>
     </div>
     {#if busy}
-      <!-- 応答待ちの間も入力は受け付け、Queue (または Cmd+Enter) で列に積む -->
+      <!-- Input is accepted even while waiting for a response; Queue (or Cmd+Enter) adds it to the queue -->
       <div class="flex flex-col shrink-0">
         <button
           type="button"
@@ -1799,7 +1799,7 @@
     color: #c9a56a;
   }
 
-  /* 1 文字ずつ時間をずらして、少し持ち上げて濃くする */
+  /* Offset each character in time, lifting it slightly and darkening it */
   .wave {
     display: inline-block;
     opacity: 0.45;

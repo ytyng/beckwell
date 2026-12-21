@@ -2,7 +2,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { tabDrag } from './tab-drag';
 
-// 幅 100 のタブを 3 つ並べたバー (x: 0〜300、y: 0〜32)。jsdom は配置をしないので矩形を差し替える
+// A bar with 3 tabs of width 100 (x: 0–300, y: 0–32). jsdom does no layout, so the rects are replaced
 function rect(left: number, width: number): DOMRect {
   return { left, right: left + width, top: 0, bottom: 32, width, height: 32, x: left, y: 0, toJSON: () => ({}) } as DOMRect;
 }

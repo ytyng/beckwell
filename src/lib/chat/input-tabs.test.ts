@@ -69,7 +69,7 @@ describe('input tabs', () => {
   it('records every tab with text as one draft, so closing or restarting does not drop the hidden ones', () => {
     expect(inputTabsDraft(initialInputTabs(), '  only one  ')).toBe('  only one  ');
     expect(inputTabsDraft({ slots: ['next task', '', 'old'], active: 2 }, 'answer')).toBe('next task\n\nanswer');
-    // 空白は空かどうかの判定だけに使う (インデントを削らない)
+    // Whitespace is only used to decide whether a tab is empty (indentation is not trimmed)
     expect(inputTabsDraft({ slots: ['    indented code', '  '], active: 1 }, '  ')).toBe('    indented code');
     expect(inputTabsDraft({ slots: ['', ''], active: 0 }, '')).toBe('');
   });

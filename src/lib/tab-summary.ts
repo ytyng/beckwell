@@ -1,18 +1,18 @@
-// タブ名と要約の自動生成 (config.yaml の tabSummary。CYBERNEURA-DEV-1198)。
+// Automatic generation of tab names and summaries (tabSummary in config.yaml; CYBERNEURA-DEV-1198).
 //
-// 中身の変わったタブの最近の文字を Rust (tab_summary.rs) に渡し、LLM に名前と要約を作らせる。
-// 名前はタブバーに、要約はホバーの説明かタブバーの下の欄に出す (tabSummary.display)。
-// cyberneura/astragal の tab-summary.ts (CYBERNEURA-DEV-1197) と同じ方針で、いつ送るかだけをここで決める。
+// Pass the recent text of tabs whose content changed to Rust (tab_summary.rs), and have the LLM make a name and summary.
+// The name goes on the tab bar, and the summary goes in the hover description or in the strip under the tab bar (tabSummary.display).
+// It follows the same approach as tab-summary.ts in cyberneura/astragal (CYBERNEURA-DEV-1197); only when to send is decided here.
 //
-// - 送るのは、中身が変わってから IDLE_MS 動きが無いタブだけ。出力やストリーミングの最中に送っても
-//   すぐ古くなる上に、CLI の起動が積み上がる
-// - 同じタブは intervalSeconds に 1 回まで。前回と同じ文字なら送らない
-// - 生成は同時に 1 つだけ (CLI の provider は 1 回で数秒〜数十秒かかる)
-// - 待ち行列に入った後に中身が変わったら、列から外して待ち直す
-// - 名前の幅と他のタブとの重複は Rust 側で揃える (他のタブの今の名前を一緒に渡す)
+// - Send only tabs that have not moved for IDLE_MS since their content changed. Sending in the middle of output or streaming
+//   goes stale right away, and CLI launches pile up
+// - At most once per intervalSeconds for the same tab. Do not send if the text is the same as last time
+// - Only one generation at a time (a CLI provider takes from a few seconds to tens of seconds per run)
+// - If the content changes after the tab has entered the queue, take it out of the queue and wait again
+// - The name width and duplicates with other tabs are evened out on the Rust side (the current names of other tabs are passed along)
 //
-// ページ (+page.svelte) は Tauri に依存していて vitest で mount できないので、Tauri にも DOM にも
-// 依存しない形にして、invoke とタイマーを差し替えてテストする (tab-summary.test.ts)。
+// The page (+page.svelte) depends on Tauri and cannot be mounted in vitest, so this is written to depend on neither Tauri nor the DOM,
+// and is tested by swapping out invoke and the timers (tab-summary.test.ts).
 
 import type { Item } from '$ai-chat/types.ts';
 
@@ -20,20 +20,20 @@ export type TabSummaryDisplay = 'tooltip' | 'bar';
 export type TabSummaryConfig = { enabled: boolean; display: TabSummaryDisplay; intervalSeconds: number };
 export type TabSummary = { title: string; summary: string };
 
-// 中身が変わってから送るまでの待ち時間
+// How long to wait after the content changes before sending
 export const IDLE_MS = 5_000;
-// ターミナルタブで送る行数 (通常バッファの末尾から)。チャットタブはこの程度の文字数に揃える
+// The number of lines to send for a terminal tab (from the end of the normal buffer). Chat tabs are trimmed to about this many characters
 export const CONTENT_LINES = 120;
 export const CHAT_CONTENT_CHARS = 8_000;
 
 export type SummarizerOptions = {
   intervalMs: number;
   idleMs?: number;
-  // Rust の tab_summary_generate
+  // tab_summary_generate on the Rust side
   generate: (content: string, otherTitles: string[]) => Promise<TabSummary>;
-  // 生成した名前と要約 (失敗した時は error に理由) を反映する。key は中身を取った時点の track の key
+  // Apply the generated name and summary (or, on failure, the reason in error). key is the track's key at the time the content was taken
   apply: (id: number, result: { title?: string; summary: string; error?: boolean; key?: string | null }) => void;
-  // 今タブに出ている名前
+  // The name currently shown on the tab
   title: (id: number) => string;
   now?: () => number;
   setTimer?: (callback: () => void, ms: number) => unknown;
@@ -43,14 +43,14 @@ export type SummarizerOptions = {
 
 type Tracked = {
   text: () => string;
-  // 送ってよい状態か (チャットタブは応答の途中は送らない。応答が終わると touch される)
+  // Whether it is OK to send (chat tabs do not send in the middle of a response. touch is called when the response ends)
   quiet: () => boolean;
-  // 中身が何の要約か (チャットタブのセッション ID)。生成を待つ間に別のセッションへ替わることがあるので、中身と同時に取る
+  // What the content is a summary of (the chat tab's session ID). It can switch to another session while waiting for generation, so take it together with the content
   key: () => string | null;
   dirty: boolean;
-  // 前回送った時刻 (ms)。0 は未送信
+  // When it was last sent (ms). 0 means never sent
   lastRun: number;
-  // 前回送ったもの (key と中身)
+  // What was sent last time (key and content)
   lastContent: string;
   timer: unknown;
 };
@@ -72,7 +72,7 @@ export class TabSummarizer {
     this.clearTimer = options.clearTimer ?? ((timer) => clearTimeout(timer as ReturnType<typeof setTimeout>));
   }
 
-  // タブを追跡し始める。text はその時点の最近の中身を返す。quiet が false の間は送らない
+  // Start tracking a tab. text returns its recent content at that moment. Nothing is sent while quiet is false
   track(id: number, text: () => string, quiet: () => boolean = () => true, key: () => string | null = () => null) {
     if (this.disposed || this.tabs.has(id)) return;
     this.tabs.set(id, { text, quiet, key, dirty: false, lastRun: 0, lastContent: '', timer: undefined });
@@ -86,7 +86,7 @@ export class TabSummarizer {
     this.dropFromQueue(id);
   }
 
-  // タブの中身が変わった時に呼ぶ (ターミナルの出力、チャットの項目の追加や応答の終わり)
+  // Called when a tab's content changes (terminal output, a chat item being added, or a response ending)
   touch(id: number) {
     const tab = this.tabs.get(id);
     if (!tab) return;
@@ -112,12 +112,12 @@ export class TabSummarizer {
 
   private onIdle(id: number, tab: Tracked) {
     if (this.tabs.get(id) !== tab || !tab.dirty) return;
-    // 応答の途中 (ストリーミングで項目の数が変わらないまま 5 秒たった時) は送らない。dirty のまま残し、
-    // 応答の終わりの touch で待ち直す
+    // In the middle of a response (when 5 seconds pass with the item count unchanged during streaming), do not send. Leave it dirty,
+    // and wait again on the touch at the end of the response
     if (!tab.quiet()) return;
     const wait = tab.lastRun + this.options.intervalMs - this.now();
     if (tab.lastRun !== 0 && wait > 0) {
-      // 間隔が空くまで待つ。その間の変化は dirty のまま残り、待った後にまとめて送る
+      // Wait until the interval has passed. Changes in the meantime stay dirty and are sent together after the wait
       this.schedule(id, tab, wait);
       return;
     }
@@ -142,7 +142,7 @@ export class TabSummarizer {
     tab.dirty = false;
     const content = tab.text().trim();
     const key = tab.key();
-    // 同じ文字でも別のセッションなら送る (そのセッションの要約として覚えるため)
+    // Send even the same text if it is a different session (to remember it as that session's summary)
     const sent = `${key ?? ''}\n${content}`;
     if (!content || sent === tab.lastContent) return;
     tab.lastRun = this.now();
@@ -150,22 +150,22 @@ export class TabSummarizer {
     const otherTitles = [...this.tabs.keys()].filter((other) => other !== id).map((other) => this.options.title(other));
     try {
       const result = await this.options.generate(content, otherTitles);
-      // 待っている間にタブが閉じられていたら捨てる
+      // If the tab was closed while waiting, drop it
       if (this.tabs.get(id) !== tab) return;
       this.options.apply(id, { title: result.title, summary: result.summary, key });
     } catch (error) {
       if (this.tabs.get(id) !== tab) return;
-      // 同じ中身でも次の変化の後に送り直す (ログインし直した・設定を直した後に、失敗の表示が残り続けないように)
+      // Send again after the next change even if the content is the same (so that a failure message does not stay after logging in again or fixing the settings)
       tab.lastContent = '';
-      // 名前は変えずに、失敗した理由を要約の場所に出す (CLI が無い・未ログインに気付けるように)
+      // Keep the name, and show the reason for the failure where the summary goes (so that a missing CLI or not being logged in gets noticed)
       this.options.onError?.(error);
       this.options.apply(id, { summary: `Could not summarize this tab: ${String(error)}`, error: true });
     }
   }
 }
 
-// チャットタブの会話を、要約に渡す文字にする。新しい側の CHAT_CONTENT_CHARS 文字を残す。
-// 思考と注記は入れない (思考は長いだけで、注記はアプリの表示)
+// Turn a chat tab's conversation into the text passed for the summary. Keep the newest CHAT_CONTENT_CHARS characters.
+// Thinking and notes are left out (thinking is just long, and notes are the app's own display)
 export function chatSummaryText(items: readonly Item[]): string {
   const lines: string[] = [];
   for (const item of items) {

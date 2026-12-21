@@ -1,17 +1,18 @@
 #!/usr/bin/env node
-// version を書いているファイルが全部同じ値かを確かめ、その値を標準出力に出す。
-// リリースの version は src-tauri/tauri.conf.json で決まる (.github/workflows/release.yml)。
-// それだけを上げると Cargo.toml を読む CLI の --version などが古い番号を名乗る成果物が出て、
-// 逆にそれだけを上げ忘れるとリリースが黙って起きない。
+// Checks that every file that holds the version has the same value, and prints that value to
+// standard output. The release version is decided by src-tauri/tauri.conf.json
+// (.github/workflows/release.yml). Bumping only that file produces artifacts whose CLI --version
+// (which reads Cargo.toml) and the like report an old number, and forgetting to bump it means no
+// release happens, silently.
 import { readFileSync } from 'node:fs';
 
 const read = (path) => readFileSync(new URL(`../${path}`, import.meta.url), 'utf8');
 const json = (path) => JSON.parse(read(path));
 
-// TOML の [package] / Cargo.lock の [[package]] から version を拾う (依存の version と混ざらないよう、表の中だけを見る)
+// Picks the version from [package] in TOML / [[package]] in Cargo.lock (looks only inside that table, so it is not mixed up with dependency versions)
 function tomlVersion(text, isTarget) {
   let table = [];
-  // Windows の checkout は改行を CRLF にする
+  // A Windows checkout turns line endings into CRLF
   for (const line of text.split(/\r?\n/)) {
     if (/^\[/.test(line)) {
       table = [line.trim()];

@@ -1,12 +1,12 @@
-// 新規タブで選ぶ 3 つの軸: 接続先 / 画面 / 起動するもの
+// The 3 axes chosen for a new tab: target / view / what to launch
 export type TabMode = 'chat' | 'terminal';
-// チャットタブでも起動できるエージェント
+// Agents that can also be launched in a chat tab
 export type ChatAgent = 'claude' | 'codex' | 'opencode';
-// shell はターミナル専用 (エージェントを起動せず、素のシェルを開く)
+// shell is terminal-only (no agent is launched; a bare shell is opened)
 export type Agent = ChatAgent | 'shell';
 export const CHAT_AGENTS: ChatAgent[] = ['claude', 'codex', 'opencode'];
 export const ALL_AGENTS: Agent[] = [...CHAT_AGENTS, 'shell'];
-// 接続先の skipPermissions が効くエージェント (OpenCode は自分の設定に従う)
+// Agents for which the target's skipPermissions takes effect (OpenCode follows its own settings)
 export const SKIP_PERMISSIONS_AGENTS: Agent[] = ['claude', 'codex'];
 
 export function isChatAgent(value: unknown): value is ChatAgent {
@@ -16,11 +16,11 @@ export function isChatAgent(value: unknown): value is ChatAgent {
 export function isAgent(value: unknown): value is Agent {
   return ALL_AGENTS.includes(value as Agent);
 }
-// persistent は永続セッション (接続先で切り離して動かし、回線が切れても続きから繋ぎ直せる)。
-// コマンドラインと startupTab からは指定できないので省略できる
+// persistent means a persistent session (it runs detached on the target and can be reattached from where it was even if the connection drops).
+// It cannot be given from the command line or startupTab, so it may be omitted
 export type TabSpec = { target: string; mode: TabMode; agent: Agent; persistent?: boolean };
-// agents はその接続先で使えるエージェント (config.yaml の targets[].agents。省略時は全て)。
-// skipPermissions は権限確認を飛ばして起動する接続先 (targets[].skipPermissions。ローカルは常に false)
+// agents are the agents usable on that target (targets[].agents in config.yaml; all if omitted).
+// skipPermissions marks a target that launches with permission prompts skipped (targets[].skipPermissions; always false for local)
 export type TargetInfo = { name: string; kind: 'local' | 'ssh' | 'kubernetes'; agents: Agent[]; skipPermissions: boolean };
 
 export const LOCAL_TARGET = 'local';
@@ -29,11 +29,11 @@ export const DEFAULT_TAB_SPEC: TabSpec = { target: LOCAL_TARGET, mode: 'chat', a
 export const MODE_LABELS: Record<TabMode, string> = { chat: 'Chat', terminal: 'Terminal' };
 export const AGENT_LABELS: Record<Agent, string> = { claude: 'Claude', codex: 'Codex', opencode: 'OpenCode', shell: 'Shell' };
 
-// その画面と接続先で選べるもの。disabled は一覧には出すが選べないもので、reason がその理由
+// What can be chosen for that view and target. disabled means shown in the list but not selectable, and reason is why
 export function agentChoices(mode: TabMode, target?: TargetInfo): { agent: Agent; disabled: boolean; reason: string }[] {
   return ALL_AGENTS.map((agent) => {
     if (agent === 'shell') {
-      // チャットタブは JSON でやりとりするので、素のシェルは開けない
+      // Chat tabs talk in JSON, so a bare shell cannot be opened
       return { agent, disabled: mode === 'chat', reason: mode === 'chat' ? 'Terminal mode only' : '' };
     }
     const available = !target || target.agents.includes(agent);
@@ -41,12 +41,12 @@ export function agentChoices(mode: TabMode, target?: TargetInfo): { agent: Agent
   });
 }
 
-// 永続セッションを選べる組み合わせ。中継は ssh の接続先の sh で動かし、再生の解釈は Claude の stream-json に合わせてある
+// Combinations where a persistent session can be chosen. The relay runs in sh on an ssh target, and playback is interpreted to match Claude's stream-json
 export function persistentAvailable(mode: TabMode, agent: Agent, target?: TargetInfo): boolean {
   return mode === 'chat' && agent === 'claude' && target?.kind === 'ssh';
 }
 
-// 選べない組み合わせ (設定から消えた接続先、その画面や接続先で選べないエージェント) を、選べるものに寄せる
+// Move combinations that cannot be chosen (a target removed from the config, an agent not selectable for that view or target) to ones that can
 export function normalizeTabSpec(spec: TabSpec, targets: TargetInfo[]): TabSpec {
   const target = targets.find((t) => t.name === spec.target) ?? targets.find((t) => t.name === LOCAL_TARGET);
   const choices = agentChoices(spec.mode, target).filter((c) => !c.disabled);
@@ -69,7 +69,7 @@ export function loadLastTabSpec(): TabSpec {
       return { target: stored.target, mode: stored.mode, agent: stored.agent, persistent: stored.persistent === true };
     }
   } catch {
-    // 壊れた値は既定値で上書きされる
+    // A broken value is overwritten with the default
   }
   return { ...DEFAULT_TAB_SPEC };
 }
@@ -78,6 +78,6 @@ export function saveLastTabSpec(spec: TabSpec) {
   try {
     localStorage.setItem(STORAGE_KEY, JSON.stringify(spec));
   } catch {
-    // 保存できなくても、次回の初期値が既定値に戻るだけ
+    // Even if it cannot be saved, the next initial value just goes back to the default
   }
 }

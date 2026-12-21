@@ -1,18 +1,18 @@
 <script lang="ts">
-  // 入力欄の下に出す、バックグラウンドで動いているタスクの数 (Claude Code の画面の下の「N background tasks」に倣う)。
-  // 押すと一覧を入力欄の上に重ねて開く (欄の高さを変えると、会話の表示がずれるため)
+  // The count of tasks running in the background, shown below the input field (modeled on "N background tasks" at the bottom of Claude Code's screen).
+  // Pressing it opens the list over the input field (changing the field's height would shift the conversation view)
   import { onDestroy, tick } from 'svelte';
   import type { BackgroundTask } from '$ai-chat/types.ts';
   import { backgroundTasksBreakdown, backgroundTasksLabel, formatRunningTime, taskKind } from './background-tasks';
 
-  // onClose は、一覧にフォーカスがあるまま閉じた時にフォーカスを返す先
+  // onClose is where focus goes back to when the list is closed while it has focus
   let { tasks, onClose }: { tasks: BackgroundTask[]; onClose?: () => void } = $props();
 
   let open = $state(false);
   let now = $state(Date.now());
   let panel = $state<HTMLDivElement>();
 
-  // 動いている時間は一覧を開いている間だけ出すので、その間だけ刻む
+  // The running time is shown only while the list is open, so tick only then
   $effect(() => {
     if (!open) return;
     now = Date.now();
@@ -20,12 +20,12 @@
     return () => clearInterval(timer);
   });
 
-  // 開いたら一覧にフォーカスを移す。WebKit はボタンを押してもフォーカスを移さないので、そのままだと Esc が
-  // 一覧に届かず、入力欄や ChatTab の Esc (応答の中止) に届く。window で拾うと、ほかの画面 (Settings、確認、
-  // 検索バー、補完) の Esc まで奪うので、会話の検索バーと同じく、フォーカスが一覧にある時の Esc だけを受ける
+  // When opened, move focus to the list. WebKit does not move focus when a button is pressed, so otherwise Esc would
+  // not reach the list and would go to the input field or ChatTab's Esc (stopping the reply). Listening on window would steal Esc from other screens (Settings, confirmations,
+  // the search bar, completion), so, like the conversation search bar, only take Esc while focus is in the list
   async function toggle() {
     if (open) {
-      // 押す前の記録はクリックでだけ使う (押したまま外で離して取り消したクリックの記録を、後の Esc で使わない)
+      // The record from before pressing is used only by the click (a click cancelled by pressing and releasing outside must not leave a record for a later Esc)
       const hadFocus = focusedBeforePress || listFocused;
       focusedBeforePress = false;
       close(hadFocus);
@@ -36,20 +36,20 @@
     panel?.focus();
   }
 
-  // ボタンを押すと (WebKit では) 一覧のフォーカスは body に落ちるので、押す前に一覧にあったかを覚えておく
+  // Pressing the button (in WebKit) drops the list's focus to body, so remember whether it was in the list before pressing
   let focusedBeforePress = false;
-  // 消える時には activeElement がもう body なので、一覧の focusin / focusout で持つ
-  // (要素ごと外れた時は focusout が来ないので、true のまま残る)
+  // By the time it disappears activeElement is already body, so track it with the list's focusin / focusout
+  // (when the element is removed, no focusout arrives, so it stays true)
   let listFocused = false;
 
   function close(hadFocus: boolean) {
     listFocused = false;
     open = false;
-    // ほかの画面 (ダイアログ、別のタブ) にフォーカスが移っていれば、取り返さない
+    // If focus has moved to another screen (a dialog, another tab), do not take it back
     if (hadFocus) onClose?.();
   }
 
-  // 最後のタスクが終わって消える時も、一覧にフォーカスがあれば入力欄へ返す
+  // Also when it disappears because the last task finished, return focus to the input field if the list had it
   onDestroy(() => {
     if (open && listFocused) onClose?.();
   });

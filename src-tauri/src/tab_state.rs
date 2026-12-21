@@ -1,10 +1,12 @@
-// タブの状態 (開いているタブと前面のタブ) の保存と読み込み。再起動した時にフロントがタブを開き直すために使う。
-// 中身はフロント (src/lib/tab-state.ts) が決める JSON で、ここでは解釈しない
+// Saving and loading the tab state (the open tabs and the front tab). The frontend uses it to
+// reopen tabs after a restart.
+// The content is JSON defined by the frontend (src/lib/tab-state.ts) and is not interpreted here
 use std::path::{Path, PathBuf};
 
 const FILE_NAME: &str = "tabs.json";
 
-// 設定ファイルと同じディレクトリに置く (BECKWELL_CONFIG で設定を差し替えて試す時に、普段の状態を壊さないため)
+// Put it in the same directory as the config file (so trying things with BECKWELL_CONFIG replacing
+// the config doesn't break the usual state)
 fn state_path() -> Option<PathBuf> {
     crate::config_path().map(|path| path.with_file_name(FILE_NAME))
 }
@@ -17,8 +19,9 @@ fn load_from(path: &Path) -> Result<Option<String>, String> {
     }
 }
 
-// 別名に書いてから置き換える (書いている途中で終了しても、読めない状態のファイルを残さない)。
-// 入力欄の下書きや作業ディレクトリが入るので、自分だけが読めるようにする
+// Write to another name and then replace (so quitting in the middle of writing doesn't leave an
+// unreadable file).
+// It contains input drafts and working directories, so make it readable only by us
 pub(crate) fn save_to(path: &Path, state: &str) -> Result<(), String> {
     use std::io::Write;
     let describe = |e: std::io::Error| format!("Failed to write {}: {}", path.display(), e);
@@ -37,7 +40,7 @@ pub(crate) fn save_to(path: &Path, state: &str) -> Result<(), String> {
     std::fs::rename(&temporary, path).map_err(describe)
 }
 
-// 保存した状態。無ければ None
+// The saved state. None if there is none
 #[tauri::command]
 pub async fn tab_state_load() -> Result<Option<String>, String> {
     let Some(path) = state_path() else {

@@ -1,37 +1,37 @@
-// チャットタブの入力欄に書きかけた文字 (下書き) を、送る前に失わないための記録。
+// A record of text half-written in a chat tab's input field (drafts), so it is not lost before it is sent.
 //
-// tabs.json (tab-state.ts) も開いているタブの下書きを持つが、それは「タブを開き直す」ためのもので、
-// タブを閉じれば消え、restoreTabs: false なら書かれもしない。ここは 2 つを持つ:
+// tabs.json (tab-state.ts) also holds the drafts of open tabs, but that is for "reopening tabs":
+// it goes away when a tab is closed, and is not even written with restoreTabs: false. This holds two things:
 //
-// - closed: 下書きを残したまま閉じたタブの文字 (接続先ごと)。その接続先で次に開くチャットタブの入力欄に戻す
-//           (新しいものから)
-// - open:   今開いているチャットタブの下書き (タブごとの ID 付き。空でも載せる)。落ちた時に失わないために
-//           変わるたびに書き、次の起動で、同じ ID のタブに戻すか (reconcileDrafts)、戻す先が無ければ closed へ回す
-// - closedIds: 下書きを closed へ移して閉じたタブの ID。tabs.json が書き直される前に落ちると、閉じたタブが
-//           tabs.json に古い下書きごと残っているので、次の起動でそのタブに下書きを戻さないために覚える
+// - closed: the text of tabs closed while keeping their draft (per connection target). Put back into the input field of the next chat tab opened on that target
+//           (newest first)
+// - open:   the drafts of the chat tabs open now (with a per-tab ID; included even when empty). To avoid losing them on a crash,
+//           written on every change; on the next launch, put back into the tab with the same ID (reconcileDrafts), or moved to closed if there is no such tab
+// - closedIds: IDs of tabs closed after moving their draft to closed. If the app crashes before tabs.json is rewritten, the closed tab
+//           is still in tabs.json with its old draft, so remember them so the draft is not put back into that tab on the next launch
 //
-// 置き場所は WebView の localStorage (tab-spec.ts の前回の選択と同じ)。SvelteKit の snapshot は sessionStorage に
-// 置くページ遷移用の仕組みで、アプリを起動し直すと残らず、タブ (ページの中の状態) ごとにも持てないので使わない。
-// ここは Tauri にも DOM にも依存させない (storage は引数で受ける)
+// Stored in the WebView's localStorage (same as tab-spec.ts's last selection). SvelteKit's snapshot is a mechanism for page navigation
+// stored in sessionStorage; it does not survive an app restart and cannot be kept per tab (state inside the page), so it is not used.
+// This module depends on neither Tauri nor the DOM (storage is passed in as an argument)
 
 export const DRAFT_STORE_VERSION = 1;
 export const DRAFT_STORAGE_KEY = 'beckwell:chat-drafts';
-// 接続先 1 つぶんの closed の上限。超えたら古いものから捨てる
+// Limit of closed entries per connection target. Beyond it, the oldest are dropped
 export const MAX_CLOSED_PER_TARGET = 30;
-// closedIds の上限。次の起動で空にするので、1 回の起動の間に閉じたタブの数だけあればよい
+// Limit of closedIds. It is emptied on the next launch, so it only needs room for the tabs closed during one launch
 export const MAX_CLOSED_IDS = 200;
 
-// id はタブごとの下書きの ID (tabs.json の draftId と同じもの)。text は空のこともある
-// (送った後・消した後のタブ。tabs.json に残った古い下書きを戻さないために、空であることを記録する)
+// id is the per-tab draft ID (the same as draftId in tabs.json). text may be empty
+// (a tab after sending or clearing. Recording that it is empty keeps the old draft left in tabs.json from being put back)
 export type OpenDraft = { id: string; target: string; text: string };
 export type DraftStore = {
   version: typeof DRAFT_STORE_VERSION;
-  // 接続先の名前 → 古い順の下書き。末尾が最後に閉じたタブのもの。
-  // 接続先の名前は利用者が付けるので、読む時は closedOf を通す (`constructor` のような名前で継承したものを拾わない)
+  // Connection target name → drafts, oldest first. The last one is from the most recently closed tab.
+  // Target names are chosen by the user, so read through closedOf (so a name like `constructor` does not pick up something inherited)
   closed: Record<string, string[]>;
-  // タブの並び順
+  // In tab order
   open: OpenDraft[];
-  // 古い順
+  // Oldest first
   closedIds: string[];
 };
 
@@ -41,20 +41,20 @@ export function emptyDraftStore(): DraftStore {
   return { version: DRAFT_STORE_VERSION, closed: {}, open: [], closedIds: [] };
 }
 
-// 設定ファイルごとに記録を分けるためのキー。接続先の名前は設定ファイルの中でだけ一意なので、
-// BECKWELL_CONFIG で別の設定を読ませた起動と混ぜない (同じ名前の別のサーバーに下書きを出さない)
+// Key to keep records separate per config file. Target names are unique only within a config file, so
+// do not mix with launches that read another config through BECKWELL_CONFIG (do not show a draft for a different server with the same name)
 export function draftStorageKey(configPath: string | null | undefined): string {
   return configPath ? `${DRAFT_STORAGE_KEY}:${configPath}` : DRAFT_STORAGE_KEY;
 }
 
-// タブごとの下書きの ID。randomUUID は secure context でしか使えないので、無い時は時刻と乱数で作る
-// (同じ記録の中で重ならなければよい)
+// Per-tab draft ID. randomUUID is only available in a secure context, so fall back to time and random numbers when it is missing
+// (it only has to be unique within the same record)
 export function newDraftId(): string {
   const uuid = globalThis.crypto?.randomUUID?.();
   return uuid ?? `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 12)}`;
 }
 
-// 空白だけの入力は下書きとして扱わない (閉じる時に確かめないし、記録もしない)
+// Input that is only whitespace is not treated as a draft (not confirmed on close and not recorded)
 export function hasDraft(text: unknown): text is string {
   return typeof text === 'string' && text.trim() !== '';
 }
@@ -63,15 +63,15 @@ function closedOf(store: DraftStore, target: string): string[] {
   return Object.hasOwn(store.closed, target) ? store.closed[target] : [];
 }
 
-// closed の 1 つの接続先を差し替える (空なら項目ごと消す)。`__proto__` のような名前でも自分のプロパティとして持つよう、
-// 代入ではなく fromEntries で作り直す
+// Replace one connection target in closed (remove the entry if empty). To hold it as an own property even for a name like `__proto__`,
+// rebuild with fromEntries instead of assigning
 function withClosed(store: DraftStore, target: string, texts: string[]): DraftStore {
   const entries = Object.entries(store.closed).filter(([name]) => name !== target);
   if (texts.length > 0) entries.push([target, texts]);
   return { ...store, closed: Object.fromEntries(entries) };
 }
 
-// 保存した文字列を読む。無い・壊れている・知らない版なら空。読めない項目は飛ばす
+// Read the saved string. Empty if missing, broken or of an unknown version. Unreadable entries are skipped
 export function parseDraftStore(text: string | null | undefined): DraftStore {
   let store = emptyDraftStore();
   if (!text) return store;
@@ -110,8 +110,8 @@ export function serializeDraftStore(store: DraftStore): string {
   return JSON.stringify(store);
 }
 
-// 閉じたタブの下書きを足す。同じ文字が既にあれば末尾 (最新) へ移すだけで、増やさない。
-// id はそのタブの下書きの ID (閉じたタブとして覚える。reconcileDrafts が open を closed へ回す時は渡さない)
+// Add the draft of a closed tab. If the same text is already there, just move it to the end (newest) without adding another.
+// id is that tab's draft ID (remembered as a closed tab; not passed when reconcileDrafts moves open to closed)
 export function pushClosedDraft(store: DraftStore, target: string, text: string, id?: string): DraftStore {
   if (target === '' || !hasDraft(text)) return store;
   const rest = closedOf(store, target).filter((t) => t !== text);
@@ -120,14 +120,14 @@ export function pushClosedDraft(store: DraftStore, target: string, text: string,
   return { ...next, closedIds: [...next.closedIds.filter((closed) => closed !== id), id].slice(-MAX_CLOSED_IDS) };
 }
 
-// その接続先の、最後に閉じたタブの下書きを取り出す (取り出したものは記録から消える)
+// Take out the draft of the most recently closed tab for that connection target (what is taken is removed from the record)
 export function takeClosedDraft(store: DraftStore, target: string): { text: string | undefined; store: DraftStore } {
   const texts = closedOf(store, target);
   if (texts.length === 0) return { text: undefined, store };
   return { text: texts[texts.length - 1], store: withClosed(store, target, texts.slice(0, -1)) };
 }
 
-// 今開いているチャットタブの下書きを差し替える。下書きの無いタブも、空の文字で載せる
+// Replace the drafts of the chat tabs open now. Tabs without a draft are included with empty text
 export function withOpenDrafts(store: DraftStore, tabs: { id: string; target: string; text: string | null | undefined }[]): DraftStore {
   const open: OpenDraft[] = [];
   const seen = new Set<string>();
@@ -139,21 +139,21 @@ export function withOpenDrafts(store: DraftStore, tabs: { id: string; target: st
   return { ...store, open };
 }
 
-// 起動時に、前回の起動の open を片付ける。
+// At launch, clean up open from the previous launch.
 //
-// restored は、これから開き直すチャットタブ (tabs.json の並び順) の ID・接続先・tabs.json にあった下書き。
-// 返す drafts は、その各タブの入力欄に入れる文字:
+// restored is the ID, connection target and tabs.json draft of each chat tab about to be reopened (in tabs.json order).
+// The returned drafts are the text to put into each of those tabs' input fields:
 //
-// - 同じ ID の open があれば、その文字 (空なら下書きなし)。tabs.json は 1〜5 秒遅れて書かれるので open の方が
-//   新しく、送った後・消した後に落ちた時に、tabs.json に残った古い下書きを戻さない
-// - closedIds にある ID のタブは下書きなし: 下書きを closed へ移して閉じた直後、tabs.json が書き直される前に
-//   落ちたタブで、文字は closed の側に残っている (tabs.json の古い下書きを戻さない。両方に出さない)
-// - どちらでもなければ tabs.json の下書き (この仕組みが入る前の tabs.json、localStorage を使えなかった起動)
+// - If there is an open entry with the same ID, its text (no draft if empty). tabs.json is written 1–5 seconds late, so open is
+//   newer, and after a crash right after sending or clearing, the old draft left in tabs.json is not put back
+// - A tab whose ID is in closedIds gets no draft: it is a tab that crashed right after its draft was moved to closed and it was closed,
+//   before tabs.json was rewritten, and the text remains on the closed side (do not put back tabs.json's old draft; do not show it in both places)
+// - Otherwise, the draft from tabs.json (a tabs.json from before this mechanism, or a launch that could not use localStorage)
 //
-// どのタブにも対応しない open (restoreTabs: false、設定から消えた接続先、tabs.json に書かれる前に落ちた新しいタブ) で
-// 文字のあるものは closed へ回し、その接続先で次に開くチャットタブに出す。文字で突き合わせて別のタブへ入れることは
-// しない (別の会話に下書きを出さない)。返す store の open は、開き直すタブのものに差し替えてある
-// (タブができるまでの間に落ちても、次の起動でもう一度戻せる)。closedIds は空にする (tabs.json はこの後、今のタブで書き直される)
+// open entries that match no tab (restoreTabs: false, a target removed from the config, a new tab that crashed before being written to tabs.json)
+// and have text are moved to closed, and shown in the next chat tab opened on that target. They are not matched by text and put into another tab
+// (a draft is never shown in a different conversation). The open of the returned store has been replaced with the reopened tabs' entries
+// (so they can be restored again on the next launch even after a crash before the tabs exist). closedIds is emptied (tabs.json is rewritten with the current tabs after this)
 export function reconcileDrafts(store: DraftStore, restored: { id: string; target: string; draft?: string }[]): { drafts: (string | undefined)[]; store: DraftStore } {
   const used = new Set<string>();
   const drafts = restored.map((tab) => {
@@ -173,7 +173,7 @@ export function reconcileDrafts(store: DraftStore, restored: { id: string; targe
   return { drafts, store: next };
 }
 
-// localStorage を使えない時 (無効・容量超過) は、記録しないだけで動き続ける
+// When localStorage cannot be used (disabled, over quota), just don't record and keep working
 export function loadDraftStore(storage: StorageLike | undefined, key: string = DRAFT_STORAGE_KEY): DraftStore {
   try {
     return parseDraftStore(storage?.getItem(key));
@@ -182,7 +182,7 @@ export function loadDraftStore(storage: StorageLike | undefined, key: string = D
   }
 }
 
-// 書けたかを返す (書けなかった時、閉じる前の確認は「残せなかった」ことを知らせる)
+// Returns whether it was written (when it was not, the confirmation before closing says the draft "could not be kept")
 export function saveDraftStore(storage: StorageLike | undefined, store: DraftStore, key: string = DRAFT_STORAGE_KEY): boolean {
   if (!storage) return false;
   try {

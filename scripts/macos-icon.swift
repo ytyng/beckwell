@@ -1,4 +1,4 @@
-// 実行はリポジトリルートから: swift scripts/macos-icon.swift [--generate | --repair | --catalog] [icon.icns]
+// Run from the repository root: swift scripts/macos-icon.swift [--generate | --repair | --catalog] [icon.icns]
 import AppKit
 import Carbon
 
@@ -82,7 +82,7 @@ func buildCatalog(_ entries: [Entry], beside path: URL) throws {
     try process.run()
     process.waitUntilExit()
     guard process.terminationStatus == 0 else { throw IconError("actool failed: \(process.terminationStatus)") }
-    // actool の ICNS は使わず、最大サイズが先頭の既存 ICNS を維持する。
+    // Do not use actool's ICNS; keep the existing ICNS, which has the largest size first.
     let destination = path.deletingLastPathComponent().appendingPathComponent("Assets.car")
     try Data(contentsOf: output.appendingPathComponent("Assets.car")).write(to: destination, options: .atomic)
     print("Generated \(destination.path)")
@@ -122,7 +122,7 @@ func reference(_ size: Int) throws -> Data {
 }
 
 func generateArtwork() throws -> [Entry] {
-    // 元画像を固定し、繰り返し実行しても拡大・縮小が累積しないようにする。
+    // The source images are fixed, so repeated runs do not accumulate scaling up or down.
     let source = NSBitmapImageRep(data: try Data(contentsOf: URL(fileURLWithPath: "resources/app-icons/mac-source.png")))!
     let master = NSImage(cgImage: source.cgImage!, size: NSSize(width: 1024, height: 1024))
     let glyphSource = NSBitmapImageRep(data: try Data(contentsOf: URL(fileURLWithPath: "resources/app-icons/small-glyph.png")))!
@@ -134,7 +134,7 @@ func generateArtwork() throws -> [Entry] {
             colorSpaceName: .deviceRGB, bytesPerRow: size * 4, bitsPerPixel: 32)!
         bitmap.bitmapData!.initialize(repeating: 0, count: bitmap.bytesPerRow * size)
         if small {
-            // 小サイズの外形は維持し、背景色の内側だけで図柄の余白を調整する。
+            // Keep the outline of small sizes and adjust the glyph's margin only inside the background color.
             let outline = NSBitmapImageRep(data: try Data(contentsOf: URL(fileURLWithPath:
                 "resources/app-icons/small-background-\(size).png")))!
             for y in 0..<size { for x in 0..<size {
@@ -171,8 +171,8 @@ func argb(_ data: Data, size: Int) throws -> Data {
     var planes = [[UInt8]](repeating: [], count: 4)
     for y in 0..<size {
         for x in 0..<size {
-            // colorAt は Generic RGB (ガンマ 1.8) の NSColor を返し、deviceRGB に変換すると
-            // 色が明るくずれる。格納するのは PNG の値そのもの (iconutil も同じ)。
+            // colorAt returns an NSColor in Generic RGB (gamma 1.8), and converting it to deviceRGB
+            // shifts the colors brighter. Store the PNG values as they are (iconutil does the same).
             var pixel = [Int](repeating: 0, count: 4)
             bitmap.getPixel(&pixel, atX: x, y: y)
             for (index, channel) in [3, 0, 1, 2].enumerated() {
@@ -180,8 +180,8 @@ func argb(_ data: Data, size: Int) throws -> Data {
             }
         }
     }
-    // ARGB の各面を 128 バイト以下のリテラルとして RLE 符号化する。
-    // 色はアルファ乗算前の値。PNG を icp4 / icp5 に入れると IconServices で色化けする。
+    // RLE-encode each ARGB plane as literals of at most 128 bytes.
+    // Colors are not alpha-premultiplied. PNG in icp4 / icp5 gets garbled colors in IconServices.
     var body = Data("ARGB".utf8)
     for plane in planes {
         for start in stride(from: 0, to: plane.count, by: 128) {
@@ -220,14 +220,15 @@ func verify(_ path: URL, entries: [Entry]) throws {
     let fm = FileManager.default
     let data = try Data(contentsOf: path)
     var icon: IconRef?
-    // 非推奨 API だが、ImageIO が見逃す小サイズの色化けを再現するデコーダーを
-    // 直接通せる。NSWorkspace と違い、OS が付ける枠・影やキャッシュに依存しない。
+    // A deprecated API, but it goes straight through the decoder that reproduces the small-size
+    // color garbling ImageIO misses. Unlike NSWorkspace, it does not depend on the frame and
+    // shadow the OS adds, or on caches.
     let status = data.withUnsafeBytes { raw in
         GetIconRefFromIconFamilyPtr(UnsafePointer(OpaquePointer(raw.baseAddress!)), data.count, &icon)
     }
     guard status == noErr, let icon else { throw IconError("IconServices load failed: \(status)") }
     defer { ReleaseIconRef(icon) }
-    // 64pt の専用スロットは無いため、同じ倍率の 128pt 画像を縮小する。
+    // There is no dedicated 64pt slot, so scale down the 128pt image of the same scale.
     let normalSlots = [64: "ic07", 128: "ic07", 256: "ic08", 512: "ic09"]
     let retinaSlots = [16: "ic11", 32: "ic12", 64: "ic13", 128: "ic13", 256: "ic14", 512: "ic10"]
     var failures: [String] = []
@@ -238,7 +239,7 @@ func verify(_ path: URL, entries: [Entry]) throws {
             if scale == 1 && size <= 32 {
                 data = try reference(pixels)
             } else {
-                // 物理 px が同じでも、通常表示と Retina の画像は別に選ぶ。
+                // Even with the same physical px, the normal and Retina images are chosen separately.
                 let slot = (scale == 1 ? normalSlots : retinaSlots)[size]
                 guard let entry = entries.first(where: { $0.type == slot }) else {
                     throw IconError("Missing \(pixels)px slot")
@@ -252,13 +253,13 @@ func verify(_ path: URL, entries: [Entry]) throws {
             let error = (0..<count).reduce(0) { $0 + abs(Int(a.bitmapData![$1]) - Int(b.bitmapData![$1])) }
             let meanError = Double(error) / Double(count)
             let label = "\(size)pt @\(scale)x (\(pixels)px)"
-            // 角の半透明の画素と縮小による差だけを許容する (各チャンネル 0〜255)。
-            // ガンマの取り違えでも、図柄によっては 5 程度にしかならない。
+            // Allow only the differences from semi-transparent corner pixels and scaling (each channel 0-255).
+            // Even a gamma mix-up can come to only about 5, depending on the glyph.
             if meanError <= 4 {
                 print("PASS \(label), mean channel error \(meanError)")
             } else {
                 failures.append("\(label): mean channel error \(meanError) exceeds 4")
-                // 失敗した画像だけ保存し、CI や手元で目視できるようにする。
+                // Save only the failed images, so they can be inspected by eye in CI or locally.
                 let output = URL(fileURLWithPath: ProcessInfo.processInfo.environment["ICON_ARTIFACTS"] ?? NSTemporaryDirectory())
                 try fm.createDirectory(at: output, withIntermediateDirectories: true)
                 for (name, bitmap) in [("actual", a), ("expected", b)] {
@@ -296,7 +297,7 @@ func verifyCatalog(_ path: URL) throws {
         let contents = app.appendingPathComponent("Contents")
         try fm.createDirectory(at: contents.appendingPathComponent("Resources"), withIntermediateDirectories: true)
         try fm.createDirectory(at: contents.appendingPathComponent("MacOS"), withIntermediateDirectories: true)
-        // アイコンを読み込める最小のアプリ構造を作る。実行はしない。
+        // Build the minimal app structure that can load the icon. It is not run.
         try fm.copyItem(at: URL(fileURLWithPath: "/usr/bin/true"), to: contents.appendingPathComponent("MacOS/probe"))
         var plist: [String: Any] = ["CFBundleIdentifier": "com.ytyng.beckwell.icon-probe.\(UUID().uuidString)",
             "CFBundleName": "IconProbe", "CFBundlePackageType": "APPL", "CFBundleExecutable": "probe",
@@ -318,7 +319,7 @@ func verifyCatalog(_ path: URL) throws {
     let actual = try appIcon("Actual", catalog: true)
     let fallback = try appIcon("Fallback")
     var failures: [String] = []
-    // 小さい一覧では PNG と同じ全面表示、大きい表示では同じ ICNS と描画が一致することを求める。
+    // Require full-bleed display identical to the PNG in small lists, and rendering identical to the same ICNS at large sizes.
     for (size, scale) in [(16, 1), (20, 1), (32, 1), (48, 2), (64, 2), (128, 1), (128, 2)] {
         let expected = size <= 32 ? try appIcon("Reference-\(size)", png: reference(size == 16 ? 16 : 32)) : fallback
         let a = try render(actual, size: size, scale: scale)

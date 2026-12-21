@@ -1,50 +1,67 @@
-// チャットタブの永続セッション (ssh の接続先の Claude だけ)。
-// エージェントを接続先の側で ssh のセッションから切り離して起動し、入出力を接続先のファイルに残す。
-// 回線が切れてもエージェントは動き続け、接続し直すと、それまでの出力を再生してから続きを中継する。
+// Persistent sessions for chat tabs (Claude on ssh targets only).
+// Starts the agent on the target, detached from the ssh session, and keeps its input and output in
+// files on the target. The agent keeps running when the connection drops; on reconnect, the output
+// so far is replayed and then the rest is relayed.
 //
 //   ~/.beckwell/sessions/<ID>/
-//     in         FIFO。エージェントが読み書き両用 (<>) で開くので、書き手がいなくなっても EOF にならない
-//     out.jsonl  エージェントの stdout を全て追記
-//     in.jsonl   送った行の写し。再生した権限確認のうち、答えたものを見分けるのに使う
+//     in         FIFO. The agent opens it read-write (<>), so it does not hit EOF when no writer
+//                is left
+//     out.jsonl  All of the agent's stdout, appended
+//     in.jsonl   A copy of the lines sent. Used to tell which of the replayed permission prompts
+//                have been answered
 //     pid / cwd / err / attach
 //
-// JSON の中身は解釈しない。再生の区切りなどは、フロントが読める JSON 行 (`beckwell_*`) で知らせる
+// The JSON contents are not interpreted. Replay boundaries and the like are signalled with JSON
+// lines the frontend can read (`beckwell_*`)
 use crate::target::{Connection, Target};
 use serde::Deserialize;
 use std::time::Duration;
 
 const COMMAND_TIMEOUT: Duration = Duration::from_secs(20);
-// 終了は、ロックを待つのに最長 60 秒、未使用かを確かめるのに 5 秒、claude の終了を待つのに 5 秒かかり得る
+// Stopping can take up to 60 seconds waiting for the lock, 5 seconds checking that the session is
+// unused, and 5 seconds waiting for claude to exit
 const STOP_TIMEOUT: Duration = Duration::from_secs(80);
-// 一覧に出す、最初のメッセージの行の長さの上限 (長文の貼り付けで一覧の出力を膨らませない)
+// Length limit for the first message line shown in the list (so a long paste does not bloat the
+// list output)
 const TITLE_LINE_LENGTH: usize = 4000;
 
-// 接続先の側の共通部分。
-// alive は、記録した起動時刻とも照合する。PID が再利用されて別のプロセス (別の claude を含む) を
-// 指している時に、それを動いているセッションと取り違えて止めないように。起動時刻は、/proc がある環境では
-// /proc/<pid>/stat の starttime (起動からの tick。時計を合わせても変わらない)、無い環境 (macOS) では ps の lstart を
-// ロケールとタイムゾーンを固定して使う (ssh は手元の LANG を送るので、繋ぐ Mac によって形が変わる)。
-// ps も /proc も無い環境では kill -0 だけで判断する。
-// detach は前の中継の出力 (attach に記録した sh の子の tail) を止め、attach を消す。tail は、親がその sh で、
-// 起動時刻も記録と同じ時だけ止める (中継が終わった後に PID が再利用されていても、無関係のプロセスを止めない)。入力の転送は止めない。
-// 長い行を FIFO に書いている途中で止めると、断片が残って次の行と繋がるため。転送は 1 行ごとに attach を見て、
-// 自分の中継のものでなくなっていれば、書く前に終わる。中継の sh も同じく自分で終わる (それで前の接続の ssh が閉じる)。
-// relaying は、attach に記録した中継の sh がこのセッションの中継として生きているかを見る。
-// kid は、この sh の子であることを確かめる (自分の子を止める時も、終わった後に PID が再利用されていれば止めない)。
-// lock はセッションごとの排他 (起動・引き継ぎ・終了)。lock は symlink で、リンク先が握った sh の「PID:起動時刻」
-// (作るのと同時に持ち主が決まるので、持ち主の分からない瞬間が無い)。
-// 奪うのは、握った sh が終わっている (起動時刻が合わない場合を含む) 時だけ。生きていても 15 秒取れず、
-// それがこのセッションの中継なら止めてから奪う (回線が黙って切れた接続への再生の書き込みで、詰まったままに
-// なっていることがある)。終了を握っている sh や、中継と確かめられない sh は止めずに待つ。
-// 奪う処理は steal で直列にし、その中で持ち主が確かめたものと同じ時だけ消す (複数の待ち手が同じ終わった持ち主を
-// 見た時に、先に奪って握り直した方のロックを、後の方が消さないように)。60 秒待っても取れなければ 2 を返す
+// The part shared by the target-side scripts.
+// alive also checks the recorded start time, so that when a PID has been reused by another
+// process (including another claude), it is not mistaken for a running session and stopped. The
+// start time is the starttime in /proc/<pid>/stat (ticks since boot; unaffected by clock changes)
+// where /proc exists, and otherwise (macOS) the lstart of ps with the locale and time zone fixed
+// (ssh forwards the local LANG, so the format changes depending on which Mac connects).
+// Where neither ps nor /proc exists, only kill -0 is used.
+// detach stops the output of the previous relay (the tail that is a child of the sh recorded in
+// attach) and removes attach. The tail is stopped only when its parent is that sh and its start
+// time matches the record (so an unrelated process is not stopped if the PID was reused after the
+// relay ended). Input forwarding is not stopped: stopping it while it writes a long line to the
+// FIFO would leave a fragment that joins the next line. The forwarder checks attach before each
+// line and exits before writing if it no longer belongs to its own relay. The relay sh exits on
+// its own in the same way (which closes the previous connection's ssh).
+// relaying checks whether the relay sh recorded in attach is alive as this session's relay.
+// kid checks that the process is a child of this sh (even when stopping its own child, it does not
+// stop it if the PID was reused after the child ended).
+// lock is the per-session mutual exclusion (start, takeover, stop). lock is a symlink whose target
+// is "PID:start time" of the sh holding it (the owner is set at the moment it is created, so there
+// is no moment when the owner is unknown).
+// It is taken over only when the holding sh has ended (including when the start time does not
+// match). If it is alive but the lock cannot be taken for 15 seconds, and it is this session's
+// relay, it is stopped and the lock taken over (it can be stuck writing the replay to a connection
+// that dropped silently). An sh holding it to stop the session, or one that cannot be confirmed as
+// a relay, is not stopped; we wait.
+// Takeovers are serialized with steal, and inside it the lock is removed only when it is still the
+// one whose owner was checked (so when several waiters see the same ended owner, a later one does
+// not remove the lock that an earlier one already took over and re-acquired). Returns 2 if the
+// lock cannot be taken within 60 seconds
 const COMMON: &str = r#"umask 077
 root="$HOME/.beckwell/sessions"
 started() {
   if [ -r "/proc/$1/stat" ]; then
     sed 's/.*) //' "/proc/$1/stat" | cut -d ' ' -f 20
   else
-    # 前後の空白を落とす (ps は桁を揃える空白を付ける。attach から read で読み戻すと落ちるので、比べると合わなくなる)
+    # Strip leading and trailing spaces (ps pads to align columns; reading it back from attach with
+    # read drops them, so the comparison would not match)
     LC_ALL=C TZ=UTC ps -p "$1" -o lstart= 2>/dev/null | sed 's/^ *//; s/ *$//'
   fi
 }
@@ -103,9 +120,11 @@ lock() {
   done
 }
 unlock() { [ "$(readlink "$1/lock" 2>/dev/null)" = "$me_id" ] && rm -f "$1/lock"; }
-# wlock は 1 行の書き込みの排他。lock と同じく symlink で、リンク先が握った転送の「PID:起動時刻」。
-# 握った転送が終わっていれば (書いている途中で止められた時) 外す。外すのは wsteal で直列にする (lock の steal と同じ理由)。
-# 外れている (外した) 時に真、生きている転送が握っている時に偽
+# wlock is the mutual exclusion for writing one line. Like lock, it is a symlink whose target is
+# "PID:start time" of the forwarder holding it.
+# If the holding forwarder has ended (stopped in the middle of a write), it is released. Releases
+# are serialized with wsteal (for the same reason as lock's steal).
+# True when it is free (or was released), false when a live forwarder holds it
 wfree() {
   wo=$(readlink "$1/wlock" 2>/dev/null) || return 0
   owned "$wo" && return 1
@@ -117,30 +136,37 @@ wfree() {
 }
 "#;
 
-// $1 = new | attach、$2 = セッションの ID、new の時は残りがエージェントの argv。
-// 切断を検知して残りのプロセスを片付けるため、中継 (入力の転送と tail) は子プロセスにして 1 秒ごとに見張る。
-// 後から接続した方が勝つ (前の接続の中継を止める)。回線が黙って切れた時、相手の sshd が気づくまで
-// 前の接続が残るので、先着にすると繋ぎ直せない。起動から、前の中継の後始末・再生を経て自分を attach に記録するまでは
-// lock を握る (同時に繋いだ 2 つが両方とも中継を残さないように。起動の途中を終了に見せないように)
+// $1 = new | attach, $2 = the session ID, and for new the rest is the agent's argv.
+// To detect a disconnect and clean up the remaining processes, the relay (input forwarding and
+// tail) runs as child processes watched every second.
+// The later connection wins (the previous connection's relay is stopped). When the connection
+// drops silently, the previous connection lingers until the remote sshd notices, so with
+// first-come-wins you could not reconnect. The lock is held from start, through cleaning up the
+// previous relay and the replay, until we record ourselves in attach (so that two simultaneous
+// connections do not both leave relays behind, and so that a start in progress does not look like
+// an ended session)
 const SESSION_SCRIPT: &str = r#"mode=$1
 id=$2
 d="$root/$id"
 case "$mode" in
 new)
-  # ディレクトリを作った直後に lock を握る。終了が先に lock を取ってディレクトリを消した時は、claude を起動せずに終わる
+  # Take the lock right after creating the directory. If a stop took the lock first and removed the
+  # directory, exit without starting claude
   mkdir -p "$root" && mkdir "$d" && ln -s "$me_id" "$d/lock" && mkfifo "$d/in" ||
     { echo "beckwell: could not create $d" >&2; exit 1; }
   pwd -P > "$d/cwd"
   : >> "$d/out.jsonl"; : >> "$d/in.jsonl"
   shift 2
-  # setsid が無い環境 (macOS) は nohup だけにする。パイプの ssh のセッションには SIGHUP が届かない
+  # Where setsid is missing (macOS), use nohup only. SIGHUP does not reach a piped ssh session
   if command -v setsid >/dev/null 2>&1; then
     setsid nohup "$@" <>"$d/in" >>"$d/out.jsonl" 2>>"$d/err" &
   else
     nohup "$@" <>"$d/in" >>"$d/out.jsonl" 2>>"$d/err" &
   fi
-  # 一覧は pid の有無で対象を決めるので、起動時刻を置いてから pid を置く (書きかけを読ませない)。
-  # 書けなければ (容量不足など) 起動した claude を止めて終わる (記録の無い claude は、一覧にも出ず止められない)
+  # The list decides what to show by whether pid exists, so write the start time before pid (so a
+  # half-written state is never read).
+  # If they cannot be written (e.g. out of space), stop the claude we started and exit (a claude
+  # without a record would not appear in the list and could not be stopped)
   cp=$!
   if ! { started "$cp" > "$d/started.tmp" && mv "$d/started.tmp" "$d/started" &&
     echo "$cp" > "$d/pid.tmp" && mv "$d/pid.tmp" "$d/pid"; }; then
@@ -163,12 +189,15 @@ attach)
   ;;
 *) exit 2 ;;
 esac
-# 起動したばかりのエージェントがすぐ終わった時は、下の見張りが err を出して終わりを知らせる
+# If the agent we just started exits immediately, the watch below prints err and reports the end
 p=$(cat "$d/pid" 2>/dev/null)
 detach "$d"
-# 前の転送が書いている途中の行を in.jsonl に写し終えるまで待つ (写す前に読むと、渡し済みの行を beckwell_sent で出せない)。
-# 前の転送は wlock を握ってから持ち主を確かめ直すので、attach を消した後に書き始めることはない。
-# 生きている転送が 10 秒放さなければ、繋がずに終わる (live にすると、新しい転送が wlock を待ち続けて何も届かない)
+# Wait until the previous forwarder has copied the line it is writing to in.jsonl (reading before
+# the copy would miss a delivered line in beckwell_sent).
+# The previous forwarder re-checks its ownership after taking wlock, so it never starts writing
+# after attach has been removed.
+# If a live forwarder does not release it within 10 seconds, exit without connecting (going live
+# would leave the new forwarder waiting on wlock forever, and nothing would get through)
 i=0
 until wfree "$d"; do
   i=$((i + 1))
@@ -183,29 +212,37 @@ awk '/^\{"type": *"(control_response|user)"/ { print "{\"type\":\"beckwell_sent\
 f="$d/out.jsonl"
 n=$(wc -c < "$f")
 n=$((n))
-# 書きかけの最後の行は再生せず、tail に回す
+# Do not replay a half-written last line; leave it to tail
 if [ "$n" -gt 0 ] && [ -n "$(head -c "$n" "$f" | tail -c 1 | tr -d '\n')" ]; then
   n=$((n - $(head -c "$n" "$f" | tail -n 1 | wc -c)))
 fi
-# 完成したメッセージ (assistant) より前の stream_event (部分メッセージの差分) は落とす。
-# result の行は type が先頭に来ないが、必ず assistant の後に来るので assistant だけを見ればよい
+# Drop stream_event lines (partial message deltas) that come before a completed message
+# (assistant).
+# result lines do not start with type, but always come after assistant, so checking assistant
+# alone is enough
 head -c "$n" "$f" | awk '
   /^\{"type":"assistant"/ { for (i = 0; i < k; i++) if (b[i] !~ /^\{"type":"stream_event"/) print b[i]; k = 0; print; next }
   { b[k++] = $0 }
   END { for (i = 0; i < k; i++) print b[i] }'
 echo '{"type":"beckwell_live"}'
-# 転送を始める前に、自分を持ち主として記録する (アプリは繋いだ直後に initialize を送るので、
-# 転送が最初の行を読む時点で持ち主が決まっていないと、引き継がれたと見て終わってしまう)
+# Record ourselves as the owner before forwarding starts (the app sends initialize right after
+# connecting, so if the owner is not set when the forwarder reads the first line, it would think it
+# was taken over and exit)
 me=$$
 echo "$me" > "$d/attach.$me" && mv "$d/attach.$me" "$d/attach"
-# 入力は改行まで揃った行だけを渡す。送っている途中で切れた行の断片を FIFO に残すと、次の接続の最初の行と繋がって壊れる。
-# 写しは渡した後に残す (先に残すと、渡す前に切れた応答を答え済みとして再生してしまう)。
-# 1 行の書き込みは wlock で直列にし、握ってから持ち主を確かめ直す (引き継ぎの瞬間に、前の接続の転送の書きかけと混ざらないように)。
-# attach は別名に書いてから mv で置く (書き直しの途中の空のファイルを、転送が持ち主の照合で読まないように)
+# Pass on only complete lines up to the newline. Leaving a fragment of a line cut off mid-send in
+# the FIFO would join it to the first line of the next connection and corrupt it.
+# Write the copy after passing the line on (writing it first would replay a response cut off before
+# delivery as already answered).
+# Writing one line is serialized with wlock, and ownership is re-checked after taking it (so it
+# does not mix with a half-written line from the previous connection's forwarder at the moment of
+# takeover).
+# attach is written under another name and then moved into place with mv (so the forwarder never
+# reads an empty, half-rewritten file when checking ownership)
 exec 6<&0
 (
   exec 7> "$d/in" > /dev/null 2>&1
-  # この転送 (サブシェル) の PID。$$ は親の sh のもの
+  # The PID of this forwarder (subshell). $$ is the parent sh's
   fp=$(exec sh -c 'echo "$PPID"')
   fid="$fp:$(started "$fp")"
   while IFS= read -r line <&6; do
@@ -224,11 +261,11 @@ tail -c +"$((n + 1))" -f "$f" &
 t=$!
 echo "$me $e $t $(started "$t")" > "$d/attach.$me" && mv "$d/attach.$me" "$d/attach"
 unlock "$d"
-# claude の終わりは起動時刻まで照合して見る。転送の終わりも、自分の子であることまで見る
-# (終わった後に PID が別のプロセスに使われると、kill -0 では終わりに気づかない)
+# claude's end is checked including the start time. The forwarder's end is checked including that
+# it is our child (if the PID is used by another process after it ends, kill -0 would not notice)
 while kill -0 "$e" 2>/dev/null && kid "$e" && owner "$d" "$me"; do
   if ! alive "$d"; then
-    # tail が最後の出力を流し切るのを待つ
+    # Wait for tail to flush the last output
     sleep 2
     for c in "$t" "$e"; do kid "$c" && kill "$c" 2>/dev/null; done
     tail -n 20 "$d/err" >&2
@@ -238,34 +275,43 @@ while kill -0 "$e" 2>/dev/null && kid "$e" && owner "$d" "$me"; do
   fi
   sleep 1
 done
-# attach は消さない。持ち主を確かめてから消すまでの間に、新しい接続の attach に替わっていると、それを消してしまう。
-# 残った attach は、次に繋いだ時の detach が片付ける (その時 tail の親を確かめるので、PID が再利用されていても止めない)
+# Do not remove attach. If it is replaced by a new connection's attach between checking the owner
+# and removing it, we would remove that one.
+# A leftover attach is cleaned up by detach on the next connection (which checks tail's parent then,
+# so it does not stop anything even if the PID was reused)
 kid "$t" && kill "$t" 2>/dev/null
-# 別のタブの End / ✕ で終わらせられた時は、終了のスクリプトが attach を消すので、上のループは持ち主でなくなったと見て抜ける。
-# claude が終わっていれば、引き継がれたのではないので、繋いでいるタブに終わりを知らせる (知らせないと Reconnect が出る)
+# When the session is ended by End / ✕ in another tab, the stop script removes attach, so the loop
+# above exits because we are no longer the owner.
+# If claude has ended, this was not a takeover, so tell the connected tab it ended (otherwise it
+# shows Reconnect)
 alive "$d" || echo '{"type":"beckwell_session_ended"}'
 exit 0
 "#;
 
-// 終了したセッションのディレクトリは片付けてから、残りを「@@persistent <ID> <更新時刻 (秒)>」「@@cwd <ディレクトリ>」と、
-// 最初のメッセージの行 (あれば) で出す。最後に出力した時刻の新しい順。
-// 起動時刻が合わないのに PID が生きている時は、消さずに一覧から外すだけにする。照合を誤った時に、
-// 動いている claude のディレクトリを消すと、一覧にも出ず止める手段も無い claude が残るため。
-// pid がまだ無いディレクトリは起動の途中なので触らない。中継が繋いでいるもの (lock を握って再生している途中を含む) も、
-// その中継が片付けるので触らない
-// (中継は claude の終わりに気づいてから、最後の出力を流し切るまで待つ。その間に消すと最後の応答が届かない)
+// Cleans up the directories of ended sessions, then prints the rest as
+// "@@persistent <ID> <modified time (seconds)>", "@@cwd <directory>" and the first message line (if
+// any), newest output first.
+// When the PID is alive but the start time does not match, the session is only left out of the
+// list, not removed. If the check were wrong, removing the directory of a running claude would
+// leave a claude that is not in the list and cannot be stopped.
+// A directory without pid yet is in the middle of starting, so it is left alone. One a relay is
+// connected to (including one holding the lock while replaying) is also left alone, because that
+// relay cleans it up
+// (after noticing claude's end, the relay waits until the last output is flushed; removing it
+// during that time would lose the last response)
 const LIST_SCRIPT: &str = r#"cd "$root" 2>/dev/null || exit 0
 for s in *; do
   [ -f "$s/pid" ] || continue
   alive "$s" && continue
   kill -0 "$ap" 2>/dev/null && continue
   relaying "$s" "$s" && continue
-  # 繋いでいる途中 (再生の間は attach がまだ無い) か、終了の途中
+  # Connecting (attach does not exist yet during the replay) or stopping
   lo=$(readlink "$s/lock" 2>/dev/null) && owned "$lo" && continue
   detach "$s"
   rm -rf "$s"
 done
-# 新しい順は out.jsonl の更新時刻で決める (ディレクトリの更新時刻は、claude が書き足しても変わらない)
+# Newest first is decided by out.jsonl's modified time (the directory's modified time does not
+# change when claude appends)
 ls -t -- */out.jsonl 2>/dev/null | while IFS= read -r o; do
   s=${o%/out.jsonl}
   [ -f "$s/pid" ] || continue
@@ -276,13 +322,17 @@ ls -t -- */out.jsonl 2>/dev/null | while IFS= read -r o; do
 done
 "#;
 
-// SIGTERM で終わらなければ SIGKILL。中継中の接続も止めてからディレクトリを消す。止めたら stopped、止めなければ kept を出す。
-// 起動・引き継ぎと同じ lock の中で行う (起動の途中を終わったものと取り違えない。調べてから止めるまでの間に、
-// 別のタブが繋いで送ることもない)。
-// $2 が unused の時は、まだ誰も使っていないセッションだけを止める (タブを閉じた時などの自動の後始末)。
-// 誰かが繋いでいる (attach に記録した中継の sh が、このセッションの中継として生きている) か、利用者のメッセージが送られていれば止めない。
-// 閉じたばかりのタブの中継は 1 秒ほどで終わるので、5 秒までは待つ。
-// 起動時刻が合わないのに PID が生きている時は、止めずに失敗を返す (取り違えたプロセスを止めず、記録も消さない)
+// SIGKILL if SIGTERM does not end it. Also stops a connection that is relaying, then removes the
+// directory. Prints stopped if it stopped the session, kept if not.
+// Runs inside the same lock as start and takeover (so a start in progress is not mistaken for an
+// ended session, and no other tab can connect and send between the check and the stop).
+// When $2 is unused, only stops a session nobody has used yet (automatic cleanup, e.g. when a tab
+// is closed).
+// It is not stopped if someone is connected (the relay sh recorded in attach is alive as this
+// session's relay) or a user message has been sent.
+// The relay of a tab that was just closed ends in about a second, so wait up to 5 seconds.
+// When the PID is alive but the start time does not match, fail without stopping (do not stop a
+// mistaken process, and do not remove the record)
 const STOP_SCRIPT: &str = r#"d="$root/$1"
 [ -d "$d" ] || { echo stopped; exit 0; }
 lock "$d" "$1"
@@ -312,7 +362,7 @@ if alive "$d"; then
   kill "$ap"
   i=0
   while alive "$d" && [ $i -lt 10 ]; do sleep 0.5; i=$((i + 1)); done
-  # 終わった後に PID が再利用されていれば、alive が偽になるので送らない
+  # If the PID was reused after it ended, alive is false, so nothing is sent
   alive "$d" && kill -9 "$ap"
 fi
 detach "$d"
@@ -323,9 +373,9 @@ echo stopped
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PersistentRequest {
-    // フロントが作る ID (UUID)。接続先のディレクトリ名になる
+    // ID created by the frontend (a UUID). Becomes the directory name on the target
     pub id: String,
-    // true なら動いているセッションに繋ぐ。false なら新しく起動して繋ぐ
+    // true to connect to a running session. false to start a new one and connect
     pub attach: bool,
 }
 
@@ -340,7 +390,7 @@ fn script(body: &str) -> String {
     format!("{}{}", COMMON, body)
 }
 
-// 接続先で実行する argv。agent_argv はエージェントの起動コマンド (attach の時は使わない)
+// The argv run on the target. agent_argv is the agent's start command (unused for attach)
 pub fn session_argv(request: &PersistentRequest, agent_argv: Vec<String>) -> Result<Vec<String>, String> {
     crate::claude_sessions::check_session_id(&request.id)?;
     let mut argv = vec![
@@ -368,28 +418,31 @@ fn run_script_within(target: &Target, body: &str, args: &[&str], what: &str, tim
     crate::claude_sessions::run_with(command, None, timeout, what).map(|out| String::from_utf8_lossy(&out).into_owned())
 }
 
-// 接続先で動いている永続セッションの一覧 (LIST_SCRIPT の出力をそのまま返す。解釈はフロント)
+// The list of persistent sessions running on the target (returns LIST_SCRIPT's output as is; the
+// frontend interprets it)
 #[tauri::command]
 pub async fn persistent_sessions(target: Option<String>) -> Result<String, String> {
     let (target, _config) = super::resolve_target(target.as_deref())?;
     check_target(&target)?;
     let body = LIST_SCRIPT.replace("MAX", &TITLE_LINE_LENGTH.to_string());
-    // ssh の終了を待つ間、async のランタイムのスレッドを塞がない (claude_sessions と同じ)
+    // Do not block an async runtime thread while waiting for ssh to exit (same as claude_sessions)
     tauri::async_runtime::spawn_blocking(move || run_script(&target, &body, &[], "list the persistent sessions"))
         .await
         .map_err(|e| e.to_string())?
 }
 
-// 永続セッションのエージェントを終了させ、記録のディレクトリを消す (Claude Code 自身のセッションの記録は残る)
-// only_unused は、まだ誰も使っていない時だけ止める (タブを閉じた時などの自動の後始末)。
-// 止めたら true。only_unused で、使われていたので残した時は false
+// Ends the agent of a persistent session and removes its record directory (Claude Code's own
+// session record is kept).
+// only_unused stops it only when nobody has used it yet (automatic cleanup, e.g. when a tab is
+// closed).
+// true if it was stopped. false when only_unused kept it because it had been used
 #[tauri::command]
 pub async fn persistent_session_stop(target: Option<String>, id: String, only_unused: Option<bool>) -> Result<bool, String> {
     let (target, _config) = super::resolve_target(target.as_deref())?;
     check_target(&target)?;
     crate::claude_sessions::check_session_id(&id)?;
     let mode = if only_unused.unwrap_or(false) { "unused" } else { "all" };
-    // 最長 80 秒待つので、async のランタイムのスレッドを塞がない
+    // Waits up to 80 seconds, so do not block an async runtime thread
     let output = tauri::async_runtime::spawn_blocking(move || {
         run_script_within(&target, STOP_SCRIPT, &[&id, mode], "stop the persistent session", STOP_TIMEOUT)
     })
@@ -398,7 +451,7 @@ pub async fn persistent_session_stop(target: Option<String>, id: String, only_un
     Ok(output.trim() != "kept")
 }
 
-// sh のスクリプトと Unix のファイル (symlink・FIFO・権限) を使うテストなので、Unix でだけ走らせる
+// The tests use sh scripts and Unix files (symlinks, FIFOs, permissions), so they run on Unix only
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
@@ -407,8 +460,9 @@ mod tests {
     use std::sync::mpsc;
     use std::time::Instant;
 
-    // 一時ディレクトリを参照して残っているプロセス (tail -f、claude の代わり) を止めてから消す。
-    // ディレクトリを消しても tail -f は開いたファイルを読み続けるので、止めないとテストのたびに残る
+    // Stop the processes still referencing the temporary directory (tail -f, the claude stand-in)
+    // before removing it. tail -f keeps reading the files it opened even after the directory is
+    // removed, so without stopping them they pile up with every test run
     fn cleanup(home: &std::path::Path) {
         let listing = Command::new("ps").args(["-eo", "pid=,args="]).output().unwrap().stdout;
         let home = home.to_string_lossy();
@@ -430,7 +484,7 @@ mod tests {
         home
     }
 
-    // 接続先の代わりに、手元の sh でスクリプトを動かす
+    // Run the scripts with a local sh instead of on a target
     fn spawn(home: &std::path::Path, argv: &[String]) -> Child {
         Command::new(&argv[0])
             .args(&argv[1..])
@@ -449,7 +503,7 @@ mod tests {
         spawn(home, &argv).wait_with_output().unwrap()
     }
 
-    // 行を別のスレッドで読み、待つ時間に上限を付ける
+    // Read lines on another thread so waits have a time limit
     fn lines(stdout: ChildStdout) -> mpsc::Receiver<String> {
         let (sender, receiver) = mpsc::channel();
         std::thread::spawn(move || {
@@ -475,7 +529,8 @@ mod tests {
         panic!("did not receive {:?}; got {:?}", last, received);
     }
 
-    // 起動した時にスクリプトが残すものと同じ、PID と起動時刻を書く (スクリプトの started で取る)
+    // Write the PID and start time, the same as the script leaves at start (taken with the script's
+    // started)
     fn record_pid(home: &std::path::Path, directory: &std::path::Path, pid: u32) {
         let started = run(home, "started \"$1\"", &[&pid.to_string()]).stdout;
         std::fs::write(directory.join("started"), started).unwrap();
@@ -490,7 +545,8 @@ mod tests {
         Command::new("kill").args(["-0", pid]).status().unwrap().success()
     }
 
-    // ps の照合に通るよう、エージェントの代わりの cat を claude という名前の symlink で起動する
+    // So that the ps check passes, start cat (standing in for the agent) through a symlink named
+    // claude
     fn fake_claude(home: &std::path::Path) -> String {
         let path = home.join("claude");
         std::os::unix::fs::symlink("/bin/cat", &path).unwrap();
@@ -503,7 +559,8 @@ mod tests {
 
     #[test]
     fn session_keeps_running_after_disconnect_and_replays_on_attach() {
-        // Arrange: 受けた行をそのまま返すエージェントで、新しいセッションを起動して 1 行送る
+        // Arrange: start a new session with an agent that echoes back the lines it receives, and
+        // send one line
         let home = temp_home("lifecycle");
         let id = "0f1e2d3c-aaaa-bbbb-cccc-000000000001";
         let argv = session_argv(&request(id, false), vec![fake_claude(&home)]).unwrap();
@@ -517,12 +574,12 @@ mod tests {
         stdin.flush().unwrap();
         read_until(&first_lines, r#"{"type":"user","n":1}"#);
 
-        // Act: 接続を切ってから、繋ぎ直す
+        // Act: disconnect, then reconnect
         drop(stdin);
         let _ = first.wait();
-        // 中継は 1 秒ごとに見張っているので、少し待つと tail も止めて終わっている
+        // The relay watches every second, so after a short wait it has stopped tail and exited
         let attach = std::fs::read_to_string(home.join(".beckwell/sessions").join(id).join("attach")).unwrap();
-        // 4 欄目以降は tail の起動時刻なので、PID の 3 欄だけを見る
+        // From the 4th field on is tail's start time, so look only at the 3 PID fields
         let relay: Vec<&str> = attach.split_whitespace().take(3).collect();
         let deadline = Instant::now() + Duration::from_secs(5);
         while relay.iter().any(|p| is_alive(p)) && Instant::now() < deadline {
@@ -538,7 +595,8 @@ mod tests {
         stdin.flush().unwrap();
         let live = read_until(&second_lines, r#"{"type":"user","n":2}"#);
 
-        // Assert: エージェントは生き残り、送った応答と利用者のメッセージ・それまでの出力・新しい出力の順に届く
+        // Assert: the agent survives, and the sent responses and user messages, the output so far,
+        // and the new output arrive in that order
         assert!(relay_cleaned_up);
         assert!(is_alive(&pid));
         assert_eq!(
@@ -554,7 +612,7 @@ mod tests {
         );
         assert_eq!(live, [r#"{"type":"user","n":2}"#]);
 
-        // Act: 止める
+        // Act: stop it
         drop(stdin);
         let stopped = run(&home, STOP_SCRIPT, &[id, "all"]);
         let _ = second.wait();
@@ -568,7 +626,7 @@ mod tests {
 
     #[test]
     fn replay_drops_partial_messages_before_the_last_complete_message() {
-        // Arrange: ログを直接置き、エージェントの代わりに sleep を動かす
+        // Arrange: put the log in place directly, and run sleep in place of the agent
         let home = temp_home("replay");
         let id = "0f1e2d3c-aaaa-bbbb-cccc-000000000002";
         let directory = home.join(".beckwell/sessions").join(id);
@@ -582,25 +640,27 @@ mod tests {
             r#"{"duration_ms":1,"type":"result"}"#,
             r#"{"type":"stream_event","n":3}"#,
         ];
-        // 最後の行は書きかけ (改行が無い)
+        // The last line is half-written (no newline)
         std::fs::write(directory.join("out.jsonl"), format!("{}\n{{\"type\":\"stream_ev", log.join("\n"))).unwrap();
         std::fs::write(directory.join("in.jsonl"), "").unwrap();
         let sleeper = Command::new(fake_claude_sleep(&home)).arg("30").spawn().unwrap();
         record_pid(&home, &directory, sleeper.id());
         Command::new("mkfifo").arg(directory.join("in")).status().unwrap();
-        // 本物の claude と同じく FIFO を読み書きで開いておく (読み手がいないと、中継の入力の転送が FIFO を開くところで止まったまま残る)
+        // Open the FIFO read-write, like the real claude (without a reader, the relay's input
+        // forwarder stays stuck opening the FIFO)
         let _fifo = std::fs::OpenOptions::new().read(true).write(true).open(directory.join("in")).unwrap();
 
         // Act
         let mut child = spawn(&home, &session_argv(&request(id, true), vec![]).unwrap());
         let receiver = lines(child.stdout.take().unwrap());
         let received = read_until(&receiver, r#"{"type":"beckwell_live"}"#);
-        // 書きかけの行が書き終わると、tail から届く
+        // Once the half-written line is completed, it arrives from tail
         let mut out = std::fs::OpenOptions::new().append(true).open(directory.join("out.jsonl")).unwrap();
         writeln!(out, "ent\",\"n\":4}}").unwrap();
         let completed = read_until(&receiver, r#"{"type":"stream_event","n":4}"#);
 
-        // Assert: 完成したメッセージより前の差分だけが落ち、他の行の順は変わらない
+        // Assert: only the deltas before the completed message are dropped, and the order of the
+        // other lines is unchanged
         assert_eq!(
             received,
             [
@@ -613,8 +673,9 @@ mod tests {
             ]
         );
         assert_eq!(completed, [r#"{"type":"stream_event","n":4}"#]);
-        // 中継を回収してから止める (回収前のゾンビは kill -0 に成功するので、握っていたロックを奪えない。
-        // 実際の接続では、中継の親の sshd のセッションがすぐ回収する)
+        // Reap the relay before stopping (a zombie that has not been reaped passes kill -0, so the
+        // lock it held could not be taken over. In a real connection, the sshd session that is the
+        // relay's parent reaps it right away)
         drop(child.stdin.take());
         let _ = child.kill();
         let _ = child.wait();
@@ -638,7 +699,7 @@ mod tests {
             .wait_with_output()
             .unwrap();
 
-        // Assert: フロントは終了コード 3 で、繋ぎ直す先が無いと判断する
+        // Assert: from exit code 3, the frontend decides there is nothing to reconnect to
         assert_eq!(output.status.code(), Some(3));
         assert!(String::from_utf8_lossy(&output.stderr).contains("is not running"));
         cleanup(&home);
@@ -646,7 +707,7 @@ mod tests {
 
     #[test]
     fn session_end_is_reported_and_cleaned_up() {
-        // Arrange: すぐ終わるエージェント
+        // Arrange: an agent that exits right away
         let home = temp_home("ended");
         let id = "0f1e2d3c-aaaa-bbbb-cccc-000000000004";
         let short = home.join("claude-short");
@@ -665,7 +726,7 @@ mod tests {
 
     #[test]
     fn list_shows_running_sessions_and_removes_ended_ones() {
-        // Arrange: 動いているセッションと、エージェントが終わったセッション
+        // Arrange: a running session, and a session whose agent has ended
         let home = temp_home("list");
         let root = home.join(".beckwell/sessions");
         let running = root.join("0f1e2d3c-aaaa-bbbb-cccc-000000000005");
@@ -682,8 +743,9 @@ mod tests {
         let mut sleeper = Command::new(fake_claude_sleep(&home)).arg("30").spawn().unwrap();
         record_pid(&home, &running, sleeper.id());
         std::fs::write(ended.join("pid"), "999999").unwrap();
-        // 起動時刻が記録と違うのに PID が生きているセッション (PID の再利用か、照合の誤り)。一覧には出さず、
-        // 取り違えていた時に claude を見失わないよう、ディレクトリは消さない。そのプロセスも止めない
+        // A session whose PID is alive although the start time differs from the record (PID reuse,
+        // or a wrong check). It is left out of the list, and its directory is not removed so that a
+        // claude is not lost if it was mistaken. That process is not stopped either
         let reused = root.join("0f1e2d3c-aaaa-bbbb-cccc-000000000007");
         std::fs::create_dir_all(&reused).unwrap();
         std::fs::write(reused.join("pid"), sleeper.id().to_string()).unwrap();
@@ -712,13 +774,13 @@ mod tests {
 
     #[test]
     fn a_line_cut_off_by_a_disconnect_does_not_reach_the_agent() {
-        // Arrange: 受けた行をそのまま返すエージェント
+        // Arrange: an agent that echoes back the lines it receives
         let home = temp_home("partial");
         let id = "0f1e2d3c-aaaa-bbbb-cccc-000000000008";
         let mut first = spawn(&home, &session_argv(&request(id, false), vec![fake_claude(&home)]).unwrap());
         read_until(&lines(first.stdout.take().unwrap()), r#"{"type":"beckwell_live"}"#);
 
-        // Act: 改行の前で切れた行を送ってから切り、繋ぎ直して 1 行送る
+        // Act: send a line cut off before its newline, disconnect, reconnect and send one line
         let mut stdin = first.stdin.take().unwrap();
         write!(stdin, r#"{{"type":"user","cut":"#).unwrap();
         stdin.flush().unwrap();
@@ -733,7 +795,8 @@ mod tests {
         stdin.flush().unwrap();
         let received = read_until(&receiver, r#"{"type":"user","n":1}"#);
 
-        // Assert: 断片は前に繋がらず、エージェントにも写しにも残らない
+        // Assert: the fragment does not join anything, and is left neither in the agent nor in the
+        // copy
         assert_eq!(received, [r#"{"type":"user","n":1}"#]);
         let sent = std::fs::read_to_string(home.join(".beckwell/sessions").join(id).join("in.jsonl")).unwrap();
         assert_eq!(sent, "{\"type\":\"user\",\"n\":1}\n");
@@ -752,7 +815,7 @@ mod tests {
         read_until(&lines(first.stdout.take().unwrap()), r#"{"type":"beckwell_live"}"#);
         let _first_stdin = first.stdin.take().unwrap();
 
-        // Act: 前の接続が繋いだまま、別の接続が繋ぐ
+        // Act: another connection connects while the previous one is still connected
         let mut second = spawn(&home, &session_argv(&request(id, true), vec![]).unwrap());
         let receiver = lines(second.stdout.take().unwrap());
         read_until(&receiver, r#"{"type":"beckwell_live"}"#);
@@ -764,7 +827,7 @@ mod tests {
         writeln!(stdin, r#"{{"type":"user","n":1}}"#).unwrap();
         stdin.flush().unwrap();
 
-        // Assert: 前の接続は終わり、後の接続から送れる
+        // Assert: the previous connection ends, and the later one can send
         assert!(first.try_wait().unwrap().is_some());
         assert_eq!(read_until(&receiver, r#"{"type":"user","n":1}"#), [r#"{"type":"user","n":1}"#]);
         drop(stdin);
@@ -775,7 +838,8 @@ mod tests {
 
     #[test]
     fn detach_does_not_kill_processes_that_are_not_children_of_the_recorded_relay() {
-        // Arrange: 中継が終わった後に PID が別のプロセスに再利用された状態 (親が記録した中継ではない)
+        // Arrange: after the relay ended, its PID was reused by another process (not the relay the
+        // parent recorded)
         let home = temp_home("detach");
         let directory = home.join(".beckwell/sessions/x");
         std::fs::create_dir_all(&directory).unwrap();
@@ -785,7 +849,8 @@ mod tests {
         // Act
         let output = run(&home, "detach \"$root/x\"", &[]);
 
-        // Assert: kill -0 は回収前のゾンビにも成功するので、終わったかは try_wait で見る
+        // Assert: kill -0 also succeeds on an unreaped zombie, so whether it ended is checked with
+        // try_wait
         std::thread::sleep(Duration::from_millis(200));
         assert!(output.status.success());
         assert!(unrelated.try_wait().unwrap().is_none());
@@ -797,19 +862,20 @@ mod tests {
 
     #[test]
     fn stopping_only_an_unused_session_leaves_one_where_a_message_was_sent() {
-        // Arrange: 別のタブが繋いで、利用者のメッセージを送ったセッション
+        // Arrange: a session another tab connected to and sent a user message
         let home = temp_home("unused");
         let id = "0f1e2d3c-aaaa-bbbb-cccc-00000000000a";
         let mut child = spawn(&home, &session_argv(&request(id, false), vec![fake_claude(&home)]).unwrap());
         let receiver = lines(child.stdout.take().unwrap());
         read_until(&receiver, r#"{"type":"beckwell_live"}"#);
         let mut stdin = child.stdin.take().unwrap();
-        // JSON の書式 (コロンの後の空白) に依らず、利用者のメッセージと分かること
+        // It must be recognized as a user message regardless of the JSON formatting (space after
+        // the colon)
         writeln!(stdin, r#"{{"type": "user","message":{{"content":"hi"}}}}"#).unwrap();
         stdin.flush().unwrap();
         read_until(&receiver, r#"{"type": "user","message":{"content":"hi"}}"#);
         let pid = agent_pid(&home, id);
-        // 誰も繋いでいない状態にする (繋いでいる間は、メッセージの有無に関わらず残す)
+        // Leave nobody connected (while connected, it is kept whether or not there are messages)
         drop(stdin);
         let _ = child.wait();
 
@@ -835,8 +901,9 @@ mod tests {
         let mut child = spawn(&home, &session_argv(&request(id, false), vec![fake_claude(&home)]).unwrap());
         read_until(&lines(child.stdout.take().unwrap()), r#"{"type":"beckwell_live"}"#);
         let pid = agent_pid(&home, id);
-        // タブを閉じた (中継は 1 秒ほどで終わる)。中継は回収しておく (回収前のゾンビは kill -0 に成功し、繋いだままに見える。
-        // 実際の接続では、中継の親の sshd のセッションがすぐ回収する)
+        // The tab was closed (the relay ends in about a second). Reap the relay (an unreaped zombie
+        // passes kill -0 and looks still connected. In a real connection, the sshd session that is
+        // the relay's parent reaps it right away)
         drop(child.stdin.take());
         let _ = child.wait();
 
@@ -852,7 +919,7 @@ mod tests {
 
     #[test]
     fn unused_stop_ignores_a_leftover_attach_whose_pid_was_reused() {
-        // Arrange: 切れた中継が残した attach の PID を、無関係のプロセスが使っている
+        // Arrange: the PID in an attach left by a dropped relay is used by an unrelated process
         let home = temp_home("unused-reused");
         let id = "0f1e2d3c-aaaa-bbbb-cccc-000000000014";
         let mut child = spawn(&home, &session_argv(&request(id, false), vec![fake_claude(&home)]).unwrap());
@@ -876,7 +943,7 @@ mod tests {
 
     #[test]
     fn unused_stop_keeps_a_session_someone_is_connected_to() {
-        // Arrange: 別のタブが繋いでいる (まだ何も送っていない)
+        // Arrange: another tab is connected (and has not sent anything yet)
         let home = temp_home("unused-connected");
         let id = "0f1e2d3c-aaaa-bbbb-cccc-00000000000d";
         let mut child = spawn(&home, &session_argv(&request(id, false), vec![fake_claude(&home)]).unwrap());
@@ -897,7 +964,8 @@ mod tests {
 
     #[test]
     fn a_line_sent_right_after_connecting_reaches_the_agent() {
-        // Arrange / Act: アプリと同じく、繋いだ直後 (再生の終わりを待たずに) 送る
+        // Arrange / Act: like the app, send right after connecting (without waiting for the replay
+        // to end)
         let home = temp_home("early");
         let id = "0f1e2d3c-aaaa-bbbb-cccc-00000000000e";
         let mut child = spawn(&home, &session_argv(&request(id, false), vec![fake_claude(&home)]).unwrap());
@@ -906,7 +974,7 @@ mod tests {
         stdin.flush().unwrap();
         let received = read_until(&lines(child.stdout.take().unwrap()), r#"{"type":"control_request","request_id":"initialize"}"#);
 
-        // Assert: 届き、接続も切れていない
+        // Assert: it arrives, and the connection is not dropped
         assert_eq!(received.last().unwrap(), r#"{"type":"control_request","request_id":"initialize"}"#);
         assert!(child.try_wait().unwrap().is_none());
         drop(stdin);
@@ -917,13 +985,13 @@ mod tests {
 
     #[test]
     fn a_lock_left_by_a_dead_relay_is_taken_at_once() {
-        // Arrange: 中継がロックを握ったまま死んだ状態
+        // Arrange: a relay died while holding the lock
         let home = temp_home("lock");
         let id = "0f1e2d3c-aaaa-bbbb-cccc-00000000000c";
         let mut first = spawn(&home, &session_argv(&request(id, false), vec![fake_claude(&home)]).unwrap());
         read_until(&lines(first.stdout.take().unwrap()), r#"{"type":"beckwell_live"}"#);
         let lock = home.join(".beckwell/sessions").join(id).join("lock");
-        // 中継は beckwell_live を出した後にロックを放す
+        // The relay releases the lock after printing beckwell_live
         let deadline = Instant::now() + Duration::from_secs(5);
         while lock.symlink_metadata().is_ok() && Instant::now() < deadline {
             std::thread::sleep(Duration::from_millis(50));
@@ -935,7 +1003,7 @@ mod tests {
         let mut second = spawn(&home, &session_argv(&request(id, true), vec![]).unwrap());
         read_until(&lines(second.stdout.take().unwrap()), r#"{"type":"beckwell_live"}"#);
 
-        // Assert: 10 秒の待ちを経ずに繋がる
+        // Assert: it connects without going through the 10-second wait
         assert!(started.elapsed() < Duration::from_secs(5));
         drop(first.stdin.take());
         drop(second.stdin.take());
@@ -947,7 +1015,7 @@ mod tests {
 
     #[test]
     fn a_lock_whose_owner_pid_was_reused_is_taken_at_once() {
-        // Arrange: ロックの持ち主の PID が、別のプロセス (起動時刻が違う) に使われている
+        // Arrange: the lock owner's PID is used by another process (with a different start time)
         let home = temp_home("lock-reused");
         let id = "0f1e2d3c-aaaa-bbbb-cccc-00000000000f";
         let mut first = spawn(&home, &session_argv(&request(id, false), vec![fake_claude(&home)]).unwrap());
@@ -965,7 +1033,7 @@ mod tests {
         let mut second = spawn(&home, &session_argv(&request(id, true), vec![]).unwrap());
         read_until(&lines(second.stdout.take().unwrap()), r#"{"type":"beckwell_live"}"#);
 
-        // Assert: 待たずに奪い、そのプロセスは止めない
+        // Assert: it takes the lock without waiting, and does not stop that process
         assert!(started.elapsed() < Duration::from_secs(5));
         assert!(unrelated.try_wait().unwrap().is_none());
         drop(first.stdin.take());
@@ -980,7 +1048,8 @@ mod tests {
 
     #[test]
     fn detach_kills_the_recorded_tail_only_when_its_start_time_matches() {
-        // Arrange: 親 (記録した中継の sh の代わり) と子 (tail の代わり) の組を 2 つ
+        // Arrange: two pairs of a parent (standing in for the recorded relay sh) and a child
+        // (standing in for tail)
         let home = temp_home("detach-start");
         let directory = home.join(".beckwell/sessions/x");
         std::fs::create_dir_all(&directory).unwrap();
@@ -994,14 +1063,14 @@ mod tests {
         let (mut recorded_parent, recorded_child) = pair();
         let started_of = |pid: &str| String::from_utf8(run(&home, "started \"$1\"", &[pid]).stdout).unwrap().trim().to_string();
 
-        // Act: 起動時刻が違う記録 (PID が親子ごと再利用された) と、合っている記録
+        // Act: a record with a wrong start time (parent and child PIDs reused), and a matching one
         std::fs::write(directory.join("attach"), format!("{} _ {} not-its-start-time\n", reused_parent.id(), reused_child)).unwrap();
         run(&home, "detach \"$root/x\"", &[]);
         std::fs::write(directory.join("attach"), format!("{} _ {} {}\n", recorded_parent.id(), recorded_child, started_of(&recorded_child))).unwrap();
         run(&home, "detach \"$root/x\"", &[]);
         std::thread::sleep(Duration::from_millis(300));
 
-        // Assert: kill -0 は回収前のゾンビにも成功するので、ps の状態で見る
+        // Assert: kill -0 also succeeds on an unreaped zombie, so check the state with ps
         let state = |pid: &str| String::from_utf8(Command::new("ps").args(["-p", pid, "-o", "stat="]).output().unwrap().stdout).unwrap().trim().to_string();
         assert!(!state(&reused_child).is_empty() && !state(&reused_child).starts_with('Z'));
         assert!(state(&recorded_child).is_empty() || state(&recorded_child).starts_with('Z'));
@@ -1015,7 +1084,7 @@ mod tests {
 
     #[test]
     fn list_orders_sessions_by_their_latest_output() {
-        // Arrange: 先に作ったセッションに、後から出力が書き足された
+        // Arrange: output was appended later to the session created first
         let home = temp_home("list-order");
         let root = home.join(".beckwell/sessions");
         let mut sleeper = Command::new(fake_claude_sleep(&home)).arg("30").spawn().unwrap();
@@ -1047,7 +1116,7 @@ mod tests {
 
     #[test]
     fn list_leaves_an_ended_session_to_its_connected_relay() {
-        // Arrange: 繋いでいる間に claude が終わり、中継が最後の出力を流し切るのを待っている
+        // Arrange: claude ended while connected, and the relay is waiting to flush the last output
         let home = temp_home("list-relay");
         let id = "0f1e2d3c-aaaa-bbbb-cccc-000000000013";
         let sleeper = fake_claude_sleep(&home).to_string_lossy().into_owned();
@@ -1056,10 +1125,10 @@ mod tests {
         read_until(&receiver, r#"{"type":"beckwell_live"}"#);
         std::thread::sleep(Duration::from_millis(2000));
 
-        // Act: 別のタブが一覧を引く
+        // Act: another tab fetches the list
         run(&home, &LIST_SCRIPT.replace("MAX", "4000"), &[]);
 
-        // Assert: ディレクトリは中継が片付けるまで残り、中継は終わりを知らせる
+        // Assert: the directory stays until the relay cleans it up, and the relay reports the end
         assert!(home.join(".beckwell/sessions").join(id).exists());
         assert_eq!(read_until(&receiver, r#"{"type":"beckwell_session_ended"}"#).last().unwrap(), r#"{"type":"beckwell_session_ended"}"#);
         drop(child.stdin.take());
@@ -1070,7 +1139,8 @@ mod tests {
 
     #[test]
     fn attach_replays_a_line_the_previous_forwarder_is_still_writing() {
-        // Arrange: 前の転送が、FIFO に渡した行を in.jsonl に写す前 (wlock を握っている)
+        // Arrange: the previous forwarder has passed a line to the FIFO but not yet copied it to
+        // in.jsonl (it holds wlock)
         let home = temp_home("wlock");
         let id = "0f1e2d3c-aaaa-bbbb-cccc-000000000015";
         let mut first = spawn(&home, &session_argv(&request(id, false), vec![fake_claude(&home)]).unwrap());
@@ -1082,7 +1152,7 @@ mod tests {
         let started = String::from_utf8(run(&home, "started \"$1\"", &[&writer.id().to_string()]).stdout).unwrap();
         std::os::unix::fs::symlink(format!("{}:{}", writer.id(), started.trim()), directory.join("wlock")).unwrap();
 
-        // Act: 繋いだ後で、前の転送が写し終えて wlock を放す
+        // Act: after connecting, the previous forwarder finishes the copy and releases wlock
         let mut second = spawn(&home, &session_argv(&request(id, true), vec![]).unwrap());
         let receiver = lines(second.stdout.take().unwrap());
         std::thread::sleep(Duration::from_millis(600));
@@ -1102,7 +1172,8 @@ mod tests {
 
     #[test]
     fn list_leaves_a_session_whose_lock_is_held_by_a_live_process() {
-        // Arrange: claude は終わっているが、繋ぐ途中の中継 (再生中で attach がまだ無い) が lock を握っている
+        // Arrange: claude has ended, but a relay in the middle of connecting (replaying, attach not
+        // yet written) holds the lock
         let home = temp_home("list-lock");
         let directory = home.join(".beckwell/sessions/0f1e2d3c-aaaa-bbbb-cccc-000000000016");
         std::fs::create_dir_all(&directory).unwrap();
@@ -1121,7 +1192,7 @@ mod tests {
         let _ = holder.wait();
         run(&home, &LIST_SCRIPT.replace("MAX", "4000"), &[]);
 
-        // Assert: 握っている間は残し、放した (握った sh が終わった) 後は片付ける
+        // Assert: kept while it is held, and cleaned up after it is released (the holding sh ended)
         assert!(kept);
         assert!(!directory.exists());
         cleanup(&home);
@@ -1129,7 +1200,7 @@ mod tests {
 
     #[test]
     fn a_write_lock_left_by_a_killed_forwarder_does_not_block_input() {
-        // Arrange: 書いている途中で止められた転送の wlock が残っている
+        // Arrange: a wlock is left by a forwarder stopped in the middle of a write
         let home = temp_home("wlock-stale");
         let id = "0f1e2d3c-aaaa-bbbb-cccc-000000000017";
         let mut first = spawn(&home, &session_argv(&request(id, false), vec![fake_claude(&home)]).unwrap());
@@ -1140,7 +1211,7 @@ mod tests {
         let _ = killed.wait();
         std::os::unix::fs::symlink(format!("{}:x", killed.id()), home.join(".beckwell/sessions").join(id).join("wlock")).unwrap();
 
-        // Act: 繋いで 1 行送る
+        // Act: connect and send one line
         let mut second = spawn(&home, &session_argv(&request(id, true), vec![]).unwrap());
         let receiver = lines(second.stdout.take().unwrap());
         read_until(&receiver, r#"{"type":"beckwell_live"}"#);
@@ -1148,7 +1219,7 @@ mod tests {
         writeln!(stdin, r#"{{"type":"user","n":3}}"#).unwrap();
         stdin.flush().unwrap();
 
-        // Assert: エージェントに届く (fake_claude はそのまま返す)
+        // Assert: it reaches the agent (fake_claude echoes it back)
         assert_eq!(read_until(&receiver, r#"{"type":"user","n":3}"#).last().unwrap(), r#"{"type":"user","n":3}"#);
         drop(stdin);
         let _ = run(&home, STOP_SCRIPT, &[id, "all"]);
@@ -1158,7 +1229,7 @@ mod tests {
 
     #[test]
     fn attach_fails_while_a_live_forwarder_keeps_the_write_lock() {
-        // Arrange: 生きている転送が wlock を握ったまま放さない
+        // Arrange: a live forwarder holds wlock and does not release it
         let home = temp_home("wlock-busy");
         let id = "0f1e2d3c-aaaa-bbbb-cccc-000000000018";
         let mut first = spawn(&home, &session_argv(&request(id, false), vec![fake_claude(&home)]).unwrap());
@@ -1172,7 +1243,7 @@ mod tests {
         // Act
         let output = spawn(&home, &session_argv(&request(id, true), vec![]).unwrap()).wait_with_output().unwrap();
 
-        // Assert: live にせず、busy で終わる
+        // Assert: it does not go live, and ends as busy
         assert_eq!(output.status.code(), Some(5));
         assert!(!String::from_utf8_lossy(&output.stdout).contains("beckwell_live"));
         let _ = writer.kill();
@@ -1183,17 +1254,17 @@ mod tests {
 
     #[test]
     fn a_connected_tab_is_told_when_another_tab_ends_the_session() {
-        // Arrange: 繋いでいる接続
+        // Arrange: a connected connection
         let home = temp_home("ended-elsewhere");
         let id = "0f1e2d3c-aaaa-bbbb-cccc-000000000012";
         let mut child = spawn(&home, &session_argv(&request(id, false), vec![fake_claude(&home)]).unwrap());
         let receiver = lines(child.stdout.take().unwrap());
         read_until(&receiver, r#"{"type":"beckwell_live"}"#);
 
-        // Act: 別のタブが終わらせる
+        // Act: another tab ends the session
         let stopped = run(&home, STOP_SCRIPT, &[id, "all"]);
 
-        // Assert: 繋いでいる接続に、終わったことが届く
+        // Assert: the connected connection is told it has ended
         assert_eq!(String::from_utf8_lossy(&stopped.stdout).trim(), "stopped");
         assert_eq!(read_until(&receiver, r#"{"type":"beckwell_session_ended"}"#).last().unwrap(), r#"{"type":"beckwell_session_ended"}"#);
         drop(child.stdin.take());

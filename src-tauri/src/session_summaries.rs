@@ -1,6 +1,6 @@
-// チャットタブに付いたタブ名と要約 (tab_summary.rs) を、セッション ID ごとに覚えておく。
-// 続きから始めるセッションの一覧 (SessionPicker) で、記録の題の代わりに出すため。
-// 中身は会話の要約なので、tabs.json と同じく自分だけが読めるファイルにする
+// Remembers, per session ID, the tab name and summary given to a chat tab (tab_summary.rs), to show
+// them instead of the record's title in the list of sessions to continue (SessionPicker). The
+// content is a summary of the conversation, so like tabs.json it is a file only we can read
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -8,15 +8,17 @@ use std::sync::Mutex;
 
 const FILE_NAME: &str = "session-summaries.json";
 const VERSION: u32 = 1;
-// 古いものから捨てる。一覧に出るのは新しい 200 件 (Claude) / 100 件 (Codex) なので、接続先とディレクトリが
-// いくつあっても足りる程度にする
+// Drop from the oldest. The list shows the newest 200 (Claude) / 100 (Codex), so make it enough
+// however many targets and directories there are
 const MAX_ENTRIES: usize = 1000;
 const MAX_ID_CHARS: usize = 128;
-// tab_summary.rs が揃えた後の長さより十分に長い。ここでは壊れた値でファイルが膨らまないようにするだけ
+// Well above the length after tab_summary.rs trims it. Here it only keeps broken values from
+// bloating the file
 const MAX_TITLE_CHARS: usize = 200;
 const MAX_SUMMARY_CHARS: usize = 2000;
 
-// 読み直してから書くまでを、同じプロセスの中で直列にする (別のタブの保存と重なって片方を落とさない)
+// Serializes re-reading through writing within the same process (so it doesn't overlap with another
+// tab's save and lose one of them)
 static LOCK: Mutex<()> = Mutex::new(());
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -24,7 +26,7 @@ static LOCK: Mutex<()> = Mutex::new(());
 pub struct Entry {
     pub title: String,
     pub summary: String,
-    // UNIX 時刻 (秒)
+    // UNIX time (seconds)
     pub updated_at: u64,
 }
 
@@ -39,7 +41,7 @@ fn file_path() -> Option<PathBuf> {
     crate::config_path().map(|path| path.with_file_name(FILE_NAME))
 }
 
-// ファイルが無ければ None
+// None if the file doesn't exist
 fn read(path: &Path) -> Result<Option<String>, String> {
     match std::fs::read_to_string(path) {
         Ok(content) => Ok(Some(content)),
@@ -57,7 +59,8 @@ fn load_from(path: &Path) -> Result<BTreeMap<String, Entry>, String> {
     read(path)?.map_or_else(|| Ok(BTreeMap::new()), |content| parse(path, &content))
 }
 
-// Claude Code と Codex のセッション ID は UUID。キーに使えない文字のものは覚えない
+// Claude Code and Codex session IDs are UUIDs. Ones with characters not usable as keys are not
+// remembered
 fn valid_id(id: &str) -> bool {
     !id.is_empty() && id.chars().count() <= MAX_ID_CHARS && id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
 }
@@ -66,8 +69,9 @@ fn truncate(text: &str, max: usize) -> String {
     text.trim().chars().take(max).collect()
 }
 
-// replace_title は、空の名前でも前の名前を残さずにそのまま書く (利用者がタブに付けた名前を外した時。
-// CYBERNEURA-DEV-1512)。名前も要約も空になったら記録ごと消す
+// replace_title writes even an empty name as is, without keeping the previous name (for when the
+// user removed the name they gave the tab; CYBERNEURA-DEV-1512). When both name and summary are
+// empty, the whole entry is deleted
 fn save_entry(path: &Path, id: &str, title: &str, summary: &str, now: u64, replace_title: bool) -> Result<(), String> {
     if !valid_id(id) {
         return Err(format!("Invalid session ID: {:?}", id));
@@ -78,8 +82,10 @@ fn save_entry(path: &Path, id: &str, title: &str, summary: &str, now: u64, repla
         return Ok(());
     }
     let _guard = LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    // JSON として読めないファイルは作り直す (一覧の表示のためのキャッシュで、無くなっても記録の題に戻るだけ)。
-    // 読み込み自体の失敗 (権限など) では書かない。空から書くと、読めていれば残った要約が全部消える
+    // A file that can't be read as JSON is recreated (it is a cache for showing the list, and
+    // losing it only falls back to the record titles). Don't write when the read itself fails
+    // (permissions and so on). Writing from empty would erase all the summaries that would have
+    // remained if it had been readable
     let mut sessions = match read(path)? {
         None => BTreeMap::new(),
         Some(content) => parse(path, &content).unwrap_or_else(|e| {
@@ -87,7 +93,8 @@ fn save_entry(path: &Path, id: &str, title: &str, summary: &str, now: u64, repla
             BTreeMap::new()
         }),
     };
-    // 名前が空なら前の名前を残す (tab_summary.rs は空の名前をエラーにするが、このコマンドは空も受け付けるので消さない)
+    // If the name is empty, keep the previous name (tab_summary.rs treats an empty name as an
+    // error, but this command also accepts empty, so don't erase it)
     let title = if title.is_empty() && !replace_title { sessions.get(id).map(|entry| entry.title.clone()).unwrap_or_default() } else { title };
     if title.is_empty() && summary.is_empty() {
         if sessions.remove(id).is_none() {
@@ -211,7 +218,7 @@ mod tests {
         let mut sessions = load_from(&path).unwrap();
         let entry = sessions.remove(ID).unwrap();
         assert_eq!((entry.title.as_str(), entry.summary.as_str()), ("", "summary"));
-        // 名前も要約も無くなった記録は消す
+        // An entry with neither a name nor a summary is deleted
         assert!(!sessions.contains_key("other"));
         let _ = std::fs::remove_dir_all(&directory);
     }
@@ -253,7 +260,8 @@ mod tests {
         let _ = std::fs::remove_dir_all(&directory);
     }
 
-    // 読めないファイルでも、ディレクトリに書ければ rename で置き換えられてしまう (読めないまま空から書くと全件が消える)
+    // Even an unreadable file gets replaced by rename if the directory is writable (writing from
+    // empty while it can't be read would erase every entry)
     #[cfg(unix)]
     #[test]
     fn save_keeps_the_file_when_it_cannot_be_read() {
@@ -264,7 +272,7 @@ mod tests {
         save_entry(&path, "other", "残す", "s", 1, false).unwrap();
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o000)).unwrap();
         if std::fs::read_to_string(&path).is_ok() {
-            // root で動かすと権限を無視して読めるので、この条件を作れない
+            // Running as root reads it regardless of permissions, so this condition can't be set up
             let _ = std::fs::remove_dir_all(&directory);
             return;
         }

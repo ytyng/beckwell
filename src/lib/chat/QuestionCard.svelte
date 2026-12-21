@@ -1,16 +1,16 @@
 <script lang="ts">
-  // エージェントからの質問 (AskUserQuestion)。選択肢と自由記述欄を出し、全問に答えがそろったら Submit で返す
+  // A question from the agent (AskUserQuestion). Shows the options and a free-text field, and returns the answers with Submit once every question is answered
   import { collectAnswers, emptyDraft, isTextSetAside, restoreSetAsideText, setText, toggleOption } from '$ai-chat/questions.ts';
   import type { QuestionItem } from '$ai-chat/types.ts';
   import ChatActionIcon from './ChatActionIcon.svelte';
 
   type Props = {
     item: QuestionItem;
-    // answers は質問文 → 答え。null は答えずに断る
+    // answers maps question text → answer. null declines without answering
     onAnswer: (answers: Record<string, string> | null) => void;
   };
   let { item, onAnswer }: Props = $props();
-  // 選んでいる途中の答え (questions と同じ並び)。項目は親の状態なので、ここでは書き換えない
+  // Answers being chosen (same order as questions). The items are the parent's state, so they are not rewritten here
   let drafts = $state(item.questions.map((question) => emptyDraft(question, item.input)));
 
   function submit() {
@@ -58,8 +58,8 @@
         {/if}
         {@const setAside = isTextSetAside(drafts[index])}
         <div class="mt-1.5 flex items-center gap-1">
-          <!-- bind:value は type="number" で値を数値にするので、文字列のまま受け取る -->
-          <!-- 選択肢を選んで退避した自由記述は送られないので薄く出す。戻すのは押した時だけ (Tab で通り過ぎただけで答えを変えない) -->
+          <!-- bind:value turns the value into a number for type="number", so receive it as a string -->
+          <!-- Free text set aside by choosing an option is not sent, so show it faded. It comes back only when clicked (merely tabbing past does not change the answer) -->
           <input
             type={question.kind === 'number' ? 'number' : 'text'}
             class="min-w-0 flex-1 bg-[#141414] border border-[#333] rounded px-2 py-1 focus:outline-none focus:border-[#666] {setAside ? 'text-[#666]' : 'text-[#ddd]'}"
@@ -73,7 +73,7 @@
             onclick={() => restoreSetAsideText(drafts[index])}
             oninput={(event) => setText(question, drafts[index], event.currentTarget.value)}
             onkeydown={(event) => {
-              // WKWebView は変換を確定する Enter を isComposing: false (keyCode 229) で送る
+              // WKWebView sends the Enter that confirms a conversion with isComposing: false (keyCode 229)
               if (event.key === 'Enter' && !event.isComposing && event.keyCode !== 229) {
                 event.preventDefault();
                 submit();
@@ -86,7 +86,7 @@
     </div>
   {/each}
   {#if !item.decision}
-    <!-- 押し間違えないよう、Decline は左端・Submit は右端に離して置く -->
+    <!-- Place Decline at the left edge and Submit at the right edge, apart, to avoid mis-clicks -->
     <div class="mt-2 flex gap-2 justify-between">
       <button type="button" class="px-3 py-1 rounded bg-[#444] hover:bg-[#555] text-white" title="Decline" aria-label="Decline" onclick={() => onAnswer(null)}><ChatActionIcon name="decline" /></button>
       <button type="button" class="px-3 py-1 rounded bg-sky-700 hover:bg-sky-600 text-white disabled:opacity-40 disabled:hover:bg-sky-700" disabled={collectAnswers(item.questions, drafts) === null} title="Submit" aria-label="Submit" onclick={() => submit()}><ChatActionIcon name="confirm" /></button>

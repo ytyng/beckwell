@@ -69,8 +69,9 @@ impl Options {
     }
 }
 
-// フロントが開くタブ。message は入力欄に入れておく文字 (submit なら、エージェントの準備ができ次第送る文字)。
-// title / summary はタブに固定する名前と要約 (1 行にして上限で切るのはフロント。tab-bar.ts)
+// A tab for the frontend to open. message is the text to put in the input box (with submit, the
+// text to send as soon as the agent is ready). title / summary are the name and summary fixed to
+// the tab (making them one line and cutting at the limit is the frontend's job: tab-bar.ts)
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct TabRequest {
     pub target: String,
@@ -78,7 +79,7 @@ pub struct TabRequest {
     pub agent: Agent,
     pub message: Option<String>,
     pub submit: bool,
-    // Rust が通知を出すだけで、フロントは使わない
+    // Only Rust shows the notification; the frontend doesn't use it
     #[serde(skip)]
     pub notify: bool,
     pub cwd: Option<String>,
@@ -86,13 +87,14 @@ pub struct TabRequest {
     pub summary: Option<String>,
 }
 
-// フロントが受け取る前に届いた要求 (起動時の引数と、起動済みのインスタンスに渡された引数)
+// Requests that arrived before the frontend received them (the startup arguments, and arguments
+// passed to the already running instance)
 #[derive(Default)]
 pub struct CliState {
     pending: Mutex<Vec<TabRequest>>,
 }
 
-// args は argv[0] を含まない
+// args doesn't include argv[0]
 pub fn parse_args<I: IntoIterator<Item = String>>(args: I) -> Result<Options, String> {
     let mut options = Options::default();
     let mut args = args.into_iter();
@@ -101,7 +103,7 @@ pub fn parse_args<I: IntoIterator<Item = String>>(args: I) -> Result<Options, St
             Some((name, value)) if name.starts_with("--") => (name.to_string(), Some(value.to_string())),
             _ => (arg.clone(), None),
         };
-        // --submit=false を「送信する」と読まない
+        // Don't read --submit=false as "send"
         if inline_value.is_some() && matches!(name.as_str(), "--help" | "--license" | "--new-tab" | "--submit" | "--notify") {
             return Err(format!("{} does not take a value", name));
         }
@@ -151,14 +153,15 @@ fn parse_agent(value: &str) -> Result<Agent, String> {
     }
 }
 
-// 開くタブを決める。タブを開かない指定なら None。
-// targets は config.yaml の targets (ローカルを含まない)。設定を読めなくてもローカルは開けるよう、
-// ローカル以外を指定された時だけ読む
+// Decides the tab to open. None if told not to open a tab. targets are the targets in config.yaml
+// (not including local). So that local can open even if the config can't be read, it is read only
+// when something other than local is specified
 pub fn resolve_request(
     options: &Options,
     targets: impl FnOnce() -> Result<Vec<Target>, String>,
 ) -> Result<Option<TabRequest>, String> {
-    // cron などから使うので、送るものが無いまま空のタブを開いて成功したことにしない
+    // Used from cron and the like, so don't open an empty tab with nothing to send and call it a
+    // success
     if options.submit && options.message.as_deref().unwrap_or_default().trim().is_empty() {
         return Err("--submit requires a message (--preset-message or standard input)".to_string());
     }
@@ -210,7 +213,7 @@ pub fn resolve_request(
     }))
 }
 
-// スクリプトが空の変数を渡した時 (--title "$NAME") は、指定が無いものとして扱う
+// When a script passes an empty variable (--title "$NAME"), treat it as not specified
 fn non_blank(value: &Option<String>) -> Option<String> {
     value.clone().filter(|text| !text.trim().is_empty())
 }
@@ -219,8 +222,9 @@ fn configured_targets() -> Result<Vec<Target>, String> {
     crate::load_config().and_then(|config| target::build_targets(&config.targets))
 }
 
-// 起動したインスタンスが受け取った引数 (自分の起動時の引数、または 2 つ目のプロセスから渡されたもの)
-// からタブの要求を作る。クライアントが検証済みのはずなので、ここでの失敗はログに出して捨てる
+// Builds tab requests from the arguments the running instance received (its own startup arguments,
+// or ones passed from a second process). The client should have validated them already, so failures
+// here are logged and dropped
 pub fn request_from_args(args: Vec<String>, caller_cwd: Option<&str>) -> Option<TabRequest> {
     let resolved = parse_args(args).and_then(|mut options| {
         if options.target.as_deref().unwrap_or(target::LOCAL_TARGET) == target::LOCAL_TARGET {
@@ -240,19 +244,19 @@ pub fn request_from_args(args: Vec<String>, caller_cwd: Option<&str>) -> Option<
 pub fn push_request(app: &AppHandle, request: TabRequest) {
     let notification = request.notify.then(|| notify::notification_text(&request));
     app.state::<CliState>().pending.lock().unwrap().push(request);
-    // 要求を積んでから出す (通知の不調でタブを失わない)
+    // Queue the request before showing it (so a notification problem doesn't lose the tab)
     if let Some((title, body)) = notification {
         notify::show(app, &title, &body);
     }
 }
 
-// 2 つ目のプロセスが起動された時 (single-instance のコールバック)
+// When a second process is started (the single-instance callback)
 pub fn handle_second_instance(app: &AppHandle, args: Vec<String>, cwd: &str) {
     if let Some(request) = request_from_args(args.into_iter().skip(1).collect(), Some(cwd)) {
         push_request(app, request);
         let _ = app.emit("cli_request", ());
     }
-    // 閉じるボタンや Cmd+W で隠したアプリも出す
+    // Also show an app hidden with the close button or Cmd+W
     #[cfg(target_os = "macos")]
     let _ = app.show();
     if let Some(window) = app.get_webview_window("main") {
@@ -267,9 +271,9 @@ pub fn take_cli_requests(state: tauri::State<'_, CliState>) -> Vec<TabRequest> {
     std::mem::take(&mut *state.pending.lock().unwrap())
 }
 
-// /usr/local/bin の symlink のように、symlink 経由で実行された時はコマンドラインから使われている。
-// .app の実行ファイルをそのまま動かすと GUI がターミナルにぶら下がる (閉じると落ちる) ので、
-// その時は引数を整えて LaunchServices (open) に起動させる
+// When run through a symlink, such as one in /usr/local/bin, it is being used from the command
+// line. Running the .app's executable directly leaves the GUI hanging off the terminal (closing it
+// kills the app), so in that case arrange the arguments and have LaunchServices (open) start it
 pub fn invoked_via_symlink() -> bool {
     std::env::current_exe()
         .and_then(|path| path.symlink_metadata())
@@ -304,7 +308,7 @@ pub fn print_license() -> i32 {
     }
 }
 
-// 終了コードを返す
+// Returns the exit code
 pub fn run_client() -> i32 {
     match client_main() {
         Ok(()) => 0,
@@ -321,7 +325,8 @@ fn client_main() -> Result<(), String> {
         println!("{}", USAGE);
         return Ok(());
     }
-    // 起動済みのインスタンスには引数しか渡らないので、標準入力はここで読んで引数にする
+    // The running instance only receives arguments, so standard input is read here and turned into
+    // arguments
     if options.reads_stdin() && stdin_is_pipe_or_file() {
         let mut text = String::new();
         std::io::stdin()
@@ -340,8 +345,8 @@ fn client_main() -> Result<(), String> {
     launch_app(&request.map(|r| request_args(&r)).unwrap_or_default())
 }
 
-// 端末やソケットの標準入力は読まない。ほかのプログラムから起動されると、閉じられないソケットが
-// 標準入力に付いていることがあり、読むと終わらない
+// Standard input from a terminal or socket is not read. When started from another program, a socket
+// that is never closed may be attached to standard input, and reading it never ends
 #[cfg(unix)]
 fn stdin_is_pipe_or_file() -> bool {
     use std::os::fd::AsFd;
@@ -360,7 +365,8 @@ fn stdin_is_pipe_or_file() -> bool {
     false
 }
 
-// 検証済みの要求を、起動するアプリに渡す引数にする。値は `=` でつなぐ (- で始まるメッセージを値として読ませるため)
+// Turns a validated request into arguments for the app being started. Values are joined with `=`
+// (so a message starting with - is read as a value)
 fn request_args(request: &TabRequest) -> Vec<String> {
     let mut args = vec![
         "--new-tab".to_string(),
@@ -411,7 +417,8 @@ fn launch_app(args: &[String]) -> Result<(), String> {
         .map_err(|e| format!("Failed to locate the application: {}", e))?;
 
     let Some(bundle) = app_bundle(&executable) else {
-        // 開発中のビルド (.app の外)。起動済みなら single-instance が引数を渡して終わる
+        // A development build (outside a .app). If already running, single-instance passes the
+        // arguments and it ends
         Command::new(&executable)
             .args(args)
             .stdin(Stdio::null())
@@ -423,8 +430,9 @@ fn launch_app(args: &[String]) -> Result<(), String> {
     };
 
     let mut command = Command::new("/usr/bin/open");
-    // 引数を渡す時は -n で新しいプロセスを起動させる。起動済みのアプリに open は引数を渡さず、
-    // 前面に出すだけなので。新しいプロセスは single-instance が引数を渡して終わる
+    // When passing arguments, start a new process with -n. open doesn't pass arguments to an
+    // already running app and only brings it to the front. The new process ends after
+    // single-instance passes the arguments
     if !args.is_empty() {
         command.arg("-n");
     }
@@ -432,7 +440,8 @@ fn launch_app(args: &[String]) -> Result<(), String> {
     if !args.is_empty() {
         command.arg("--args").args(args);
     }
-    // メッセージも名前も要約も引数で渡すので、引数の長さの上限 (macOS は 1MB) を超えると起動できない
+    // The message, name and summary are all passed as arguments, so it can't start if they exceed
+    // the argument length limit (1MB on macOS)
     let status = command.status().map_err(|e| match e.kind() {
         std::io::ErrorKind::ArgumentListTooLong => "The message, title and summary are too long (about 1 MB in total at most)".to_string(),
         _ => format!("Failed to run open: {}", e),
@@ -443,7 +452,7 @@ fn launch_app(args: &[String]) -> Result<(), String> {
     Ok(())
 }
 
-// <名前>.app/Contents/MacOS/<実行ファイル> の <名前>.app
+// The <name>.app in <name>.app/Contents/MacOS/<executable>
 fn app_bundle(executable: &Path) -> Option<PathBuf> {
     let macos = executable.parent()?;
     let contents = macos.parent()?;
@@ -454,14 +463,15 @@ fn app_bundle(executable: &Path) -> Option<PathBuf> {
     is_bundle.then(|| bundle.to_path_buf())
 }
 
-// メニューの Install beckwell CLI。/usr/local/bin は root の持ち物のことが多いので、
-// 書けなければ管理者のパスワードを尋ねて作る
+// Install beckwell CLI in the menu. /usr/local/bin is often owned by root, so if it isn't writable,
+// ask for the administrator password and create it
 pub fn install_cli() -> Result<String, String> {
     let executable = std::env::current_exe()
         .and_then(|path| path.canonicalize())
         .map_err(|e| format!("Failed to locate the application: {}", e))?;
     let link = Path::new(CLI_LINK_PATH);
-    // 別のものを上書きしない (symlink なら、以前に作ったものとして張り替える)
+    // Don't overwrite something else (if it is a symlink, treat it as one we made before and
+    // replace it)
     if let Ok(metadata) = link.symlink_metadata() {
         if !metadata.file_type().is_symlink() {
             return Err(format!("{} already exists and is not a symlink.", CLI_LINK_PATH));
@@ -563,13 +573,13 @@ mod tests {
 
     #[test]
     fn parse_args_keeps_message_text_as_is() {
-        // Arrange: `=` を含む値、- で始まる値、改行を含む値
+        // Arrange: a value containing `=`, a value starting with -, a value containing a newline
         let input = args(&["--preset-message=a=b\n--target=x", "-p", "-t"]);
 
         // Act
         let options = parse_args(input).unwrap();
 
-        // Assert: 後の -p の値として "-t" が読まれ、--new-tab にはならない
+        // Assert: "-t" is read as the value of the later -p and doesn't become --new-tab
         assert_eq!(options.message.as_deref(), Some("-t"));
         assert!(!options.new_tab);
         assert_eq!(options.target, None);
@@ -621,7 +631,7 @@ mod tests {
 
     #[test]
     fn resolve_request_defaults_to_local_claude_chat() {
-        // Arrange: 設定が読めなくても、ローカルは開ける
+        // Arrange: local can open even if the config can't be read
         let options = parse_args(args(&["-t"])).unwrap();
 
         // Act
@@ -656,7 +666,7 @@ mod tests {
         assert!(resolve(&["-t", "--target", "york", "--mode", "terminal", "--agent", "shell"]).is_ok());
         assert!(resolve(&["-p", "hi", "--target", "york"]).is_ok());
         assert!(resolve(&["--new-tab", ".", "--target", "york"]).is_err());
-        // 設定が読めない時、ローカル以外はその理由で失敗する
+        // When the config can't be read, anything other than local fails for that reason
         let broken = resolve_request(&parse_args(args(&["-t", "--target", "york"])).unwrap(), || {
             Err("broken config.yaml".to_string())
         });
@@ -665,7 +675,8 @@ mod tests {
 
     #[test]
     fn request_args_round_trip_through_parse_args() {
-        // Arrange: 起動するアプリに渡す引数は、受け取った側で同じ要求に戻る
+        // Arrange: the arguments passed to the app being started turn back into the same request on
+        // the receiving side
         let request = TabRequest {
             target: "york".to_string(),
             mode: TabMode::Terminal,
@@ -691,7 +702,7 @@ mod tests {
         // Arrange
         let options = parse_args(args(&["-s", "-p", "run the daily task", "--agent", "codex"])).unwrap();
 
-        // Act: クライアントが作った引数を、起動したアプリが読み直す
+        // Act: the started app re-reads the arguments the client built
         let request = resolve_request(&options, || Ok(vec![])).unwrap().unwrap();
         let forwarded = parse_args(request_args(&request)).unwrap();
         let received = resolve_request(&forwarded, || Ok(vec![])).unwrap().unwrap();
@@ -720,7 +731,8 @@ mod tests {
 
     #[test]
     fn title_and_summary_reach_the_tab_request() {
-        // Arrange: 値は 1 つ後ろの引数でも `=` の後ろでも渡せる。- で始まる値も値として読む
+        // Arrange: a value can be passed in the next argument or after `=`. A value starting with -
+        // is also read as a value
         let options = parse_args(args(&["-t", "--title", "-daily-", "--summary=Runs the daily report"])).unwrap();
 
         // Act
@@ -746,7 +758,8 @@ mod tests {
 
     #[test]
     fn title_and_summary_alone_open_no_tab() {
-        // Arrange: --target などと同じく、タブを開く指定 (-t / -p / DIRECTORY) が要る
+        // Arrange: like --target and the others, it needs something that opens a tab (-t / -p /
+        // DIRECTORY)
         let options = parse_args(args(&["--title", "daily", "--summary", "report"])).unwrap();
 
         // Act
@@ -769,7 +782,7 @@ mod tests {
         assert!(resolve(&["-t", "--notify"]).unwrap().notify);
         assert_eq!(resolve(&["--notify"]), None);
         assert!(parse_args(args(&["--notify"])).unwrap().has_tab_spec());
-        // 標準入力のメッセージと組み合わせられる
+        // Can be combined with a message on standard input
         assert!(parse_args(args(&["--notify", "--submit"])).unwrap().reads_stdin());
     }
 
@@ -795,7 +808,7 @@ mod tests {
 
     #[test]
     fn second_instance_resolves_relative_path_from_caller() {
-        // Arrange: アプリと呼び出し元の cwd が違う
+        // Arrange: the app's and the caller's cwd differ
         let base = target::plain_path(std::env::temp_dir().canonicalize().unwrap());
 
         // Act
@@ -826,14 +839,14 @@ mod tests {
 
     #[test]
     fn install_script_quotes_paths_for_applescript_and_sh() {
-        // Arrange: パスに空白と引用符がある
+        // Arrange: the path contains whitespace and quotes
         let executable = Path::new("/Applications/My \"Agent\" Chat's.app/Contents/MacOS/beckwell");
 
         // Act
         let script = install_script(executable);
         let escaped = applescript_escape(&script);
 
-        // Assert: AppleScript の文字列の中で、" と \ がそのまま終端や逃がしとして読まれない
+        // Assert: inside the AppleScript string, " and \ are not read as a terminator or escape
         assert_eq!(
             script,
             "mkdir -p '/usr/local/bin' && ln -sfn '/Applications/My \"Agent\" Chat'\\''s.app/Contents/MacOS/beckwell' '/usr/local/bin/beckwell'"

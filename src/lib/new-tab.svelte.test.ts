@@ -19,7 +19,7 @@ async function mountNewTab() {
   flushSync();
   const button = (label: string) =>
     Array.from(target.querySelectorAll('button')).find((b) => b.firstChild?.textContent === label) as HTMLButtonElement;
-  // 接続先の一覧は onMount で非同期に読む。読み終えると Open が押せるようになる
+  // The target list is read asynchronously in onMount. Once it has been read, Open can be pressed
   await vi.waitFor(() => {
     flushSync();
     expect(button('nereid')).toBeDefined();
@@ -38,15 +38,15 @@ describe('NewTab.svelte', () => {
     // Arrange
     const { component, badge, choose } = await mountNewTab();
 
-    // Assert: 既定のローカルには印が無い
+    // Assert: the default local target has no mark
     expect(badge('Claude')).toBeNull();
     expect(badge('Codex')).toBeNull();
 
-    // Act / Assert: 権限確認を飛ばす接続先では、起動できるエージェントだけに印が付く
+    // Act / Assert: on a target that skips permission prompts, only the agents that can be launched get the mark
     choose('nereid');
     expect(badge('Claude')).toBe('Yolo');
     expect(badge('Codex')).toBe('Yolo');
-    // OpenCode は自分の設定に従うので、skipPermissions が効かない
+    // OpenCode follows its own settings, so skipPermissions has no effect
     expect(badge('OpenCode')).toBeNull();
     expect(badge('Shell')).toBeNull();
 
@@ -63,21 +63,21 @@ describe('NewTab.svelte', () => {
     // Arrange
     const { component, button, choose } = await mountNewTab();
 
-    // Act / Assert: ローカルでは選べない
+    // Act / Assert: cannot be chosen on local
     expect(button('Persistent').disabled).toBe(true);
 
-    // Act / Assert: ssh の接続先のチャットの Claude で選べる
+    // Act / Assert: can be chosen for Claude in chat on an ssh target
     choose('nereid');
     expect(button('Persistent').disabled).toBe(false);
     choose('Persistent');
     expect(button('Persistent').className).toContain('border-[#b8862f]');
 
-    // Act / Assert: Codex に替えると外れ、選べなくなる
+    // Act / Assert: switching to Codex clears it and it can no longer be chosen
     choose('Codex');
     expect(button('Persistent').disabled).toBe(true);
     expect(button('Normal').className).toContain('border-[#b8862f]');
 
-    // Act / Assert: Kubernetes の接続先でも選べない
+    // Act / Assert: cannot be chosen on a Kubernetes target either
     choose('york');
     choose('Claude');
     expect(button('Persistent').disabled).toBe(true);

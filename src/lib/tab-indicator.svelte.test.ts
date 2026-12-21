@@ -4,7 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import Page from '../routes/+page.svelte';
 import ChatTab from './ChatTab.svelte';
 
-// エージェントの出力からタブバーの丸までを、Tauri の IPC と ACE をモックして通す
+// Run from the agent's output through to the tab bar dot, mocking Tauri's IPC and ACE
 
 const ipc = vi.hoisted(() => ({
   listeners: new Map<string, Set<(event: { payload: unknown }) => void>>(),
@@ -102,7 +102,7 @@ const askPermission = () => line({ type: 'control_request', request_id: 'p', req
 const exit = () => emit('agent_exit', { id: 1, code: 1 });
 const find = (selector: string) => target.querySelector(selector);
 
-/** チャットタブだけを出し、最後に知らせた状態を返す関数を返す */
+/** Show only a chat tab, and return a function that returns the last reported state */
 function mountChat(extra: Record<string, unknown> = {}) {
   let state: string | undefined;
   const props = {
@@ -159,7 +159,7 @@ describe('tab reorder', () => {
     bar.getBoundingClientRect = () => box(0, 400);
     first.getBoundingClientRect = () => box(0, 100);
     second.getBoundingClientRect = () => box(100, 100);
-    // タブの中身 (チャットタブと新規タブの画面) の DOM は、並べ替えても動かさない (動くと WebKit がフォーカスとスクロール位置を捨てる)
+    // The DOM of tab contents (chat tab and new tab screen) does not move when reordering (if it moves, WebKit drops the focus and scroll position)
     const contentOrder = () => Array.from(find('[data-annotate="tab-content"]')!.children);
     const contentBefore = contentOrder();
     bar.setPointerCapture = () => {};
@@ -307,7 +307,7 @@ describe('tab reorder saving', () => {
     await vi.waitFor(() => expect(find('[data-tab-id]')).toBeTruthy());
     emit('menu_action', 'new_tab');
     await vi.waitFor(() => expect(target.querySelectorAll('[data-tab-id]').length).toBe(2));
-    // 開いた時に予約された保存 (1 秒後) を済ませてから並べ替える
+    // Let the save scheduled on open (1 second later) finish before reordering
     await new Promise((resolve) => setTimeout(resolve, 1_200));
     const savedBefore = ipc.saved.length;
     const [first, second] = Array.from(target.querySelectorAll<HTMLElement>('[data-tab-id]'));

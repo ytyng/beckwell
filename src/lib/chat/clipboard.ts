@@ -1,6 +1,6 @@
-// クリップボードへの書き込み。navigator.clipboard が拒まれた時は execCommand('copy') を試す。
-// エンジンの copy.ts にも同じ処理があるが export されていない (エンジンは Astragal などと共有しているので、
-// この機能のためだけに口を足さない)
+// Writing to the clipboard. If navigator.clipboard is refused, try execCommand('copy').
+// The engine's copy.ts has the same logic but does not export it (the engine is shared with Astragal and others, so
+// we do not add an entry point just for this feature)
 
 export async function writeClipboard(text: string): Promise<void> {
   if (navigator.clipboard?.writeText) {
@@ -8,7 +8,7 @@ export async function writeClipboard(text: string): Promise<void> {
       await navigator.clipboard.writeText(text);
       return;
     } catch {
-      // 権限などで拒まれた時は、下の古い方法を試す
+      // If refused (for example by permissions), try the older method below
     }
   }
   const textarea = document.createElement('textarea');

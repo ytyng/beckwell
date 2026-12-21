@@ -1,16 +1,16 @@
-// タブ名と要約 (tab-summary.ts) を、セッション ID ごとに覚えたもの。Rust の session_summaries.rs が
-// session-summaries.json に読み書きする。続きから始めるセッションの一覧で、記録の題の代わりに出す
+// Tab names and summaries (tab-summary.ts) remembered per session ID. Rust's session_summaries.rs
+// reads and writes them in session-summaries.json. Shown instead of the record's title in the list of sessions to resume
 export type SavedSessionSummary = { title: string; summary: string; updatedAt: number };
 export type SavedSessionSummaries = ReadonlyMap<string, SavedSessionSummary>;
 
-// session_summaries_load の結果。キーは接続先が付けた ID なので、オブジェクトのまま引かずに Map にする
+// The result of session_summaries_load. The keys are IDs chosen by the connection target, so build a Map instead of indexing the object
 export function toSavedSessionSummaries(record: Record<string, SavedSessionSummary> | null | undefined): Map<string, SavedSessionSummary> {
   return new Map(Object.entries(record ?? {}));
 }
 
-// 1 件を差し替えた新しい Map (ページの $state.raw に入れ直して一覧を描き直す)。名前が空なら前の名前を残す (Rust と同じ)。
-// replaceTitle は、空の名前でもそのまま書く (利用者がタブに付けた名前を外した時。CYBERNEURA-DEV-1512)。
-// 名前も要約も空になったら消す (Rust の session_summary_save の replaceTitle と同じ)
+// A new Map with one entry replaced (put back into the page's $state.raw to redraw the list). If the name is empty, keep the previous name (same as Rust).
+// With replaceTitle, an empty name is written as-is (when the user removed the name given to the tab; CYBERNEURA-DEV-1512).
+// Remove the entry when both the name and the summary are empty (same as replaceTitle in Rust's session_summary_save)
 export function withSavedSessionSummary(
   summaries: SavedSessionSummaries,
   id: string,
@@ -29,16 +29,16 @@ export function withSavedSessionSummary(
   return next;
 }
 
-// 起動時に読み込んだ記録に、読み込みが届く前に覚えたものを重ねる (覚えた側が新しい)。覚えた側の名前が空なら
-// 読み込んだ名前を残す: 要約だけを指定したタブは空の名前で保存し、Rust は前の名前を残すので、ファイルの中身と揃える
+// Overlay what was remembered before the load arrived onto the record loaded at launch (the remembered side is newer). If the remembered name is empty,
+// keep the loaded name: a tab that specified only the summary saves with an empty name and Rust keeps the previous name, so this matches the file's contents
 export function mergeLoadedSessionSummaries(loaded: SavedSessionSummaries, remembered: SavedSessionSummaries): Map<string, SavedSessionSummary> {
   const merged = new Map(loaded);
   for (const [id, entry] of remembered) merged.set(id, entry.title ? entry : { ...entry, title: loaded.get(id)?.title ?? '' });
   return merged;
 }
 
-// LLM が作った名前と要約のうち、利用者が指定したもの (タブに付けた名前、コマンドラインの --title / --summary) がある方を
-// それに替える。利用者が指定したタブは、続きから始めるセッションの一覧にもその名前と要約を出す
+// Of the name and summary made by the LLM, replace each one the user specified (the name given to the tab, --title / --summary on the command line)
+// with the user's value. A tab the user specified also shows that name and summary in the list of sessions to resume
 export function preferUserNaming<T extends { title?: string; summary: string }>(result: T, user: { userTitle?: string; userSummary?: string }): T {
   return { ...result, title: user.userTitle ?? result.title, summary: user.userSummary ?? result.summary };
 }

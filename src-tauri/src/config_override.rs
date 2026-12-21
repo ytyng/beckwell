@@ -1,19 +1,21 @@
-//! `config_override_command` (CYBERNEURA-DEV-1302)。
+//! `config_override_command` (CYBERNEURA-DEV-1302).
 //!
-//! config.yaml のトップレベルに `config_override_command: <コマンド>` を書くと、そのコマンドを
-//! 実行し、stdout の YAML を config.yaml へ再帰的にマージする (取得側が優先。マッピング同士は
-//! 中へ入って混ぜ、それ以外は丸ごと置き換える)。API キー (`tabSummary.apiKey`) 等を 1Password に
-//! 置いたまま、config.yaml に平文を書かずに済ませるための仕組みで、Astragal / QuickLLM と同じ挙動:
+//! Writing `config_override_command: <command>` at the top level of config.yaml runs that command
+//! and recursively merges the YAML on its stdout into config.yaml (the fetched side wins; mappings
+//! are merged by going inside, anything else is replaced whole). It is a way to keep API keys
+//! (`tabSummary.apiKey`) and the like in 1Password without writing them in plain text in
+//! config.yaml, and it behaves the same as Astragal / QuickLLM:
 //!
-//! - シェルを介さない (shlex で argv に分解する。パイプ・リダイレクト・変数展開は無い)
-//! - 60 秒でタイムアウトし、子プロセスを残さない
-//! - GUI 起動時の最小の PATH に Homebrew の定番パスを補う
-//! - 取得した YAML に `config_override_command` があっても再帰取得はしない
+//! - No shell in between (split into argv with shlex; no pipes, redirects or variable expansion)
+//! - Times out after 60 seconds and leaves no child processes behind
+//! - Adds Homebrew's usual paths to the minimal PATH of a GUI launch
+//! - Even if the fetched YAML contains `config_override_command`, it is not fetched recursively
 //!
-//! 1Password は数秒かかり Touch ID も求めるので、結果はキャッシュする。ローカルの config.yaml の
-//! 更新時刻が変わるか、Settings 画面で保存した時 (`invalidate`) に読み直す。失敗は 60 秒だけ
-//! キャッシュする (連続でダイアログを出さないため)。取得に失敗した時はローカルの設定だけで動く
-//! (エラーは `last_error` で Settings 画面に出す)。
+//! 1Password takes a few seconds and also asks for Touch ID, so the result is cached. It is re-read
+//! when the modification time of the local config.yaml changes or when saving in the Settings
+//! screen (`invalidate`). Failures are cached for only 60 seconds (so dialogs don't come up back to
+//! back). When the fetch fails it runs with the local settings only (the error is shown in the
+//! Settings screen through `last_error`).
 
 use std::io::Read;
 use std::path::Path;
@@ -28,13 +30,13 @@ pub const CONFIG_OVERRIDE_COMMAND_KEY: &str = "config_override_command";
 
 const OVERRIDE_COMMAND_TIMEOUT: Duration = Duration::from_secs(60);
 
-/// 失敗をキャッシュしておく時間
+/// How long a failure stays cached
 const FAILURE_RETRY_INTERVAL: Duration = Duration::from_secs(60);
 
-/// stderr をエラーに載せる上限 (文字数)
+/// The limit (in characters) of stderr included in an error
 const STDERR_MAX_CHARS: usize = 500;
 
-/// 取得した YAML。値を与えたキーは `leaf_paths(&overrides)` で引く。
+/// The fetched YAML. The keys it gives values to are found with `leaf_paths(&overrides)`.
 #[derive(Clone)]
 pub struct Fetched {
     pub overrides: Mapping,
@@ -50,9 +52,10 @@ struct CacheEntry {
 
 static CACHE: Mutex<Option<CacheEntry>> = Mutex::new(None);
 
-/// キャッシュの世代。Settings 画面で保存したら進める。キャッシュのロックはコマンドの実行中
-/// ずっと握られているので、ロックを取って捨てる方式だと、コマンドが認証待ちの間は保存が
-/// 返らなくなる。世代なら待たずに無効にできる。
+/// The cache generation. Advanced when saving in the Settings screen. The cache lock is held for
+/// the whole time the command runs, so with an approach that takes the lock and drops it, saving
+/// wouldn't return while the command waits for authentication. A generation can invalidate without
+/// waiting.
 static GENERATION: AtomicU64 = AtomicU64::new(0);
 
 pub fn invalidate() {
@@ -70,14 +73,14 @@ fn entry_is_fresh(entry: &CacheEntry, command: &str, path: &Path) -> bool {
         && (entry.result.is_ok() || entry.loaded_at.elapsed() < FAILURE_RETRY_INTERVAL)
 }
 
-/// `command` を (キャッシュが古ければ) 実行して取得 YAML を返す。`path` はローカルの
-/// config.yaml (更新時刻でキャッシュを無効にするため)。
+/// Runs `command` (if the cache is stale) and returns the fetched YAML. `path` is the local
+/// config.yaml (to invalidate the cache by modification time).
 pub fn fetch(command: &str, path: &Path) -> Result<Fetched, String> {
     fetch_with(command, path, false)
 }
 
-/// Settings 画面の Load / Retry 用。キャッシュ済みの失敗 (60 秒) は使わずに実行し直す
-/// (1Password を解除した直後に再試行できるように)。成功のキャッシュはそのまま使う。
+/// For Load / Retry in the Settings screen. Runs again without using a cached failure (60 seconds)
+/// (so it can be retried right after unlocking 1Password). A cached success is used as is.
 pub fn fetch_retrying_failure(command: &str, path: &Path) -> Result<Fetched, String> {
     fetch_with(command, path, true)
 }
@@ -89,7 +92,8 @@ fn fetch_with(command: &str, path: &Path, retry_failure: bool) -> Result<Fetched
             return entry.result.clone();
         }
     }
-    // 実行の前に控える (実行中に保存されたら、この結果は次から使わない)
+    // Note it before running (if a save happens while running, this result is not used from then
+    // on)
     let generation = GENERATION.load(Ordering::SeqCst);
     let mtime = local_mtime(path);
     let result = run_override_command(command, OVERRIDE_COMMAND_TIMEOUT).and_then(|yaml| {
@@ -106,8 +110,8 @@ fn fetch_with(command: &str, path: &Path, retry_failure: bool) -> Result<Fetched
     result
 }
 
-/// コマンドを実行も待機もせず、今のキャッシュだけを見る。
-/// None = まだ読み込んでいない / 読み込み中 / 古い。
+/// Looks only at the current cache, without running or waiting for the command. None = not loaded
+/// yet / loading / stale.
 pub fn cached(command: &str, path: &Path) -> Option<Result<Fetched, String>> {
     let cache = CACHE.try_lock().ok()?;
     cache
@@ -116,9 +120,9 @@ pub fn cached(command: &str, path: &Path) -> Option<Result<Fetched, String>> {
         .map(|entry| entry.result.clone())
 }
 
-/// トップレベルの `config_override_command` (未設定なら None)。
-/// キーがあるのに文字列でない・空の時はエラー (黙って無視すると、上書きが効かないまま
-/// ローカルの設定で動いていることに気付けない)。
+/// The top-level `config_override_command` (None if not set). An error if the key exists but is not
+/// a string or is empty (silently ignoring it would hide that it's running on the local settings
+/// without the override taking effect).
 pub fn override_command(doc: &Mapping) -> Result<Option<String>, String> {
     let Some(value) = doc.get(CONFIG_OVERRIDE_COMMAND_KEY) else {
         return Ok(None);
@@ -137,14 +141,14 @@ pub fn parse_mapping(text: &str, source: &str) -> Result<Mapping, String> {
     let value: Value = serde_yaml::from_str(text)
         .map_err(|e| format!("Failed to parse YAML from {source}: {e}"))?;
     match value {
-        // 全行コメント / 空は「何も無い」として扱う
+        // All-comment / empty is treated as "nothing"
         Value::Null => Ok(Mapping::new()),
         Value::Mapping(mapping) => Ok(mapping),
         _ => Err(format!("{source} is not a YAML mapping")),
     }
 }
 
-/// 取得 YAML (over) をローカル設定 (base) へ再帰的にマージする。over 側が優先。
+/// Recursively merges the fetched YAML (over) into the local settings (base). The over side wins.
 pub fn merge_mapping(base: &mut Mapping, over: &Mapping) {
     for (key, over_value) in over {
         match (base.get_mut(key), over_value) {
@@ -158,7 +162,7 @@ pub fn merge_mapping(base: &mut Mapping, over: &Mapping) {
     }
 }
 
-/// mapping の葉のキーをドット区切りで並べる。`config_override_command` は数えない。
+/// Lists the leaf keys of a mapping, dot-separated. `config_override_command` is not counted.
 pub fn leaf_paths(doc: &Mapping) -> Vec<String> {
     fn walk(map: &Mapping, prefix: &str, out: &mut Vec<String>) {
         for (key, value) in map {
@@ -187,8 +191,8 @@ pub fn leaf_paths(doc: &Mapping) -> Vec<String> {
     out
 }
 
-/// コマンドをシェルを介さず実行して stdout を返す。エラーにはコマンドと stderr を載せ、
-/// stdout (たいてい秘密) は載せない。
+/// Runs the command without a shell and returns stdout. Errors include the command and stderr but
+/// not stdout (usually secret).
 pub fn run_override_command(command: &str, timeout: Duration) -> Result<String, String> {
     let argv = shlex::split(command).ok_or_else(|| {
         format!("Failed to parse {CONFIG_OVERRIDE_COMMAND_KEY} (unbalanced quotes?): {command}")
@@ -200,13 +204,15 @@ pub fn run_override_command(command: &str, timeout: Duration) -> Result<String, 
     let mut cmd = Command::new(program);
     crate::target::hide_console(&mut cmd);
     cmd.args(args)
-        // Finder / Dock から起動した GUI の PATH は最小構成で、Homebrew の op 等が見つからない
+        // A GUI launched from Finder / Dock has a minimal PATH, and Homebrew's op and the like
+        // aren't found
         .env("PATH", supplemented_path())
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
-    // 専用のプロセスグループで起動する。タイムアウトした時にコマンドが起動した孫までまとめて
-    // 止めるため (子だけ止めても、パイプを継いだ孫が残ると読み取りのスレッドも終わらない)
+    // Start it in its own process group, so that on timeout the grandchildren the command started
+    // are stopped together (stopping only the child leaves grandchildren that inherited the pipe,
+    // and the reading thread doesn't end either)
     #[cfg(unix)]
     {
         use std::os::unix::process::CommandExt;
@@ -216,7 +222,7 @@ pub fn run_override_command(command: &str, timeout: Duration) -> Result<String, 
         .spawn()
         .map_err(|e| format!("Failed to run {CONFIG_OVERRIDE_COMMAND_KEY}: {command}: {e}"))?;
 
-    // パイプが埋まって子がブロックしないよう、待つ前から読み出しておく
+    // Start reading before waiting, so the child doesn't block on a full pipe
     let mut stdout_pipe = child.stdout.take();
     let mut stderr_pipe = child.stderr.take();
     let (stdout_tx, stdout_rx) = std::sync::mpsc::channel();
@@ -234,7 +240,8 @@ pub fn run_override_command(command: &str, timeout: Duration) -> Result<String, 
             Ok(Some(status)) => break status,
             Ok(None) => {
                 if Instant::now() >= deadline {
-                    // 認証待ちでハングした子を残すと、読み込みのたびに増える。孫も止める
+                    // Leaving a child hung waiting for authentication would add one on every load.
+                    // Stop the grandchildren too
                     kill_group(&mut child);
                     let _ = child.wait();
                     return Err(format!(
@@ -249,11 +256,12 @@ pub fn run_override_command(command: &str, timeout: Duration) -> Result<String, 
         }
     };
 
-    // 読み切りも締め切りの内側で待つ。子が stdout を継いだ孫を残して先に終了すると、
-    // パイプが開いたままで永久に返らない
+    // Wait for reading to finish within the deadline too. If the child exits first leaving a
+    // grandchild that inherited stdout, the pipe stays open and it never returns
     let Ok(stdout) = stdout_rx.recv_timeout(deadline.saturating_duration_since(Instant::now()))
     else {
-        // 子は終わったが、パイプを継いだ孫が残っている。グループごと止める (読み取りのスレッドも終わる)
+        // The child ended, but a grandchild that inherited the pipe remains. Stop the whole group
+        // (the reading thread ends too)
         kill_group(&mut child);
         return Err(format!(
             "{CONFIG_OVERRIDE_COMMAND_KEY} timed out ({}s) while reading its output: {command} \
@@ -261,8 +269,9 @@ pub fn run_override_command(command: &str, timeout: Duration) -> Result<String, 
             timeout.as_secs()
         ));
     };
-    // stderr だけを継いだ孫が残っていると、ここで締め切りを過ぎる。その時もグループごと止める
-    // (stderr はエラーに載せるだけなので、読めなくても結果は stdout と終了コードで決める)
+    // If a grandchild that inherited only stderr remains, the deadline passes here. Stop the whole
+    // group in that case too (stderr only goes into the error, so even if it can't be read the
+    // result is decided by stdout and the exit code)
     let stderr = match stderr_rx.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
         Ok(bytes) => String::from_utf8_lossy(&bytes).into_owned(),
         Err(_) => {
@@ -278,7 +287,8 @@ pub fn run_override_command(command: &str, timeout: Duration) -> Result<String, 
             truncate_chars(stderr.trim(), STDERR_MAX_CHARS)
         ));
     }
-    // lossy に変換すると壊れたバイトが U+FFFD のまま YAML として通るので、読めない出力は受け取らない
+    // Converting lossily would let broken bytes pass as YAML as U+FFFD, so unreadable output is not
+    // accepted
     let stdout = String::from_utf8(stdout).map_err(|_| {
         format!("{CONFIG_OVERRIDE_COMMAND_KEY} produced output that is not valid UTF-8: {command}")
     })?;
@@ -290,8 +300,8 @@ pub fn run_override_command(command: &str, timeout: Duration) -> Result<String, 
     Ok(stdout)
 }
 
-/// 子のプロセスグループ (= 子とその子孫) に SIGKILL を送る。グループのリーダー (子) が
-/// 終わっていてもグループは残っているので、孫に届く。
+/// Sends SIGKILL to the child's process group (= the child and its descendants). The group remains
+/// even if its leader (the child) has ended, so it reaches the grandchildren.
 fn kill_group(child: &mut std::process::Child) {
     #[cfg(unix)]
     unsafe {
@@ -319,7 +329,8 @@ fn supplemented_path() -> String {
     supplement_path(&std::env::var("PATH").unwrap_or_default())
 }
 
-/// macOS の GUI アプリの PATH に Homebrew の定番パスを足す。Windows は区切りが `;` で、足すものも無い。
+/// Adds Homebrew's usual paths to the PATH of a macOS GUI app. On Windows the separator is `;` and
+/// there is nothing to add.
 fn supplement_path(base: &str) -> String {
     let mut path = base.to_string();
     if cfg!(windows) {
@@ -394,7 +405,8 @@ mod tests {
         );
         let err = run_override_command("/bin/sleep 5", Duration::from_millis(200)).unwrap_err();
         assert!(err.contains("timed out"), "{err}");
-        // 子が先に終わり、パイプを継いだ孫が残る: 締め切りで孫ごと止めて返る
+        // The child ends first and a grandchild that inherited the pipe remains: at the deadline,
+        // stop it along with the grandchild and return
         let started = Instant::now();
         let err = run_override_command(
             "/bin/sh -c '(sleep 30; echo late) & echo early'",
@@ -403,7 +415,8 @@ mod tests {
         .unwrap_err();
         assert!(err.contains("while reading its output"), "{err}");
         assert!(started.elapsed() < Duration::from_secs(5));
-        // stdout は閉じたが stderr を継いだ孫が残る: 締め切りで孫を止め、結果は stdout で決める
+        // stdout closed but a grandchild that inherited stderr remains: at the deadline, stop the
+        // grandchild; the result is decided by stdout
         let started = Instant::now();
         let out = run_override_command(
             "/bin/sh -c '(sleep 30 >/dev/null) & echo a: 1'",

@@ -1,14 +1,17 @@
-// Claude Code の sandbox の設定 (設定ファイルの sandbox.enabled) の読み書き。
-// 手元のファイルを直接読むので、ローカルの接続先だけが対象
+// Reads and writes Claude Code's sandbox setting (sandbox.enabled in the settings files). It reads
+// local files directly, so only local targets are covered
 //
-// 値の決まり方は Claude Code 自身に合わせる (実効値は `claude sandbox status` で確かめられる)。
-// Claude Code は設定をキーごとに重ねるので、強い順に見て、sandbox.enabled を持つ最初のファイルの値になる:
-//   1. リポジトリのルートの .claude/settings.local.json
-//   2. 作業ディレクトリ (claude を起動したディレクトリ) の .claude/settings.local.json
-//   3. 作業ディレクトリの .claude/settings.json
+// How the value is decided follows Claude Code itself (the effective value can be checked with
+// `claude sandbox status`).
+// Claude Code layers settings key by key, so looking from strongest down, the value is from the
+// first file that has sandbox.enabled:
+//   1. .claude/settings.local.json at the repository root
+//   2. .claude/settings.local.json in the working directory (the directory claude was started in)
+//   3. .claude/settings.json in the working directory
 //   4. ~/.claude/settings.json
-// ルートと作業ディレクトリの間のディレクトリと、ルートの .claude/settings.json は読まれない。
-// `/sandbox` での切り替えは 1 に書かれる。managed settings と `--settings` は見ていない
+// Directories between the root and the working directory, and .claude/settings.json at the root,
+// are not read. Toggling with `/sandbox` writes to 1. Managed settings and `--settings` are not
+// considered
 use std::path::{Path, PathBuf};
 
 const LOCAL_SETTINGS: &str = ".claude/settings.local.json";
@@ -17,9 +20,10 @@ const PROJECT_SETTINGS: &str = ".claude/settings.json";
 const SETTINGS_MAX_BYTES: u64 = 16 * 1024 * 1024;
 const GIT_METADATA_MAX_BYTES: u64 = 64 * 1024;
 
-// 通常のファイルを max_bytes まで読む。それ以外 (FIFO、ディレクトリ、大きすぎるファイル) は None。
-// 画面の表示のたびに、リポジトリの中のパスを読むのに使う。FIFO を普通に開くと書き手が来るまで止まるので、
-// 待たずに開いてから、開いたハンドルのファイルの種類を確かめる。symlink は辿る (Claude Code も symlink の設定を読む)
+// Reads a regular file up to max_bytes. Anything else (FIFO, directory, file too large) is None.
+// Used to read paths inside the repository every time the screen is shown. Opening a FIFO normally
+// blocks until a writer arrives, so open it without waiting and then check the file type of the
+// opened handle. Symlinks are followed (Claude Code also reads settings through symlinks)
 fn read_regular_file(path: &Path, max_bytes: u64) -> Option<String> {
     use std::io::Read;
 
@@ -39,34 +43,35 @@ fn read_regular_file(path: &Path, max_bytes: u64) -> Option<String> {
     (content.len() as u64 <= max_bytes).then_some(content)
 }
 
-// ファイルが無い・JSON として読めない・キーが無い時は None
+// None when the file is missing, can't be read as JSON, or has no key
 fn read_enabled(path: &Path) -> Option<bool> {
     let content = read_regular_file(path, SETTINGS_MAX_BYTES)?;
     let json: serde_json::Value = serde_json::from_str(&content).ok()?;
     json.get("sandbox")?.get("enabled")?.as_bool()
 }
 
-// `.git` ファイルや worktree の管理ファイルを読む
+// Reads a `.git` file or a worktree's administrative files
 fn read_git_metadata(path: &Path) -> Option<String> {
     read_regular_file(path, GIT_METADATA_MAX_BYTES)
 }
 
-// `.git` ファイルが指す先
+// Where a `.git` file points
 enum GitFile {
-    // linked worktree。値は本体のリポジトリのルート
+    // A linked worktree. The value is the root of the main repository
     Worktree(PathBuf),
-    // bare リポジトリの linked worktree。本体の側に作業ツリーが無い
+    // A linked worktree of a bare repository. The main side has no working tree
     BareWorktree,
-    // それ以外 (submodule、指す先が本物でないリンクなど)
+    // Anything else (a submodule, a link whose target is not genuine, and so on)
     Other,
 }
 
-// `.git` ファイルが linked worktree のものかを調べる。
-// submodule の `.git` ファイルは、指す先に commondir が無いので Other になる。
+// Checks whether a `.git` file belongs to a linked worktree. A submodule's `.git` file has no
+// commondir at its target, so it becomes Other.
 //
-// Claude Code と同じく、リンクが本物の時だけ worktree として扱う。管理ディレクトリが
-// <共通のディレクトリ>/worktrees/ の直下にあり、その gitdir が worktree の `.git` を指し返していること。
-// 確かめないと、`.git` ファイルを置くだけで、別のリポジトリの設定を読み書きさせられる
+// As in Claude Code, it is treated as a worktree only when the link is genuine: the administrative
+// directory is directly under <common directory>/worktrees/, and its gitdir points back to the
+// worktree's `.git`. Without this check, merely placing a `.git` file could make us read and write
+// another repository's settings
 fn inspect_git_file(dot_git_file: &Path) -> GitFile {
     let inspect = || {
         let content = read_git_metadata(dot_git_file)?;
@@ -90,11 +95,12 @@ fn inspect_git_file(dot_git_file: &Path) -> GitFile {
     inspect().unwrap_or(GitFile::Other)
 }
 
-// 作業ディレクトリから上へ辿り、最初に `.git` を持つディレクトリ。`.git` はファイル (submodule / worktree) でもよい。
-// worktree は本体のリポジトリに読み替える。bare リポジトリの worktree は、本体の側にルートが無いので、
-// 作業ディレクトリ自身にする (Claude Code も同じ。worktree のルートではない)。
-// `.git` が symlink の時は読み替えない (Claude Code も同じ。辿ると、他のリポジトリの worktree の `.git` への
-// リンクを置くだけで、そのリポジトリを指せる)
+// Walking up from the working directory, the first directory that has `.git`. `.git` may be a file
+// (submodule / worktree). A worktree is mapped to the main repository. For a worktree of a bare
+// repository, the main side has no root, so the working directory itself is used (same as Claude
+// Code; not the worktree's root). When `.git` is a symlink it is not mapped (same as Claude Code;
+// following it would let anyone point at another repository just by placing a link to that
+// repository's worktree `.git`)
 fn repository_root(directory: &Path) -> Option<PathBuf> {
     directory.ancestors().find_map(|d| {
         let dot_git = d.join(".git");
@@ -117,15 +123,17 @@ fn is_same_directory(a: &Path, b: &Path) -> bool {
     }
 }
 
-// symlink を解決した作業ディレクトリ。Claude Code は起動したディレクトリを実際のパスで扱うので、
-// 上へ辿る時も実際の親をたどる (symlink の置いてある側の親ではない)
+// The working directory with symlinks resolved. Claude Code handles the directory it was started in
+// by its real path, so walking up also follows the real parents (not the parents on the side where
+// the symlink is placed)
 fn physical(directory: &Path) -> PathBuf {
     directory.canonicalize().unwrap_or_else(|_| directory.to_path_buf())
 }
 
-// Claude Code が個人用の設定 (.claude/settings.local.json) を置くディレクトリ。`/sandbox` もここに書く。
-// git のリポジトリの中ならそのルート。git の管理外と、ホームディレクトリ自体がリポジトリのルートの時は、作業ディレクトリ。
-// directory は physical を通したもの
+// The directory where Claude Code places personal settings (.claude/settings.local.json).
+// `/sandbox` writes here too. Inside a git repository, its root. Outside git management, and when
+// the home directory itself is a repository root, the working directory. directory has gone through
+// physical
 fn local_settings_root(directory: &Path, home: &Path) -> PathBuf {
     match repository_root(directory) {
         Some(root) if !is_same_directory(&root, home) => root,
@@ -133,7 +141,7 @@ fn local_settings_root(directory: &Path, home: &Path) -> PathBuf {
     }
 }
 
-// sandbox が有効か。どこにも値が無ければ無効 (Claude Code の既定)
+// Whether the sandbox is enabled. Disabled if there is no value anywhere (Claude Code's default)
 fn status(directory: &Path, home: &Path) -> bool {
     let directory = physical(directory);
     [
@@ -149,17 +157,19 @@ fn status(directory: &Path, home: &Path) -> bool {
 
 static TEMPORARY_FILE_SEQUENCE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
-// path を content で置き換える。書いている途中のファイルを Claude Code に読ませないよう、別名で書いてから置き換える。
-// 別名のファイルは、必ず新しく作る。既にあるパスを開くと、そこに置かれた symlink を辿って別のファイルを上書きする。
+// Replaces path with content. To keep Claude Code from reading a half-written file, write under
+// another name and then replace. The file under the other name is always newly created. Opening an
+// existing path would follow a symlink placed there and overwrite another file.
 //
-// パーミッションは、元のファイルがあればそれを引き継ぐ (書いている間は自分だけが読める 0600 にしておく)。
-// 無ければ、普通にファイルを作った時と同じ (umask に従う) にする
+// Permissions are inherited from the original file if there is one (kept at 0600, readable only by
+// us, while writing). If there is none, they are the same as for a normally created file (following
+// umask)
 fn replace_file(path: &Path, content: &[u8]) -> std::io::Result<()> {
     use std::io::Write;
 
     let existing = match std::fs::metadata(path) {
-        // rename はディレクトリへの書き込み権限だけで通るので、読み取り専用にしてあるファイルも置き換えられてしまう。
-        // 直接書いた時と同じく断る
+        // rename only needs write permission on the directory, so even a file made read-only would
+        // get replaced. Refuse it, the same as when writing directly
         Ok(metadata) if metadata.permissions().readonly() => {
             return Err(std::io::Error::new(std::io::ErrorKind::PermissionDenied, "the file is read-only"));
         }
@@ -197,12 +207,14 @@ fn replace_file(path: &Path, content: &[u8]) -> std::io::Result<()> {
     result
 }
 
-// 個人用の設定に sandbox.enabled を書く。他のキーは残す。
-// 書く先は、値の決まり方の 1 (`/sandbox` と同じ)。作業ディレクトリの側 (2) に書いても、1 に値があれば負ける。
-// リポジトリのルートを共有する他のセッション (別のサブディレクトリ、worktree) にも効く。
+// Writes sandbox.enabled to the personal settings. Other keys are kept. The destination is 1 in how
+// the value is decided (same as `/sandbox`). Writing to the working directory side (2) would lose
+// to a value in 1. It also affects other sessions sharing the repository root (other
+// subdirectories, worktrees).
 //
-// `.claude` や設定ファイルが symlink の時は書かない。リンクの先がリポジトリの外にあると、
-// このディレクトリの sandbox を切り替えたつもりで、別の場所の設定を書き換えることになる
+// Nothing is written when `.claude` or the settings file is a symlink. If the link points outside
+// the repository, we would think we were toggling the sandbox for this directory while rewriting
+// settings somewhere else
 fn set_enabled(directory: &Path, home: &Path, enabled: bool) -> Result<PathBuf, String> {
     let path = local_settings_root(&physical(directory), home).join(LOCAL_SETTINGS);
     let claude_directory = path.parent().ok_or_else(|| format!("{} has no parent directory", path.display()))?;
@@ -237,17 +249,19 @@ fn set_enabled(directory: &Path, home: &Path, enabled: bool) -> Result<PathBuf, 
     Ok(path)
 }
 
-// 接続先がローカルの時の、作業ディレクトリ。cwd の解釈は agent_start と同じ
+// The working directory when the target is local. cwd is interpreted the same as in agent_start
 fn local_project_directory(target: Option<String>, cwd: Option<String>) -> Result<Option<PathBuf>, String> {
     let (target, _config) = super::resolve_target(target.as_deref())?;
-    // Claude Code の sandbox は macOS と Linux の機能で、Windows には無い。リモートと同じく対象外にする
+    // Claude Code's sandbox is a macOS and Linux feature that Windows doesn't have. Treat it as out
+    // of scope, like remote
     if !target.is_local() || cfg!(windows) {
         return Ok(None);
     }
     Ok(crate::agent_process::resolve_cwd(&target, cwd)?.map(PathBuf::from))
 }
 
-// sandbox が有効か。リモートの接続先 (設定ファイルを手元からは読めない) では None
+// Whether the sandbox is enabled. None for a remote target (its settings files can't be read from
+// here)
 #[tauri::command]
 pub async fn claude_sandbox_status(target: Option<String>, cwd: Option<String>) -> Result<Option<bool>, String> {
     let Some(project_directory) = local_project_directory(target, cwd)? else {
@@ -257,7 +271,8 @@ pub async fn claude_sandbox_status(target: Option<String>, cwd: Option<String>) 
     Ok(Some(status(&project_directory, &home)))
 }
 
-// その作業ディレクトリの sandbox を有効 / 無効にする (同じリポジトリの他のセッションにも効く)。起動済みの claude には、起動し直すまで反映されないことがある
+// Enables / disables the sandbox for that working directory (it also affects other sessions in the
+// same repository). An already running claude may not pick it up until it is restarted
 #[tauri::command]
 pub async fn claude_sandbox_set(target: Option<String>, cwd: Option<String>, enabled: bool) -> Result<(), String> {
     let project_directory = local_project_directory(target, cwd)?
@@ -266,12 +281,13 @@ pub async fn claude_sandbox_set(target: Option<String>, cwd: Option<String>, ena
     set_enabled(&project_directory, &home, enabled).map(|_| ())
 }
 
-// sh のスクリプトと Unix のファイル (symlink・FIFO・権限) を使うテストなので、Unix でだけ走らせる
+// These tests use sh scripts and Unix files (symlinks, FIFOs, permissions), so they run only on
+// Unix
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
 
-    // project は git の管理外のディレクトリ。git_init で、任意のディレクトリをリポジトリのルートにする
+    // project is a directory outside git management. git_init makes any directory a repository root
     fn fixture(name: &str) -> (PathBuf, PathBuf) {
         let root = std::env::temp_dir().join(format!("beckwell-sandbox-{}-{}", name, std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
@@ -293,8 +309,9 @@ mod tests {
         std::fs::create_dir_all(directory.join(".git")).unwrap();
     }
 
-    // `git worktree add` が作るのと同じリンクを張る: worktree の `.git` ファイル、本体の側の管理ディレクトリ、
-    // その commondir と、worktree を指し返す gitdir
+    // Create the same links `git worktree add` makes: the worktree's `.git` file, the
+    // administrative directory on the main side, its commondir, and the gitdir pointing back to the
+    // worktree
     fn link_worktree(main: &Path, worktree: &Path) {
         let admin = main.join(".git/worktrees/wt");
         std::fs::create_dir_all(&admin).unwrap();
@@ -365,7 +382,8 @@ mod tests {
 
     #[test]
     fn directories_claude_code_does_not_read_are_ignored() {
-        // Arrange: ルートと作業ディレクトリの間、ルートの共有の設定、リポジトリの上、のどれも読まれない
+        // Arrange: none of these is read: between the root and the working directory, the root's
+        // shared settings, above the repository
         let (project, home) = fixture("ignored");
         let repository = project.join("repository");
         git_init(&repository);
@@ -418,7 +436,8 @@ mod tests {
 
     #[test]
     fn symlinked_working_directory_is_resolved_before_looking_for_the_root() {
-        // Arrange: git の管理外に置いた symlink が、リポジトリのサブディレクトリを指す
+        // Arrange: a symlink placed outside git management points to a subdirectory of the
+        // repository
         let (project, home) = fixture("symlinked-directory");
         let repository = project.join("repository");
         git_init(&repository);
@@ -471,7 +490,8 @@ mod tests {
         write_enabled(home.join(PROJECT_SETTINGS), true);
         write_enabled(project.join(LOCAL_SETTINGS), false);
 
-        // Act: 外側のリポジトリは見ない。submodule のルートの値は、作業ディレクトリの値より強い
+        // Act: the outer repository is not looked at. The value at the submodule's root is stronger
+        // than the working directory's value
         let outer_ignored = status(&working_directory, &home);
         write_enabled(module.join(LOCAL_SETTINGS), false);
         write_enabled(working_directory.join(LOCAL_SETTINGS), true);
@@ -484,7 +504,7 @@ mod tests {
 
     #[test]
     fn bare_repository_worktree_uses_the_working_directory() {
-        // Arrange: 共通のディレクトリが `.git` でない (bare)。本体の側にルートが無い
+        // Arrange: the common directory is not `.git` (bare). The main side has no root
         let (project, home) = fixture("bare");
         let bare = project.join("repo.git");
         let worktree = project.join("wt");
@@ -510,7 +530,8 @@ mod tests {
 
     #[test]
     fn forged_worktree_links_are_not_followed() {
-        // Arrange: 本体の local は false、利用者の設定は true。偽のリンクを辿ると false になる
+        // Arrange: the main side's local is false and the user's setting is true. Following a fake
+        // link gives false
         let (project, home) = fixture("forged");
         let main = project.join("main");
         let worktree = project.join("wt");
@@ -519,17 +540,19 @@ mod tests {
         write_enabled(home.join(PROJECT_SETTINGS), true);
         write_enabled(main.join(LOCAL_SETTINGS), false);
 
-        // 本物の worktree の `.git` ファイルを、無関係なディレクトリに複製する (指し返しが合わない)
+        // Copy a genuine worktree's `.git` file into an unrelated directory (the back-pointer
+        // doesn't match)
         let copied = project.join("copied");
         std::fs::create_dir_all(&copied).unwrap();
         std::fs::copy(worktree.join(".git"), copied.join(".git")).unwrap();
 
-        // 本物の worktree の `.git` ファイルへの symlink を置く
+        // Place a symlink to a genuine worktree's `.git` file
         let linked = project.join("linked");
         std::fs::create_dir_all(&linked).unwrap();
         std::os::unix::fs::symlink(worktree.join(".git"), linked.join(".git")).unwrap();
 
-        // 本体の外に、commondir と指し返しの揃った管理ディレクトリを作る
+        // Outside the main repository, create an administrative directory with a matching commondir
+        // and back-pointer
         let outside = project.join("outside");
         let admin = project.join("attacker/admin");
         std::fs::create_dir_all(&outside).unwrap();
@@ -574,7 +597,8 @@ mod tests {
 
     #[test]
     fn disable_from_a_subdirectory_writes_to_the_repository_root() {
-        // Arrange: ルートも作業ディレクトリも有効。作業ディレクトリの側に書いても、ルートの値に負ける
+        // Arrange: both the root and the working directory are enabled. Writing to the working
+        // directory side still loses to the root's value
         let (project, home) = fixture("disable-root");
         git_init(&project);
         let subdirectory = project.join("a/b");
@@ -725,7 +749,8 @@ mod tests {
         let (project, home) = fixture("replace");
         let file = project.join(LOCAL_SETTINGS);
         write_enabled(file.clone(), true);
-        // 書いている間の 0600 とも、新しく作る時の既定とも違う値にする
+        // Use a value different from both the 0600 used while writing and the default for a newly
+        // created file
         std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o640)).unwrap();
         let inode_before = std::fs::metadata(&file).unwrap().ino();
 
@@ -779,7 +804,8 @@ mod tests {
 
     #[test]
     fn status_skips_a_fifo_in_place_of_a_settings_file() {
-        // Arrange: 設定ファイルの場所に FIFO。普通に開くと、書き手が来るまで止まる
+        // Arrange: a FIFO where the settings file goes. Opening it normally blocks until a writer
+        // arrives
         let (project, home) = fixture("fifo-settings");
         write_enabled(home.join(PROJECT_SETTINGS), true);
         let fifo = project.join(LOCAL_SETTINGS);
@@ -800,17 +826,17 @@ mod tests {
         let outside = project.parent().unwrap().join("outside");
         write_enabled(outside.join("settings.local.json"), true);
 
-        // 設定ファイルが symlink
+        // The settings file is a symlink
         let file_link = project.join("file-link");
         std::fs::create_dir_all(file_link.join(".claude")).unwrap();
         std::os::unix::fs::symlink(outside.join("settings.local.json"), file_link.join(LOCAL_SETTINGS)).unwrap();
 
-        // 指す先がまだ無い symlink
+        // A symlink whose target doesn't exist yet
         let dangling = project.join("dangling");
         std::fs::create_dir_all(dangling.join(".claude")).unwrap();
         std::os::unix::fs::symlink(outside.join("missing.json"), dangling.join(LOCAL_SETTINGS)).unwrap();
 
-        // `.claude` が symlink
+        // `.claude` is a symlink
         let directory_link = project.join("directory-link");
         std::fs::create_dir_all(&directory_link).unwrap();
         std::os::unix::fs::symlink(&outside, directory_link.join(".claude")).unwrap();
@@ -831,7 +857,7 @@ mod tests {
 
     #[test]
     fn replace_file_does_not_follow_a_symlink_planted_at_the_temporary_path() {
-        // Arrange: 次に使われる別名に、別のファイルへの symlink を先回りして置く
+        // Arrange: plant, ahead of time, a symlink to another file at the next name to be used
         let (project, _home) = fixture("planted");
         let victim = project.join("victim.json");
         std::fs::write(&victim, "victim").unwrap();
@@ -842,7 +868,8 @@ mod tests {
             std::os::unix::fs::symlink(&victim, planted).unwrap();
         }
 
-        // Act: 他のテストが並行して連番を進めても、先回りした範囲に収まる回数だけ試す
+        // Act: try only as many times as fit within the planted range, even if other tests advance
+        // the counter in parallel
         let results: Vec<_> = (0..8).map(|_| replace_file(&target, b"new")).collect();
 
         // Assert
@@ -861,7 +888,7 @@ mod tests {
         let fifo_path = std::ffi::CString::new(fifo.to_str().unwrap()).unwrap();
         assert_eq!(unsafe { libc::mkfifo(fifo_path.as_ptr(), 0o600) }, 0);
 
-        // Act: FIFO は書き手がいないので、待つ開き方をするとここで止まる
+        // Act: the FIFO has no writer, so a blocking open would hang here
         let small = read_git_metadata(&project.join("small"));
         let big = read_git_metadata(&project.join("big"));
         let from_fifo = read_git_metadata(&fifo);
