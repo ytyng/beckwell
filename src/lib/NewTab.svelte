@@ -19,10 +19,15 @@
   } from '$lib/tab-spec';
 
   type Props = {
+    // フォーカス中の区画のタブ (キー操作を受ける)
     active: boolean;
+    // 見えているか (区画に分けている時は、前面でないタブも見える)。省略時は active
+    visible?: boolean;
+    // 区画の位置と大きさ (left / top / width / height の CSS)。省略時はタブの領域いっぱい
+    rect?: string;
     onOpen: (spec: TabSpec) => void;
   };
-  let { active, onOpen }: Props = $props();
+  let { active, visible, rect, onOpen }: Props = $props();
 
   const MODES: TabMode[] = ['chat', 'terminal'];
   const ROWS = ['target', 'mode', 'agent', 'session'] as const;
@@ -102,13 +107,19 @@
     event.preventDefault();
   }
 
+  // 区画に分けている時は、Tab キーでこの画面の中へ入って前面になることがある。その時は中のフォーカスを動かさない
   $effect(() => {
-    if (active) root?.focus();
+    if (active && !root?.contains(document.activeElement)) root?.focus();
   });
 
   /** 前面のまま、タブバーのタブを押し直した時 (active は変わらないので上の $effect は走らない) */
   export function focus() {
     root?.focus();
+  }
+
+  /** node がこの画面の中身か (区画に分けている時、フォーカスを受けた要素がどの区画のものかを決める) */
+  export function containsNode(node: Node): boolean {
+    return root?.contains(node) ?? false;
   }
 
   onMount(async () => {
@@ -142,15 +153,17 @@
 
 <!-- svelte-ignore a11y_no_noninteractive_tabindex, a11y_no_noninteractive_element_interactions -->
 <div
-  class="absolute inset-0 z-10 flex items-center justify-center bg-[#231003] text-[#d4d4d4] text-sm outline-none"
-  style:visibility={active ? 'visible' : 'hidden'}
+  class="absolute inset-0 z-10 flex overflow-auto bg-[#231003] text-[#d4d4d4] text-sm outline-none"
+  style={rect}
+  style:visibility={(visible ?? active) ? 'visible' : 'hidden'}
   tabindex="0"
   role="group"
   aria-label="New tab"
   bind:this={root}
   onkeydown={handleKeydown}
 >
-  <div class="flex flex-col gap-4 w-[560px] max-w-full px-6">
+  <!-- m-auto で中央に置く (区画が小さい時は、はみ出した分をスクロールで見られる。items-center だと上が切れる) -->
+  <div class="m-auto flex flex-col gap-4 w-[560px] max-w-full px-6 py-4">
     {#each ROWS as row}
       <div class="flex items-center gap-3">
         <div class="shrink-0 w-16 text-xs {focusedRow === row ? 'text-[#e0b36a]' : 'text-[#888]'}">

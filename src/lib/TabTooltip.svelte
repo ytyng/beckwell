@@ -9,7 +9,7 @@
   import { placeTooltip } from './tab-tooltip-position';
 
   type Props = {
-    /** 吹き出しが指すタブの要素。親はタブバーのスクロール領域 (見えている範囲をそこから測る) */
+    /** 吹き出しが指すタブの要素。タブバー ([data-annotate="tab-bar"]、見えている範囲をそこから測る) の中にある */
     anchor: HTMLElement;
     /** タブの名前 (改行を含むことがある) */
     title: string;
@@ -42,7 +42,7 @@
     const rect = anchor.getBoundingClientRect();
     // タブバーは横にスクロールするので、端で一部だけ見えているタブは見えている範囲の中央を指す
     // (隠れた部分を含めると、ツノが隣の + ボタンの下に来る)
-    const clip = anchor.parentElement?.getBoundingClientRect();
+    const clip = (anchor.closest('[data-annotate="tab-bar"]') ?? anchor.parentElement)?.getBoundingClientRect();
     const visibleLeft = clip ? Math.max(rect.left, clip.left) : rect.left;
     const visibleRight = clip ? Math.min(rect.right, clip.right) : rect.right;
     const placement = placeTooltip(visibleLeft, Math.max(0, visibleRight - visibleLeft), el.offsetWidth, document.documentElement.clientWidth);

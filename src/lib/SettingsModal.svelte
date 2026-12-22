@@ -26,8 +26,8 @@
 
   interface Props {
     onClose: () => void;
-    /// 保存した後に呼ぶ (接続先の一覧などを読み直すため)
-    onSaved?: () => void;
+    /// 保存した後に呼ぶ (接続先の一覧などを読み直すため)。keys は変えた項目
+    onSaved?: (keys: string[]) => void;
   }
 
   let { onClose, onSaved }: Props = $props();
@@ -110,7 +110,7 @@
         return;
       }
       confirmComments = false;
-      onSaved?.();
+      onSaved?.(changes.map((change) => change.key));
       onClose();
     } catch (e) {
       saveError = String(e);
@@ -330,6 +330,25 @@
             {/if}
           </div>
           {@render notes('startupTab')}
+        </section>
+
+        <!-- Panes -->
+        <section class="flex flex-col gap-2">
+          <div role="heading" aria-level="3" class={heading}>Panes</div>
+          <span class={muted}>Splits the tab area of the window into panes when it is larger than these sizes (in points; the width includes the terminal beside a tab). Each pane shows a tab of the selected group.</span>
+          <div class="grid grid-cols-2 gap-2">
+            <label class="flex flex-col gap-1">
+              <span>Add a column past these widths <span class={muted}>(panes.columnBreakpoints)</span></span>
+              <input class={input} placeholder="Never split" spellcheck="false" data-annotate="input-pane-columns" disabled={locked('panes.columnBreakpoints')} value={values.paneColumns} oninput={(e) => values && (values.paneColumns = e.currentTarget.value)} />
+            </label>
+            <label class="flex flex-col gap-1">
+              <span>Add a row past these heights <span class={muted}>(panes.rowBreakpoints)</span></span>
+              <input class={input} placeholder="Never split" spellcheck="false" data-annotate="input-pane-rows" disabled={locked('panes.rowBreakpoints')} value={values.paneRows} oninput={(e) => values && (values.paneRows = e.currentTarget.value)} />
+            </label>
+          </div>
+          <span class={muted}>Up to 3 ascending whole numbers, separated by commas. Empty never splits that way. Applied when saved.</span>
+          {@render notes('panes.columnBreakpoints')}
+          {@render notes('panes.rowBreakpoints')}
         </section>
 
         <!-- Connections -->

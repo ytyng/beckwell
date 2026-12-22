@@ -16,7 +16,26 @@
   import CloseTabConfirm from '$lib/CloseTabConfirm.svelte';
   import TabTooltip from '$lib/TabTooltip.svelte';
   import { tabDrag } from '$lib/tab-drag';
-  import { moveTab } from '$lib/tab-order';
+  import {
+    addToGroups,
+    capacityOf,
+    clampToGrid,
+    DEFAULT_PANE_BREAKPOINTS,
+    gridFor,
+    groupsOf,
+    moveInGroups,
+    neighbor,
+    regroup,
+    slotAt,
+    slotAtPoint,
+    slotRect,
+    slotsForGroup,
+    slotsOf,
+    type Direction,
+    type Grid,
+    type PaneBreakpoints,
+    type Slot,
+  } from '$lib/pane-layout';
   import { CHAT_AGENTS, DEFAULT_TAB_SPEC, isChatAgent, LOCAL_TARGET, normalizeTabSpec, type Agent, type TabSpec, type TargetInfo } from '$lib/tab-spec';
   import { normalizeUserSummary, normalizeUserTitle, tabClasses, tabDotClasses, tabHoverTitle, tabIndicatorLabel, tabLabel, tabNameOverride, tabNumberClasses, tabSummaryOverride, tabSummaryTitle, tabTitle, USER_TITLE_MAX_LENGTH, WAITING_BADGE } from '$lib/tab-bar';
   import { CONTENT_LINES, TabSummarizer, type TabSummaryConfig } from '$lib/tab-summary';
@@ -41,7 +60,7 @@
   // draftId はチャットタブの下書きの記録 (chat/drafts.ts) の ID。
   // attach は開き直したチャットタブが最初に繋ぐ永続セッションの ID。terminalAgent はターミナルタブが起動したもの (開き直す時に使う)
   // submitMessage は開いた後に自動で送る文字 (--submit)。開き直した時に二重に送らないよう、tabs.json には書かない
-  type TabInfo = { id: number; title: string; kind: TabKind; target: string; agent: ChatAgent; presetMessage?: string; submitMessage?: string; cwd?: string; agentState?: AgentState; resume?: string; attach?: string; notes?: TransferNote[]; model?: string; persistent?: boolean; side?: SideInfo; autoTitle?: string; userTitle?: string; summary?: string; userSummary?: string; terminalAgent?: Agent; draftId?: string };
+  type TabInfo = { id: number; title: string; kind: TabKind; target: string; agent: ChatAgent; presetMessage?: string; submitMessage?: string; cwd?: string; agentState?: AgentState; resume?: string; attach?: string; notes?: TransferNote[]; model?: string; persistent?: boolean; side?: SideInfo; autoTitle?: string; userTitle?: string; summary?: string; userSummary?: string; terminalAgent?: Agent; draftId?: string; group?: number };
   // コマンドラインから開くよう求められたタブ (Rust の cli::TabRequest)
   type CliTabRequest = TabSpec & { message: string | null; submit: boolean; cwd: string | null; title: string | null; summary: string | null };
   // startPromise: start_shell が登録を終える前に close_shell を送ると空振りして孤児 PTY が残るため、閉じる時に待つ
@@ -53,6 +72,8 @@
   let terminalHost: HTMLDivElement;
   // タブの中身を置く左の列 (サブターミナルを除いた幅)
   let mainElement: HTMLDivElement;
+  // タブの中身の列と右のサブターミナルの列を合わせた領域 (区画の数を決める幅を測る)
+  let tabArea: HTMLDivElement;
   let editorElement: HTMLDivElement;
   let ace: any;
   let editor: any;
@@ -60,10 +81,151 @@
   let idleEditorSession: any;
 
   let tabs = $state<TabInfo[]>([]);
+  // フォーカス中の区画のタブ。空の区画にフォーカスがある時と、タブが無い時は null
+  let activeTabId = $state<number | null>(null);
   // タブの中身 (チャットタブ・新規タブの画面・サブターミナル) を置く順。タブバーの並びではなく ID の順にする。
   // 並べ替えで要素が DOM の中を動くと、WebKit は入力欄のフォーカスと会話のスクロール位置を捨てる。
   // 新しいタブの ID は常に最大なので、足しても既にある要素は動かない
   const contentTabs = $derived([...tabs].sort((a, b) => a.id - b.id));
+
+  // ---- 区画の分割 (pane-layout.ts) ----
+  // タブの領域 (mainElement。右のサブターミナルの列を除く) の大きさで、グリッド (列 x 行) を決める。
+  // タブはタブバーの並びのまま、グループの番号 (TabInfo.group) を持つ。見えているグループのタブを左上から区画に置く
+  let paneBreakpoints = $state<PaneBreakpoints>(DEFAULT_PANE_BREAKPOINTS);
+  let grid = $state<Grid>({ cols: 1, rows: 1 });
+  // 空の区画にフォーカスがある時 (activeTabId は null) の、そのグループと区画
+  let emptyPane = $state<{ group: number; slot: Slot } | null>(null);
+  const paneCapacity = $derived(capacityOf(grid));
+  const split = $derived(paneCapacity > 1);
+  const tabGroups = $derived(groupsOf(tabs.map((t) => ({ id: t.id, group: t.group ?? 0 }))));
+  const visibleGroup = $derived.by(() => {
+    if (activeTabId !== null) return tabs.find((t) => t.id === activeTabId)?.group ?? null;
+    return emptyPane?.group ?? tabGroups[0]?.key ?? null;
+  });
+  const paneSlots = $derived(slotsForGroup(tabGroups.find((g) => g.key === visibleGroup)?.ids ?? [], grid));
+  const slotOfTab = $derived(new Map([...paneSlots].map(([slot, id]) => [id, slot])));
+  const focusedSlot = $derived(activeTabId !== null ? (slotOfTab.get(activeTabId) ?? slotAt(0, 0)) : clampToGrid(emptyPane?.slot ?? slotAt(0, 0), grid));
+
+  // ターミナルの区画の下に、入力エリアの場所として空けておく高さ
+  const TERMINAL_INPUT_HEIGHT = 100;
+
+  /** 分割している時の、タブバーのグループの枠のクラス (グループの先頭・末尾・見えているグループ・区画に出ているタブ) */
+  function tabGroupClasses(id: number): string {
+    if (!split) return '';
+    const group = tabGroups.find((g) => g.ids.includes(id));
+    if (!group) return '';
+    const classes = ['tab-grouped'];
+    if (group.ids[0] === id) classes.push('tab-group-first');
+    if (group.ids.at(-1) === id) classes.push('tab-group-last');
+    if (group.key === visibleGroup) classes.push('tab-group-visible');
+    // 返事待ちのタブの文字色 (赤) は上書きしない
+    if (id !== activeTabId && slotOfTab.has(id) && tabs.find((t) => t.id === id)?.agentState !== 'needs-answer') classes.push('tab-in-pane');
+    return classes.join(' ');
+  }
+
+  /** 区画の矩形 (CSS の left / top / width / height) */
+  function slotCss(slot: Slot): string {
+    const rect = slotRect(slot, grid);
+    return `left: ${rect.left}%; top: ${rect.top}%; width: ${rect.width}%; height: ${rect.height}%;`;
+  }
+
+  /** タブを置いている区画の矩形。区画に置かれていないタブは undefined。はみ出す分は切らない (⋮ メニューなどが区画の
+   *  外へ出られるように)。はみ出した所を押しても、押した要素のタブの区画になる (paneOfEvent) */
+  function paneRect(id: number): string | undefined {
+    const slot = slotOfTab.get(id);
+    if (slot === undefined) return undefined;
+    // 分割している時、フォーカス中の区画の中身はほかの区画と空の区画 (z-20) の上に重ねる (区画からはみ出した
+    // ⋮ メニューなどが、後ろに並ぶ区画に覆われないように)。区画の枠 (z-30) よりは下
+    return split && id === activeTabId ? `${slotCss(slot)} z-index: 25;` : slotCss(slot);
+  }
+
+  /** ターミナルの区画の下の、入力エリアの場所 */
+  // 区画が入力エリアより低い時は、区画の上端から始める (上へはみ出すと要約バーや上の段に重なる)。1 区画では分ける前と同じく
+  // 下へはみ出させ、分割中は区画の高さまでに縮める (下の段へはみ出すと、そこのクリックを奪う)
+  function inputAreaRect(slot: Slot): string {
+    const rect = slotRect(slot, grid);
+    const height = split ? `min(${TERMINAL_INPUT_HEIGHT}px, ${rect.height}%)` : `${TERMINAL_INPUT_HEIGHT}px`;
+    return `left: ${rect.left}%; top: max(${rect.top}%, calc(${rect.top + rect.height}% - ${TERMINAL_INPUT_HEIGHT}px)); width: ${rect.width}%; height: ${height};`;
+  }
+
+  /** 区画の右上 (サブターミナルを開くボタン) */
+  function cornerRect(slot: Slot): string {
+    const rect = slotRect(slot, grid);
+    return `top: calc(${rect.top}% + 8px); right: calc(${100 - rect.left - rect.width}% + 20px);`;
+  }
+
+  // ターミナルの見え方と位置。区画に置かれたターミナルだけを見せ、区画の上の部分に置く。
+  // 区画に置かれていないターミナルも、区画 1 つぶんの大きさで隠す (どの区画も同じ大きさなので、前面にしても
+  // cols / rows が変わらない。1 x 1 なら分ける前の HEAD と同じく全体の大きさ)
+  function placeTerminals() {
+    for (const tab of tabs) {
+      if (tab.kind !== 'terminal') continue;
+      const terminal = terminalResources.get(tab.id)?.terminal;
+      if (!terminal) continue;
+      const slot = slotOfTab.get(tab.id);
+      terminal.setActive(slot !== undefined);
+      const rect = slotRect(slot ?? slotAt(0, 0), grid);
+      terminal.place({ left: `${rect.left}%`, top: `${rect.top}%`, width: `${rect.width}%`, height: `calc(${rect.height}% - ${TERMINAL_INPUT_HEIGHT}px)` });
+    }
+  }
+  $effect(placeTerminals);
+
+  // 区画に分けている時、Tab キーなどで別の区画の要素にフォーカスが移ったら、その区画にフォーカスする
+  // (枠と違う区画のタブへ打鍵が届かないように)。共有の入力エリアは常にフォーカス中の区画にある
+  // どの区画かは、要素を含むタブの中身で決める (位置で決めると、区画からはみ出した要素で誤る)。
+  // 区画を移ると activateTab がターミナルの入力エリアへフォーカスを移すので、Tab キーで入った要素 (xterm など) へ戻す
+  function onPaneFocusIn(event: FocusEvent) {
+    const element = event.target;
+    if (!split || !(element instanceof HTMLElement)) return;
+    const id = tabOfNode(element);
+    const slot = id === undefined ? undefined : slotOfTab.get(id);
+    if (slot === undefined || slot === focusedSlot) return;
+    focusPane(slot);
+    if (document.activeElement !== element && element.isConnected) element.focus({ preventScroll: true });
+  }
+
+  /** node を含むタブの区画 (フォーカスの無いターミナルの空の入力エリアを含む) */
+  function paneOfNode(node: Element | null): Slot | undefined {
+    if (!node) return undefined;
+    const placeholder = node.closest<HTMLElement>('[data-input-area-of]');
+    const id = placeholder ? Number(placeholder.dataset.inputAreaOf) : tabOfNode(node);
+    return id === undefined ? undefined : slotOfTab.get(id);
+  }
+
+  /** node を中身に持つタブ (チャットタブ・新規タブの画面・ターミナル)。共有の入力エリアや空の区画は undefined */
+  function tabOfNode(node: Node): number | undefined {
+    for (const tab of tabs) {
+      if (tab.kind === 'chat' && chatTabs[tab.id]?.containsNode(node)) return tab.id;
+      if (tab.kind === 'launcher' && newTabs[tab.id]?.containsNode(node)) return tab.id;
+      if (tab.kind === 'terminal' && terminalResources.get(tab.id)?.terminal.element.contains(node)) return tab.id;
+    }
+    return undefined;
+  }
+
+  // フォーカス中の区画にタブが入ったのに前面のタブが無い (空の区画にフォーカスしていた所へ、ドラッグや区画の形の
+  // 変化でタブが入った) 時は、そのタブを前面にする。枠と前面のタブを食い違わせない
+  $effect(() => {
+    if (activeTabId !== null || !emptyPane) return;
+    const id = paneSlots.get(focusedSlot);
+    if (id !== undefined) untrack(() => activateTabQuietly(id));
+  });
+
+  // 区画に分けている時、押した区画にフォーカスする。xterm がマウスをアプリに渡している間は textarea が
+  // フォーカスを取らないことがあるので、focusin ではなく pointerdown で拾う
+  function onPanePointerDown(event: PointerEvent) {
+    if (!split || event.button !== 0) return;
+    // 押した時にすぐ切り替える (離すまで待つと、その間に押した区画の入力欄へ打った文字が、枠の無い区画に届く)
+    const slot = paneOfEvent(event.target instanceof Element ? event.target : null, event.clientX, event.clientY);
+    if (slot !== null && slot !== focusedSlot) focusPane(slot);
+  }
+
+  // 要素 (と位置) の区画。共有の入力エリアはフォーカス中の区画、ほかは要素を含むタブの区画、どれでもなければ位置で決める
+  // (区画からはみ出した要素や、低い区画で上の段に重なった入力エリアの上を押した・落とした時に、見えている要素のタブにする)
+  function paneOfEvent(element: Element | null, x: number, y: number): Slot | null {
+    // タブの中身の列の外 (ACE がページの直下に置く補完候補など) と、共有の入力エリアなどはフォーカス中の区画
+    if (element && (!mainElement.contains(element) || editorElement.contains(element) || element.closest('[data-focused-pane-overlay]'))) return focusedSlot;
+    return paneOfNode(element) ?? slotAtClientPoint(x, y);
+  }
   /// Settings 画面 (アプリのメニューの Settings…、Cmd+,。CYBERNEURA-DEV-1302)
   let showSettings = $state(false);
   let showAbout = $state(false);
@@ -74,7 +236,6 @@
   // 読み込みに失敗した src は brokenAvatars に入れ、そのタブは名前の表示に戻す
   let avatars = $state<Record<string, string | null>>({});
   let brokenAvatars = $state<Record<string, true>>({});
-  let activeTabId = $state<number | null>(null);
   const activeTab = $derived(tabs.find((t) => t.id === activeTabId));
   const activeSummary = $derived(tabSummaryOverride(activeTab?.userSummary, activeTab?.summary));
   // ACE・イベント購読・reset_shells / agent_reset が終わるまでタブを作らせない
@@ -150,11 +311,20 @@
     return src && !brokenAvatars[src] ? src : undefined;
   }
 
+  // 入れ替え (新規タブの画面で Open、Move…) は同じ位置・同じグループに入れる。新しいタブは、見えているグループに
+  // 空きがあればその末尾へ、無ければ右端に新しいグループを作る
   function addTab(tab: TabInfo, replaceId?: number) {
     if (tab.kind !== 'launcher') void loadAvatar(tab.target);
     const index = replaceId === undefined ? -1 : tabs.findIndex((t) => t.id === replaceId);
-    if (index === -1) tabs.push(tab);
-    else tabs.splice(index, 1, tab);
+    if (index === -1) {
+      const entries = addToGroups(tabs.map((t) => ({ id: t.id, group: t.group ?? 0 })), tab.id, visibleGroup, paneCapacity);
+      const at = entries.findIndex((entry) => entry.id === tab.id);
+      tab.group = entries[at].group;
+      tabs.splice(at, 0, tab);
+    } else {
+      tab.group = tabs[index].group;
+      tabs.splice(index, 1, tab);
+    }
     if (replaceId !== undefined) summarizer?.untrack(replaceId);
     // 入れ替えたタブ (Move… の元のタブ) のサブターミナルは破棄されるので、それで広げたウィンドウを戻す
     if (replaceId !== undefined) void restoreWidening(replaceId);
@@ -253,6 +423,9 @@
     // ID は単調増加なので、閉じたタブの番号が再利用されず表示名が重複しない
     // cwd はサブターミナルを開く時に使う (シェルが今いるディレクトリを読めない時)
     addTab({ id, title: target === LOCAL_TARGET ? `Tab ${id}` : target, kind: 'terminal', target, agent: 'claude', cwd, terminalAgent: agent }, replaceId);
+    // $effect を待たずに区画の大きさにする。開き直す時などに続けて開くと、effect の前に次のタブが前面になり、
+    // このタブが一度も区画に置かれないまま全体の大きさで fit され、最初に前面にした時に cols / rows が変わる
+    placeTerminals();
     summarizer?.track(id, () => terminal.recentText(CONTENT_LINES));
     void openTerminal(id, terminal, startPromise);
     return id;
@@ -463,6 +636,7 @@
   function hideTabTooltip() {
     hoveredTab = null;
   }
+
   // 名前の編集中にドラッグが始まったら確定する (Chromium は押したボタンへフォーカスを移さず blur しないことがあり、
   // 編集中のタブが並べ替えで DOM の中を動くと、WebKit は blur を出さずにフォーカスだけ失う)
   function startTabDrag() {
@@ -478,7 +652,26 @@
     tabDragging = false;
     const focused = document.activeElement;
     const lost = focused === null || focused === document.body || (focused instanceof HTMLElement && focused.closest('[data-tab-id]') !== null);
-    if (lost && activeTabId !== null && !closeConfirm && !showSettings && !showAbout) focusTabInput(activeTabId);
+    if (lost && !closeConfirm && !showSettings && !showAbout) focusFocusedPane();
+  }
+
+  // フォーカス中の区画へ DOM のフォーカスを移す (前面のタブの入力欄、空の区画なら区画の要素)
+  function focusFocusedPane() {
+    if (activeTabId !== null) focusTabInput(activeTabId);
+    else if (emptyPane) document.querySelector<HTMLElement>(`[data-empty-pane="${focusedSlot}"]`)?.focus();
+  }
+
+  // 区画の数や形が変わった時など、利用者の操作ではなく前面のタブを切り替える時。Settings などのダイアログが出ていれば、
+  // そのフォーカスを後ろの入力欄に奪わせない (ChatTab が前面になった時のフォーカスは次の描画で走るので、その後に戻す)
+  function activateTabQuietly(id: number) {
+    const modal = showSettings || showAbout || closeConfirm !== null;
+    const focused = document.activeElement;
+    activateTab(id);
+    if (!modal || !(focused instanceof HTMLElement)) return;
+    focused.focus({ preventScroll: true });
+    void tick().then(() => {
+      if (focused.isConnected) focused.focus({ preventScroll: true });
+    });
   }
 
   function startRenameTab(id: number) {
@@ -717,19 +910,96 @@
     // 別のタブへ移ったら (Cmd+1〜9、Cmd+Shift+] など)、名前の編集を確定する。移った先の入力欄が取ったフォーカスを
     // アプリの勝手な移動と見て、名前の入力欄に戻してしまわないように
     if (renamingTabId !== null && renamingTabId !== id) finishRenameTab(true);
-    if (activeTabId !== null && activeTabId !== id) {
-      terminalResources.get(activeTabId)?.terminal.setActive(false);
-    }
     activeTabId = id;
+    if (id !== null) emptyPane = null;
 
+    // ターミナルの見え方と位置は、区画の割り当てを見ている $effect が決める。
     // チャットタブは自分の入力欄を持ち、前面に出た時に自分でフォーカスする
     const next = id === null ? undefined : terminalResources.get(id);
     if (next) {
-      next.terminal.setActive(true);
       editor.setSession(next.editorSession);
       editor.focus();
     } else {
       editor.setSession(idleEditorSession);
+    }
+  }
+
+  // 区画にフォーカスする (押した時、Cmd+Option+矢印、ファイルのドロップ)。空の区画なら区画そのものにフォーカスを置く
+  // (前のタブの入力欄にフォーカスが残ると、見えている枠と違うタブへ打鍵が届く)
+  function focusPane(slot: Slot) {
+    const id = paneSlots.get(slot);
+    if (id !== undefined) {
+      if (id !== activeTabId) activateTab(id);
+      return;
+    }
+    if (visibleGroup === null) return;
+    const group = visibleGroup;
+    activateTab(null);
+    emptyPane = { group, slot };
+    void tick().then(() => document.querySelector<HTMLElement>(`[data-empty-pane="${slot}"]`)?.focus());
+  }
+
+  // 空の区画を押した時。見えているグループに新規タブの画面を足す (左上から詰めた次の区画に入る)
+  function openInEmptyPane() {
+    createLauncherTab();
+  }
+
+  // Settings で保存した区画の分割を、再起動せずに反映する。読み直すと config_override_command が走るので、
+  // panes を変えた時だけ
+  async function reloadPaneSettings(keys: string[]) {
+    if (!keys.some((key) => key.startsWith('panes.'))) return;
+    const settings = await invoke<{ panes?: PaneBreakpoints }>('get_startup_settings').catch(() => null);
+    if (!settings || destroyed) return;
+    paneBreakpoints = settings.panes ?? DEFAULT_PANE_BREAKPOINTS;
+    relayoutPanes();
+  }
+
+  function movePaneFocus(direction: Direction) {
+    const next = neighbor(focusedSlot, grid, direction);
+    if (next !== null) focusPane(next);
+  }
+
+  // 画面の点 (CSS px) の下の区画。タブの領域の外なら null
+  function slotAtClientPoint(x: number, y: number): Slot | null {
+    const rect = mainElement.getBoundingClientRect();
+    if (x < rect.left || y < rect.top || x >= rect.right || y >= rect.bottom || rect.width === 0 || rect.height === 0) return null;
+    return slotAtPoint((x - rect.left) / rect.width, (y - rect.top) / rect.height, grid);
+  }
+
+  // タブの領域の大きさが変わった時。区画の数が変わったら、タブバーの並びの順にグループを作り直す
+  // (フォーカス中のタブはそのまま。見えているグループはそのタブのグループになる)
+  // 幅は右のサブターミナルの列も含めて測る (前面のタブのサブターミナルの有無で列の幅が変わるので、含めないと
+  // 区画をまたいでフォーカスを移すたびに区画の数とグループが変わる)
+  function relayoutPanes() {
+    const width = tabArea.clientWidth;
+    const height = mainElement.clientHeight;
+    // 隠れている (大きさ 0) 間は決め直さない (全部のタブを組み直してしまう)
+    if (width === 0 || height === 0) return;
+    const next = gridFor(width, height, paneBreakpoints);
+    if (next.cols === grid.cols && next.rows === grid.rows) return;
+    const capacityChanged = capacityOf(next) !== paneCapacity;
+    // 空の区画にフォーカスがある時は、そのグループの先頭のタブを目印にする
+    const anchor = activeTabId === null ? tabGroups.find((g) => g.key === visibleGroup)?.ids[0] : undefined;
+    grid = next;
+    if (capacityChanged) {
+      const entries = regroup(tabs.map((t) => t.id), paneCapacity);
+      tabs.forEach((tab, index) => (tab.group = entries[index].group));
+      if (activeTabId === null && tabs.length > 0) activateTabQuietly(anchor ?? tabs[0].id);
+      return;
+    }
+    // 形だけ変わった時、空の区画のフォーカスはグリッドの端に寄る。寄せた先にタブがあればそのタブを前面にする
+    if (activeTabId === null && emptyPane) {
+      const slot = clampToGrid(emptyPane.slot, grid);
+      const id = paneSlots.get(slot);
+      if (id !== undefined) activateTabQuietly(id);
+      else if (slot !== emptyPane.slot) {
+        // 寄せる前の空の区画の要素は消えてフォーカスが body に落ちるので、寄せた先の要素へ移す
+        emptyPane = { group: emptyPane.group, slot };
+        void tick().then(() => {
+          // Settings などがフォーカスを持っている時は奪わない
+          if (document.activeElement === null || document.activeElement === document.body) document.querySelector<HTMLElement>(`[data-empty-pane="${slot}"]`)?.focus();
+        });
+      }
     }
   }
 
@@ -799,6 +1069,9 @@
     const index = tabs.findIndex((t) => t.id === id);
     if (index === -1) return;
     sessionTitleSaved.delete(id);
+    const closedGroup = tabs[index].group ?? 0;
+    const closedGroupIndex = tabGroups.findIndex((g) => g.key === closedGroup);
+    const closedPosition = tabGroups[closedGroupIndex]?.ids.indexOf(id) ?? 0;
 
     tabs.splice(index, 1);
     summarizer?.untrack(id);
@@ -808,9 +1081,8 @@
     delete chatTabs[id];
     delete newTabs[id];
 
-    if (activeTabId === id) {
-      const neighbor = tabs[Math.min(index, tabs.length - 1)];
-      activateTab(neighbor ? neighbor.id : null);
+    if (activeTabId === id || (activeTabId === null && emptyPane && !tabs.some((t) => t.group === emptyPane!.group))) {
+      activateTab(neighborAfterClose(id, closedGroup, closedGroupIndex, closedPosition));
     }
 
     resources?.terminal.dispose();
@@ -818,11 +1090,30 @@
     syncOpenDrafts();
   }
 
-  // タブバーのドラッグ。並べ替えは続けて起きないので、間引かずにすぐ保存する
+  // 閉じたタブの代わりに前面にするタブ。同じグループの残り (左上へ詰まった後の同じ位置か、最後) を優先し、
+  // グループが空になったら隣のグループ (右、無ければ左) の同じ位置のタブ
+  function neighborAfterClose(closedId: number, group: number, groupIndex: number, position: number): number | null {
+    const groups = groupsOf(tabs.filter((t) => t.id !== closedId).map((t) => ({ id: t.id, group: t.group ?? 0 })));
+    const same = groups.find((g) => g.key === group);
+    const next = same ?? groups[Math.min(groupIndex, groups.length - 1)];
+    if (!next) return null;
+    return next.ids[Math.min(position, next.ids.length - 1)];
+  }
+
+  // タブバーのドラッグ。別のグループへも移せ、溢れたら右隣に新しいグループができる。見えているグループは、
+  // フォーカス中のタブのグループになる (そのタブが別のグループへ動いたらそちらを見せる)。
+  // 並べ替えは続けて起きないので、間引かずにすぐ保存する
   function reorderTab(sourceId: number, targetId: number, before: boolean) {
-    const moved = moveTab(tabs, sourceId, targetId, before);
+    const moved = moveInGroups(tabs.map((t) => ({ id: t.id, group: t.group ?? 0 })), sourceId, targetId, before, paneCapacity);
     if (!moved) return;
-    tabs = moved;
+    const byId = new Map(tabs.map((t) => [t.id, t]));
+    tabs = moved.map((entry) => {
+      const tab = byId.get(entry.id)!;
+      tab.group = entry.group;
+      return tab;
+    });
+    // 空の区画にフォーカスしていたグループの最後のタブを動かした時は、そのタブを追う (グループが無くなるため)
+    if (activeTabId === null && emptyPane && !tabs.some((t) => t.group === emptyPane!.group)) activateTab(sourceId);
     void saver.flush();
   }
 
@@ -851,8 +1142,9 @@
         // 閉じるタブが無い時は、ウィンドウを閉じる操作と同じくアプリを隠す
         // 確認を出している間の Cmd+W では閉じない (押しっぱなしのキーリピートで確認を素通りさせない)
         if (closeConfirm) break;
+        // 空の区画にフォーカスがある時 (activeTabId は null でもタブはある) は何もしない
         if (activeTabId !== null) requestCloseTab(activeTabId);
-        else invoke('hide_app');
+        else if (tabs.length === 0) invoke('hide_app');
         break;
       case 'next_tab':
         activateRelativeTab(1);
@@ -870,9 +1162,21 @@
     }
   }
 
+  const ARROW_DIRECTIONS: Record<string, Direction | undefined> = { ArrowLeft: 'left', ArrowRight: 'right', ArrowUp: 'up', ArrowDown: 'down' };
+
   // Cmd+1〜8 で N 番目、Cmd+9 で最後のタブ (ブラウザと同じ)
   // xterm や ACE に渡る前に拾うため capture で登録する
   function handleTabShortcut(event: KeyboardEvent) {
+    // 区画の移動 (Cmd+Option+矢印、Windows は Alt+矢印)。分割している時だけ取る (1 区画の時は ACE の
+    // 「上 / 下の行にカーソルを足す」やシェルに渡す)
+    const paneKey = isMac ? event.metaKey && event.altKey && !event.ctrlKey : event.altKey && !event.metaKey && !event.ctrlKey;
+    const direction = ARROW_DIRECTIONS[event.key];
+    if (split && paneKey && !event.shiftKey && direction && !showSettings && !showAbout && !closeConfirm) {
+      event.preventDefault();
+      event.stopPropagation();
+      movePaneFocus(direction);
+      return;
+    }
     if (!(event.metaKey || event.ctrlKey) || event.shiftKey || event.altKey) return;
     if (!/^[1-9]$/.test(event.key)) return;
 
@@ -991,8 +1295,14 @@
     agentGeneration = agentReset.generation;
     // 設定の startupTab と、前回の終了時のタブを開き直すか。設定に無い接続先や、チャットで Shell のような
     // 開けない組み合わせは、開けるものに寄せる (開き直す時は、開けないタブは落とす)
-    const settings = await invoke<{ tab: TabSpec | null; restoreTabs: boolean }>('get_startup_settings').catch(() => ({ tab: null, restoreTabs: true }));
+    const settings = await invoke<{ tab: TabSpec | null; restoreTabs: boolean; panes?: PaneBreakpoints }>('get_startup_settings').catch(() => ({ tab: null, restoreTabs: true, panes: undefined }));
     restoreEnabled = settings.restoreTabs;
+    paneBreakpoints = settings.panes ?? DEFAULT_PANE_BREAKPOINTS;
+    relayoutPanes();
+    const paneObserver = new ResizeObserver(() => relayoutPanes());
+    paneObserver.observe(tabArea);
+    paneObserver.observe(mainElement);
+    unlisteners.push(() => paneObserver.disconnect());
     const targetList = await invoke<{ targets: TargetInfo[]; error: string | null }>('get_targets').catch((e) => ({ targets: LOCAL_ONLY, error: String(e) }));
     const savedState = restoreEnabled ? parseSavedState(await invoke<string | null>('tab_state_load').catch((e) => (console.warn('tab state:', e), null))) : null;
     // 設定を読めない時は、接続先が消えたのか読めないだけなのか分からないので、タブを落とさずそのまま開く
@@ -1040,6 +1350,17 @@
     // ファイルドロップイベントのリスナーを設定
     await subscribe(
       getCurrentWindow().onDragDropEvent((event) => {
+        // 落とした位置の区画にフォーカスしてから入れる (別の区画の接続先へ入れないように)。区画はその位置の要素を含む
+        // タブで決める (区画からはみ出した要素の上に落とした時も、見えている要素のタブに入る)。ドラッグの途中 (over) では
+        // フォーカスを動かさない (前面のタブが変わるとサブターミナルの列が出入りして区画の境目が動き、落とす先と食い違う)。
+        // Tauri は位置を PhysicalPosition と型付けしているが、macOS の wry は points のまま渡す。Windows (WebView2) だけ割る
+        if (event.payload.type === 'drop' && split) {
+          const scale = isMac ? 1 : window.devicePixelRatio || 1;
+          const x = event.payload.position.x / scale;
+          const y = event.payload.position.y / scale;
+          const slot = paneOfEvent(document.elementFromPoint(x, y), x, y);
+          if (slot !== null && slot !== focusedSlot) focusPane(slot);
+        }
         if (event.payload.type === 'drop') {
           // ドロップされたファイルのパス配列を取得
           const paths = event.payload.paths;
@@ -1112,13 +1433,16 @@
 
 <div class="flex flex-col h-screen w-screen">
   <div class="flex items-stretch h-8 shrink-0 bg-[#141414] border-b border-[#333] text-xs select-none">
-    <div class="flex flex-1 min-w-0 overflow-x-auto" use:tabDrag={{ onMove: reorderTab, onStart: startTabDrag, onEnd: endTabDrag }}>
+    <div class="flex flex-1 min-w-0 overflow-x-auto" data-annotate="tab-bar" use:tabDrag={{ onMove: reorderTab, onStart: startTabDrag, onEnd: endTabDrag }}>
+      <!-- タブは 1 列の keyed each のまま並べる (グループごとの要素で包むと、組み直しでタブの要素が作り直され、
+           名前の入力欄の中身の選択が失われたり、Chromium がポインターの下のタブに mouseenter を送ったりする)。
+           分割している時のグループの枠は、タブごとのクラス (tabGroupClasses) で描く -->
       {#each tabs as tab, index (tab.id)}
         {@const avatar = avatarOf(tab)}
         <!-- ポインターの出入りは吹き出し (TabTooltip) を出すためだけで、操作は中のボタンが受ける -->
         <!-- svelte-ignore a11y_no_static_element_interactions -->
         <div
-          class="group relative touch-none flex items-center min-w-0 max-w-[200px] border-r border-[#333] cursor-default {tabClasses(tab.id === activeTabId, tab.agentState === 'needs-answer')}"
+          class="group relative touch-none flex items-center min-w-0 max-w-[200px] border-r border-[#333] cursor-default {tabClasses(tab.id === activeTabId, tab.agentState === 'needs-answer')} {tabGroupClasses(tab.id)}"
           data-tab-id={tab.id}
           style={tab.id === activeTabId ? `background-color: ${TERMINAL_BG_COLOR};` : ''}
           title={tab.id === activeTabId ? tabSummaryTitle(tabHoverText(tab, avatar !== undefined), summaryBarShown ? undefined : tabSummaryOverride(tab.userSummary, tab.summary)) : undefined}
@@ -1232,29 +1556,47 @@
   <!-- ターミナルと入力エリアは常に同じ大きさで置いたままにし、チャットタブと新規タブの画面はその上に重ねる。
        前面のタブの種類で入力エリアを出し入れすると、裏にあるターミナルの cols / rows が変わってしまう。
        重ねる側に z-index が要るのは、ACE のガター (z-index: 4) が上に透けて出るため -->
-  <div class="flex flex-1 min-h-0">
-    <div class="relative flex flex-col flex-1 min-w-0" bind:this={mainElement} data-annotate="tab-content">
-      <div class="relative flex-1 overflow-hidden" style="background-color: {TERMINAL_BG_COLOR};" bind:this={terminalHost}></div>
-      <div class="h-[100px] shrink-0 border-t border-[#444]" bind:this={editorElement}></div>
+  <div class="flex flex-1 min-h-0" bind:this={tabArea} data-annotate="tab-area">
+    <!-- 区画に分けている時、押した区画にフォーカスする (capture で、中のチャットタブなどより先に) -->
+    <!-- svelte-ignore a11y_no_static_element_interactions -->
+    <div class="relative flex-1 min-w-0" bind:this={mainElement} data-annotate="tab-content" onpointerdowncapture={onPanePointerDown} onfocusin={onPaneFocusIn}>
+      <!-- ターミナルは区画の上の部分に置き、下の TERMINAL_INPUT_HEIGHT は入力エリアの場所として常に空ける
+           (フォーカスで区画の高さが変わると cols / rows が動くため)。共有の入力エリアはフォーカス中のターミナルの区画に重ねる -->
+      <div class="absolute inset-0 overflow-hidden" style="background-color: {TERMINAL_BG_COLOR};" bind:this={terminalHost}></div>
+      {#each contentTabs as tab (tab.id)}
+        <!-- 前面のターミナルの区画にも置く (共有の入力エリアが上に重なる)。押した時に前面が替わっても要素が消えず、
+             mousedown の既定の動きを止められる -->
+        {#if tab.kind === 'terminal' && slotOfTab.has(tab.id)}
+          <!-- 押すと区画が替わり、共有の入力エリアがここへ来てフォーカスを持つ。押した既定の動きでそのフォーカスを外さない -->
+          <!-- svelte-ignore a11y_no_static_element_interactions -->
+          <div class="absolute border-t border-[#444] bg-[#1b1b1b]" style={inputAreaRect(slotOfTab.get(tab.id)!)} data-input-area-of={tab.id} onmousedown={(event) => event.preventDefault()}></div>
+        {/if}
+      {/each}
+      <!-- 隠さない (隠すと activateTab の editor.focus() が効かない)。前面がチャットタブ・空の区画の時は、それが上に重なる -->
+      <div class="absolute border-t border-[#444]" style={inputAreaRect(focusedSlot)} bind:this={editorElement}></div>
       {#if activeTab?.kind === 'terminal' && !activeTab.side}
         {@const tabId = activeTab.id}
-        <!-- ターミナルタブにはヘッダーが無いので、サブターミナルを開くボタンを右上に重ねる (邪魔にならないよう半透明) -->
+        <!-- ターミナルタブにはヘッダーが無いので、サブターミナルを開くボタンを区画の右上に重ねる (邪魔にならないよう半透明) -->
         <button
           type="button"
-          class="absolute top-2 right-5 z-10 flex items-center justify-center w-8 h-7 rounded bg-[#333] text-[#eee] opacity-40 hover:opacity-100 transition-opacity"
+          style={cornerRect(focusedSlot)}
+          class="absolute z-10 flex items-center justify-center w-8 h-7 rounded bg-[#333] text-[#eee] opacity-40 hover:opacity-100 transition-opacity"
           title="Open a terminal beside this one"
           aria-label="Open a terminal"
           onclick={() => openSideTerminal(tabId)}
           data-annotate="open-side-terminal"
+          data-focused-pane-overlay
         ><TerminalIcon /></button>
       {/if}
       {#each contentTabs as tab (tab.id)}
         {#if tab.kind === 'launcher'}
-          <NewTab bind:this={newTabs[tab.id]} active={tab.id === activeTabId} onOpen={(spec) => openTab(spec, tab.id, takeDraftFor(spec))} />
+          <NewTab bind:this={newTabs[tab.id]} active={tab.id === activeTabId} visible={slotOfTab.has(tab.id)} rect={paneRect(tab.id)} onOpen={(spec) => openTab(spec, tab.id, takeDraftFor(spec))} />
         {:else if tab.kind === 'chat'}
           <ChatTab
             bind:this={chatTabs[tab.id]}
             active={tab.id === activeTabId}
+            visible={slotOfTab.has(tab.id)}
+            rect={paneRect(tab.id)}
             target={tab.target}
             avatar={avatarOf(tab)}
             agent={tab.agent}
@@ -1286,6 +1628,31 @@
           />
         {/if}
       {/each}
+      {#if split && tabs.length > 0}
+        {#each slotsOf(grid) as slot (slot)}
+          {#if !paneSlots.has(slot)}
+            <!-- 空の区画。押すと見えているグループに新規タブの画面を足す (他のグループのタブは持ってこない) -->
+            <div
+              class="absolute z-20 flex items-center justify-center bg-[#1b1b1b] text-xs text-[#666] outline-none cursor-pointer"
+              style={slotCss(slot)}
+              role="button"
+              tabindex="-1"
+              aria-label="Open a new tab in this pane"
+              data-empty-pane={slot}
+              data-annotate="empty-pane"
+              onclick={openInEmptyPane}
+              onkeydown={(event) => {
+                if (event.key === 'Enter' || event.key === ' ') {
+                  event.preventDefault();
+                  openInEmptyPane();
+                }
+              }}
+            >Click to open a new tab</div>
+          {/if}
+          <!-- 区画の枠。フォーカス中の区画を強調する。押した位置は下の区画へ通す -->
+          <div class="absolute z-30 pointer-events-none {slot === focusedSlot ? 'pane-frame-focused' : 'pane-frame'}" style={slotCss(slot)}></div>
+        {/each}
+      {/if}
       {#if ready && tabs.length === 0}
         <!-- タブが 1 つも無い時は、新規タブの画面と同じものを出す (タブバーには何も出さない)。
              ここで Open したタブは末尾に足す -->
@@ -1331,7 +1698,7 @@
 </div>
 
 {#if showSettings}
-  <SettingsModal onClose={() => (showSettings = false)} />
+  <SettingsModal onClose={() => (showSettings = false)} onSaved={reloadPaneSettings} />
 {/if}
 
 {#if showAbout}

@@ -293,6 +293,11 @@ export class TerminalSession {
     this.element.style.visibility = active ? 'visible' : 'hidden';
   }
 
+  /** 区画の中の位置と大きさ (CSS の値)。要素は付け替えない (付け替えると textarea のフォーカスと変換中の文字が消える) */
+  place(rect: { left: string; top: string; width: string; height: string }) {
+    Object.assign(this.element.style, rect);
+  }
+
   // Rust から受け取った出力を書き込む (アダプティブレンダリング)
   write(payload: string) {
     const terminal = this.terminal;

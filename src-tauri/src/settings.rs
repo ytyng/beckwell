@@ -29,7 +29,7 @@ use crate::config_override::CONFIG_OVERRIDE_COMMAND_KEY;
 static CONFIG_WRITE_LOCK: Mutex<()> = Mutex::new(());
 
 /// Settings 画面から変えられるキー (ドット区切り)。
-pub const EDITABLE_KEYS: [&str; 13] = [
+pub const EDITABLE_KEYS: [&str; 15] = [
     "startupCommand",
     "workingDirectory",
     "restoreTabs",
@@ -42,6 +42,8 @@ pub const EDITABLE_KEYS: [&str; 13] = [
     "tabSummary.command",
     "tabSummary.apiKey",
     "tabSummary.intervalSeconds",
+    "panes.columnBreakpoints",
+    "panes.rowBreakpoints",
     CONFIG_OVERRIDE_COMMAND_KEY,
 ];
 
@@ -51,13 +53,14 @@ pub const SECRET_KEYS: [&str; 1] = ["tabSummary.apiKey"];
 /// ローカルに `config_override_command` があるのにどのキーを上書きするか分からない時
 /// (未読み込み・読み込み中・失敗) に、override 由来として扱うキー。コマンド以外を全部ロックする
 /// (上書きされる値を「変えた」ように見せても効かないだけなので)。
-pub const OVERRIDE_UNKNOWN_KEYS: [&str; 6] = [
+pub const OVERRIDE_UNKNOWN_KEYS: [&str; 7] = [
     "startupCommand",
     "workingDirectory",
     "restoreTabs",
     "startupTab",
     "targets",
     "tabSummary",
+    "panes",
 ];
 
 fn lock_config_writes() -> std::sync::MutexGuard<'static, ()> {
@@ -176,6 +179,7 @@ fn check_value(key: &str, value: &serde_json::Value) -> Result<(), String> {
         }
         "targets" if !value.is_array() => Err("targets must be a list".into()),
         "startupTab" if !value.is_object() => Err("startupTab must be a mapping".into()),
+        "panes.columnBreakpoints" | "panes.rowBreakpoints" if !value.is_array() => Err(format!("{key} must be a list")),
         _ => Ok(()),
     }
 }

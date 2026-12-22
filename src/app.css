@@ -411,3 +411,39 @@
 [data-tab-drop="after"]::after {
   right: -1px;
 }
+
+/* 区画の分割 (pane-layout.ts)。タブバーのグループの枠と、区画の枠 */
+.tab-grouped {
+  --tab-group-color: #30343a;
+  box-shadow:
+    inset var(--tab-group-left, 0) 0 0 0 var(--tab-group-color),
+    inset calc(-1 * var(--tab-group-right, 0px)) 0 0 0 var(--tab-group-color),
+    inset 0 1px 0 0 var(--tab-group-color),
+    inset 0 -1px 0 0 var(--tab-group-color);
+}
+
+/* 余白は付けない (分割中と 1 区画でタブの位置が変わると、リサイズした時にポインターの下に別のタブが入る) */
+.tab-group-first {
+  --tab-group-left: 1px;
+}
+
+.tab-group-last {
+  --tab-group-right: 1px;
+}
+
+.tab-group-visible {
+  --tab-group-color: #3a6ea5;
+  background-image: linear-gradient(#3a6ea51f, #3a6ea51f);
+}
+
+.tab-in-pane {
+  color: #c8c8c8;
+}
+
+.pane-frame {
+  box-shadow: inset 0 0 0 1px #333;
+}
+
+.pane-frame-focused {
+  box-shadow: inset 0 0 0 1px #3a6ea5;
+}

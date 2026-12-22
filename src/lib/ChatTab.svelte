@@ -30,7 +30,12 @@
   import type { BackgroundTask, ChatHost, ChatProtocol, Item, ModelChoice, NoteLevel, PermissionDecision, PermissionItem, QuestionItem, RemoteControlState, SessionInfo, SessionSummary, SlashCommand } from '$ai-chat/types.ts';
 
   type Props = {
+    // フォーカス中の区画のタブ (キー・検索・Esc・入力欄へのフォーカスを受ける)
     active: boolean;
+    // 見えているか (区画に分けている時は、前面でないタブも見える)。省略時は active
+    visible?: boolean;
+    // 区画の位置と大きさ (left / top / width / height の CSS)。省略時はタブの領域いっぱい
+    rect?: string;
     // 接続先の名前 (config.yaml の targets、またはローカル)
     target: string;
     // このタブで起動するエージェント
@@ -77,7 +82,7 @@
     // セッションごとに覚えておいたタブ名と要約。続きから始めるセッションの一覧に出す
     sessionSummaries?: SavedSessionSummaries;
   };
-  let { active, target, avatar, agent, presetMessage, initialSubmit, initialCwd, initialResume, initialAttach, initialNotes, initialModel, persistent = false, generation, allocateProcessId, onTitleChange, onAgentStateChange, onMoveSession, terminalOpen = false, onToggleTerminal, onActivity, onStateChange, summaryBar = false, summaryAvailable = false, onToggleSummaryBar, sessionSummaries }: Props = $props();
+  let { active, visible, rect, target, avatar, agent, presetMessage, initialSubmit, initialCwd, initialResume, initialAttach, initialNotes, initialModel, persistent = false, generation, allocateProcessId, onTitleChange, onAgentStateChange, onMoveSession, terminalOpen = false, onToggleTerminal, onActivity, onStateChange, summaryBar = false, summaryAvailable = false, onToggleSummaryBar, sessionSummaries }: Props = $props();
   const remote = target !== LOCAL_TARGET;
   const agentLabel = AGENT_LABELS[agent];
   // 起動するとエージェントが報告した一覧に置き換わる (Claude)
@@ -979,8 +984,9 @@
     editor?.setReadOnly(readOnly);
   });
 
+  // 区画に分けている時は、Tab キーでこのタブの中 (cwd 欄など) へ入って前面になることがある。その時は中のフォーカスを動かさない
   $effect(() => {
-    if (active) editor?.focus();
+    if (active && !rootElement?.contains(document.activeElement)) editor?.focus();
   });
 
   // 権限確認に答えると、作業中の表示が会話の末尾に戻ってくる。会話が長いと画面外に出るので、見える位置まで送る
@@ -1093,6 +1099,11 @@
   // タブを閉じる前の確認 (CloseTabConfirm) を取り消した後に、フォーカスを入力欄へ戻す
   export function focusInput() {
     editor?.focus();
+  }
+
+  /** node がこのタブの中身か (区画に分けている時、フォーカスを受けた要素がどの区画のものかを決める) */
+  export function containsNode(node: Node): boolean {
+    return rootElement?.contains(node) ?? false;
   }
 
   // snapshot に入るものが変わったら、ページに保存を予約させる
@@ -1415,7 +1426,8 @@
 <div
   bind:this={rootElement}
   class="absolute inset-0 z-10 flex flex-col bg-[#231003] text-[#d4d4d4] text-sm"
-  style:visibility={active ? 'visible' : 'hidden'}
+  style={rect}
+  style:visibility={(visible ?? active) ? 'visible' : 'hidden'}
 >
   <header class="flex items-center gap-2 px-3 h-10 shrink-0 bg-[#141414] border-b border-[#333] text-xs">
     <div class="flex items-center gap-1 min-w-0 flex-1">

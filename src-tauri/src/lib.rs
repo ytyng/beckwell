@@ -18,6 +18,7 @@ mod claude_transfer;
 mod config_override;
 mod crash_log;
 mod notify;
+mod panes;
 mod persistent_session;
 mod session_summaries;
 mod settings;
@@ -96,6 +97,9 @@ struct Config {
     // 終了した時のタブを次の起動で開き直す (tab_state.rs)。省略時は有効
     #[serde(rename = "restoreTabs")]
     restore_tabs: Option<bool>,
+    // ウインドウの大きさで区画に分ける (panes.rs)
+    #[serde(default)]
+    panes: panes::PanesConfig,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -957,13 +961,15 @@ struct StartupSettings {
     tab: Option<StartupTab>,
     // 終了した時のタブを開き直すか
     restore_tabs: bool,
+    // 区画の分割。設定を読めない時は既定値
+    panes: panes::PanesConfig,
 }
 
 // 起動時にフロントが読む設定。設定を読めない時は既定値
 #[tauri::command]
 async fn get_startup_settings() -> StartupSettings {
     let config = load_config().unwrap_or_default();
-    StartupSettings { tab: config.startup_tab, restore_tabs: config.restore_tabs.unwrap_or(true) }
+    StartupSettings { tab: config.startup_tab, restore_tabs: config.restore_tabs.unwrap_or(true), panes: config.panes }
 }
 
 // タブ名と要約の自動生成の設定のうち、フロントが使うもの (有効か・要約の出し方・間隔)。
@@ -1159,5 +1165,15 @@ mod tests {
         let _ = child.wait();
         let _ = std::fs::remove_dir(&directory);
         assert_eq!(cwd.map(std::path::PathBuf::from), Some(directory));
+    }
+
+    #[test]
+    fn settings_validation_reads_panes_and_refuses_bad_breakpoints() {
+        let doc = |yaml: &str| serde_yaml::from_str::<serde_yaml::Mapping>(yaml).unwrap();
+        assert!(super::validate_config_doc(&doc("panes:\n  columnBreakpoints: [1100, 1800]\n  rowBreakpoints: []")).is_ok());
+        assert!(super::validate_config_doc(&doc("panes:\n  columnBreakpoints: [1800, 1100]")).is_err());
+        assert!(super::validate_config_doc(&doc("panes:\n  rowBreakpoints: [0]")).is_err());
+        let config = super::parse_config_doc(doc("startupCommand: ls"), std::path::Path::new("config.yaml")).unwrap();
+        assert_eq!(config.panes, super::panes::PanesConfig::default());
     }
 }

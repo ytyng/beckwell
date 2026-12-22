@@ -4,6 +4,7 @@
 // 設定全体を Config と build_targets で検証し直す。ここの検証は送る前に項目の横へ出すためのもの。
 
 import { ALL_AGENTS, CHAT_AGENTS, type Agent } from './tab-spec';
+import { DEFAULT_PANE_BREAKPOINTS, MAX_SPLITS } from './pane-layout';
 
 export const CONFIG_OVERRIDE_COMMAND_KEY = 'config_override_command';
 
@@ -91,6 +92,9 @@ export interface FormValues {
   summaryModel: string;
   summaryCommand: string;
   summaryInterval: string;
+  /// 区画の分割 (panes)。カンマか空白で区切った数。空は「分けない」(空のリスト)
+  paneColumns: string;
+  paneRows: string;
   apiKeyMode: 'op' | 'direct';
   apiKeyInput: string;
   removeApiKey: boolean;
@@ -183,6 +187,8 @@ export function initialValues(view: SettingsView): FormValues {
     summaryModel: str(summary.model),
     summaryCommand: str(summary.command),
     summaryInterval: typeof summary.intervalSeconds === 'number' ? String(summary.intervalSeconds) : '',
+    paneColumns: breakpointsText(obj(v.panes).columnBreakpoints, DEFAULT_PANE_BREAKPOINTS.columnBreakpoints),
+    paneRows: breakpointsText(obj(v.panes).rowBreakpoints, DEFAULT_PANE_BREAKPOINTS.rowBreakpoints),
     // ファイルにキーを置いている人にはその状態を見せ、それ以外は 1Password を先に案内する
     apiKeyMode: apiKeySet ? 'direct' : 'op',
     apiKeyInput: '',
@@ -191,6 +197,23 @@ export function initialValues(view: SettingsView): FormValues {
     clearOverrideCommand: false,
     overrideCommandPresent: CONFIG_OVERRIDE_COMMAND_KEY in v,
   };
+}
+
+/// ファイルに書かれていなければ既定値を出す (空欄は「分けない」なので、空欄で既定を表せない)
+function breakpointsText(value: unknown, fallback: number[]): string {
+  return (Array.isArray(value) ? value : fallback).join(', ');
+}
+
+/// 区画の分割の値 ("1100, 1800")。カンマか空白で区切る。空は空のリスト (分けない)。規則は Rust の panes.rs と同じ
+export function parseBreakpoints(text: string): { ok: true; value: number[] } | { ok: false; message: string } {
+  const values = text
+    .split(/[\s,]+/)
+    .filter((part) => part !== '')
+    .map(Number);
+  if (values.some((value) => !Number.isInteger(value) || value <= 0)) return { ok: false, message: 'Use whole numbers greater than 0' };
+  if (values.length > MAX_SPLITS - 1) return { ok: false, message: `Up to ${MAX_SPLITS - 1} values` };
+  if (values.some((value, i) => i > 0 && value <= values[i - 1])) return { ok: false, message: 'List the values in ascending order' };
+  return { ok: true, value: values };
 }
 
 /// `field` の値が config_override_command から来るか (settings.rs の is_overridden と同じ規則)。
@@ -256,6 +279,13 @@ export function validate(values: FormValues, initial: FormValues, overridden: st
     interval !== initial.summaryInterval.trim(),
     interval === '' || /^\d+$/.test(interval) ? null : 'Enter whole seconds (15 or more)',
   );
+  for (const [key, now, before] of [
+    ['panes.columnBreakpoints', values.paneColumns, initial.paneColumns],
+    ['panes.rowBreakpoints', values.paneRows, initial.paneRows],
+  ] as const) {
+    const parsed = parseBreakpoints(now);
+    add(key, now.trim() !== before.trim(), parsed.ok ? null : parsed.message);
+  }
   if (values.apiKeyMode === 'direct' && values.apiKeyInput.trim() !== '' && /\s/.test(values.apiKeyInput.trim())) {
     add('tabSummary.apiKey', true, 'The API key has no spaces');
   }
@@ -295,6 +325,13 @@ export function buildChanges(values: FormValues, initial: FormValues, overridden
         ? { key: 'tabSummary.intervalSeconds', op: 'unset' }
         : { key: 'tabSummary.intervalSeconds', op: 'set', value: Number(interval) },
     );
+  }
+  for (const [key, now, before] of [
+    ['panes.columnBreakpoints', values.paneColumns, initial.paneColumns],
+    ['panes.rowBreakpoints', values.paneRows, initial.paneRows],
+  ] as const) {
+    const parsed = parseBreakpoints(now);
+    if (now.trim() !== before.trim() && parsed.ok) changes.push({ key, op: 'set', value: parsed.value });
   }
   const tab = (v: FormValues) =>
     v.startupTabEnabled ? JSON.stringify({ target: v.startupTabTarget, mode: v.startupTabMode, agent: v.startupTabAgent }) : '';
