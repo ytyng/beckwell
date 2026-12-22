@@ -453,7 +453,7 @@ fn launch_app(args: &[String]) -> Result<(), String> {
 }
 
 // The <name>.app in <name>.app/Contents/MacOS/<executable>
-fn app_bundle(executable: &Path) -> Option<PathBuf> {
+pub fn app_bundle(executable: &Path) -> Option<PathBuf> {
     let macos = executable.parent()?;
     let contents = macos.parent()?;
     let bundle = contents.parent()?;

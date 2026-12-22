@@ -23,6 +23,9 @@ ignore-build-dependencies = true
 ignore-dev-dependencies = true
 # The macOS universal dmg (aarch64 + x86_64) and the Windows x64 NSIS installer
 targets = ["aarch64-apple-darwin", "x86_64-apple-darwin", "x86_64-pc-windows-msvc"]
+# cargo-about's built-in clarifications for crates whose license files it cannot read on its own
+# (ring's mixed BoringSSL / ISC texts; rustls' three license files), both pulled in by the updater
+workarounds = ["ring", "rustls"]
 
 # cargo-about takes a source file that starts with a license notice (src/regex_syntax.rs) as the
 # license text of schemars_derive and would embed that file. Name the real license file instead.

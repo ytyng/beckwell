@@ -28,6 +28,7 @@ mod settings;
 mod tab_state;
 mod tab_summary;
 mod target;
+mod update;
 
 // The PTY of one tab
 // master has its own Mutex so the session list lock is not held during resize.
@@ -588,6 +589,7 @@ fn build_menu(app: &tauri::App) -> tauri::Result<tauri::menu::Menu<tauri::Wry>> 
         // (CYBERNEURA-DEV-1460)
         .item(&open_about)
         .item(&open_licenses)
+        .item(&update::menu_item(app)?)
         .separator()
         .item(&open_settings)
         .separator();
@@ -641,6 +643,10 @@ fn handle_menu_event(app_handle: &AppHandle, event: tauri::menu::MenuEvent) {
     #[cfg(target_os = "macos")]
     if action == quit::MENU_ID {
         app_handle.exit(0);
+        return;
+    }
+    if action == update::MENU_ID {
+        update::check(app_handle);
         return;
     }
     if action == "install_cli" {
@@ -1013,6 +1019,18 @@ struct StartupSettings {
     panes: panes::PanesConfig,
 }
 
+// Whether tabs reopen at the next start (the same default as get_startup_settings)
+fn restore_tabs_enabled() -> bool {
+    load_config().map(|config| config.restore_tabs.unwrap_or(true)).unwrap_or(true)
+}
+
+// The shells (terminal tabs and sub-terminals) and agents (chat tabs) still running. Both lists
+// drop a process when it exits
+fn running_sessions(app_handle: &AppHandle) -> update::Running {
+    let terminals = app_handle.state::<AppState>().sessions.lock().unwrap().map.len();
+    update::Running { agents: agent_process::running_count(app_handle), terminals }
+}
+
 // Settings the frontend reads at startup. Defaults when the settings cannot be read
 #[tauri::command]
 async fn get_startup_settings() -> StartupSettings {
@@ -1110,6 +1128,7 @@ pub fn run() {
     builder
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_updater::Builder::new().build())
         .manage(AppState::default())
         .manage(cli::CliState::default())
         .manage(agent_process::AgentState::default())
@@ -1199,6 +1218,7 @@ pub fn run() {
                 }
                 tauri::RunEvent::Exit => {
                     agent_process::stop_all_and_wait(app_handle);
+                    update::relaunch_if_installed(app_handle);
                 }
                 _ => {}
             }
