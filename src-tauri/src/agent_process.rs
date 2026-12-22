@@ -141,6 +141,11 @@ pub fn stop_all_and_wait(app_handle: &AppHandle) {
     }
 }
 
+// The agents still running (a process leaves the list when it exits)
+pub fn running_count(app_handle: &AppHandle) -> usize {
+    app_handle.state::<AgentState>().processes.lock().unwrap().map.len()
+}
+
 // Called when the frontend initializes. On a page reload, ends any processes the previous page
 // started that are still around. The frontend numbers from the one after highest_id and attaches
 // the generation to subsequent agent_start calls

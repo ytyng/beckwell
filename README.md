@@ -19,6 +19,7 @@ This app aims for a user experience like Claude Desktop, and makes chatting with
 - **Dark theme**: no white flash at startup
 - **Modern UI with Tailwind CSS 4**
 - **Single instance**: prevents multiple launches and brings the existing window to the front
+- **Check for Updates…**: in the app menu. Never checks by itself; when a new version is available it asks before downloading, says which agents and terminals restarting would stop, and reopens the tabs after the restart
 - **Command line**: `beckwell -p "message"` opens a tab with the message in the input box. With `--submit` it sends it right away to start the work (from cron, for example). `--title` / `--summary` set the tab's name and summary, and `--notify` shows an OS notification
 - **Dynamic resizing**: the terminal size adjusts automatically with ResizeObserver
 
@@ -105,7 +106,7 @@ cd src-tauri && cargo test   # Rust unit tests
 
 Bump `version` in `src-tauri/tauri.conf.json` and land it on main, and GitHub Actions (`.github/workflows/release.yml`) builds a universal macOS `.dmg` (signed with Developer ID and notarized, both the `.app` and the `.dmg`) and a Windows NSIS installer (`.exe`, unsigned) and publishes them to a GitHub Release. The tests (svelte-check / vitest / cargo test) run on both macOS and Windows. Set `version` in `package.json` and `src-tauri/Cargo.toml` to the same value too. A push that does not change the version does nothing.
 
-The repository Secrets need the following 6. If even one is missing, the release fails before creating the draft. After registering them, re-run the Release workflow from Actions with `Run workflow` (workflow_dispatch).
+The repository Secrets need the following 8. If even one is missing, the release fails before creating the draft. After registering them, re-run the Release workflow from Actions with `Run workflow` (workflow_dispatch).
 
 | Secret | Contents |
 |---|---|
@@ -115,6 +116,10 @@ The repository Secrets need the following 6. If even one is missing, the release
 | `APPLE_ID` | The email address of the Apple ID used for notarization |
 | `APPLE_PASSWORD` | An app-specific password for that Apple ID (issued at appleid.apple.com) |
 | `APPLE_TEAM_ID` | Team ID (e.g. `2YN5TLNQ9J`) |
+| `TAURI_SIGNING_PRIVATE_KEY` | The updater's private key (`pnpm tauri signer generate`). Kept in 1Password: losing it means installed apps can no longer be updated |
+| `TAURI_SIGNING_PRIVATE_KEY_PASSWORD` | The password of that key |
+
+The Release also carries the signed update files (`Beckwell.app.tar.gz`, the `.exe`, their `.sig`s) and `latest.json`, which Check for Updates… reads.
 
 ## Project structure
 
@@ -381,6 +386,10 @@ Command+Q asks before quitting ("Quit Beckwell?" as a sheet on the window), beca
 (chat agents and terminal sessions stop; persistent SSH sessions keep running on the server). Press Quit (the
 default button, so Return works too) or Command+Q again to quit. Choosing Quit Beckwell in the app menu
 with the mouse, the Dock's Quit, logging out and shutting down quit without asking.
+
+### Updating
+
+Beckwell → Check for Updates… looks for a newer Release. If there is one, it asks before downloading anything: Install and Restart stops every agent and shell running in the tabs (the question counts them; a reply or a command in progress is cut off, persistent SSH sessions keep running on the server), installs the new version and starts it again, and the tabs reopen as after any quit. Versions before 0.65.0 do not have the menu item; update them once by hand (the `.dmg` / installer from the Release, or `brew upgrade --cask beckwell`).
 
 ### When it crashes
 
