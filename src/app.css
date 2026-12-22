@@ -4,7 +4,7 @@
   color-scheme: dark;
 }
 
-/* RobotoMono Nerd Font の読み込み */
+/* Load RobotoMono Nerd Font */
 @font-face {
   font-family: "RobotoMono Nerd Font Mono";
   src: url("/fonts/RobotoMonoNerdFontMono-Regular.ttf") format("truetype");
@@ -21,7 +21,7 @@
   font-display: block;
 }
 
-/* xterm.js のフォント設定 */
+/* Font settings for xterm.js */
 .xterm {
   font-family: "RobotoMono Nerd Font Mono", "RobotoMono Nerd Font", "Roboto Mono", Consolas, "Courier New", monospace !important;
   font-size: 14px !important;
@@ -37,7 +37,7 @@
   font-family: "RobotoMono Nerd Font Mono", "RobotoMono Nerd Font", "Roboto Mono", Consolas, "Courier New", monospace !important;
 }
 
-/* モバイル風のシンプルなスクロールバー (Tauri/WebKit 用) */
+/* Simple mobile-style scrollbar (for Tauri/WebKit) */
 ::-webkit-scrollbar {
   width: 6px;
   height: 6px;
@@ -57,7 +57,7 @@
   background: rgba(128, 128, 128, 0.7);
 }
 
-/* チャットタブの Markdown (marked が出す素の要素に見た目を付ける。Tailwind の preflight が既定の見た目を消すため) */
+/* Markdown in chat tabs (styles the bare elements marked emits, because Tailwind's preflight removes the default styles) */
 .markdown > :first-child {
   margin-top: 0;
 }
@@ -162,7 +162,7 @@
   border-color: #444;
 }
 
-/* 幅の広い表は、表だけを横スクロールさせる */
+/* Wide tables scroll horizontally on their own */
 .markdown table {
   display: block;
   max-width: 100%;
@@ -204,8 +204,8 @@
   margin-top: 0;
 }
 
-/* 整形済みテキストのコピーボタン (chat/copy.ts)。ホバーした時だけ右上に出し、コピーした後の 3 秒はチェックマークにする。
-   アイコンは mask で描き、ボタンの中身を空にしておく (会話の検索や選択したテキストに混ざらないように) */
+/* Copy button for preformatted text (chat/copy.ts). Shown at the top right only on hover; for 3 seconds after copying it becomes a check mark.
+   The icon is drawn with a mask and the button is left empty (so it does not get mixed into conversation search or selected text) */
 .code-block {
   position: relative;
 }
@@ -264,9 +264,9 @@
   background: #333;
 }
 
-/* エージェントの応答を Markdown のままコピーするボタン (CYBERNEURA-DEV-1513、chat/CopyMarkdownButton.svelte)。
-   見た目は .copy-code と同じで、応答全体の右上に置く。応答の先頭がコードブロックでも、そのコピーボタンと重ならないよう、
-   右に余白を取ってボタンを本文の外側に置く */
+/* Button that copies an agent reply as Markdown (CYBERNEURA-DEV-1513, chat/CopyMarkdownButton.svelte).
+   It looks the same as .copy-code and sits at the top right of the whole reply. So that it does not overlap the copy button of a code block at the start of the reply,
+   the reply takes a right margin and the button is placed outside the body text */
 .reply-block {
   position: relative;
   padding-right: 28px;
@@ -277,7 +277,7 @@
   right: 0;
 }
 
-/* チャットの会話の中の検索 (Cmd+F) の一致。ChatTab が CSS.highlights に登録する */
+/* Matches of the in-conversation search (Cmd+F) in chat. ChatTab registers them in CSS.highlights */
 ::highlight(chat-find) {
   background-color: rgba(250, 204, 21, 0.35);
 }
@@ -288,10 +288,10 @@
 }
 
 /*
- * タブの番号の、エージェントが動いている間の黄色の丸 (CYBERNEURA-DEV-1485)。
- * 丸 (::before) が大きさと明るさを周期的に変え、同じ周期で外側に輪 (::after) が広がって消える。
- * 番号の文字は要素そのものに載っていて動かさない (丸だけを擬似要素にしているのはこのため)。
- * 丸の最小値 (scale 0.82 / opacity 0.7) は、濃い文字の番号が読める範囲に留めている
+ * The yellow dot on a tab's number while its agent is working (CYBERNEURA-DEV-1485).
+ * The dot (::before) periodically changes size and brightness, and with the same period a ring (::after) spreads outward and fades.
+ * The number's text sits on the element itself and does not move (this is why only the dot is a pseudo-element).
+ * The dot's minimum (scale 0.82 / opacity 0.7) is kept within the range where a dark-text number stays readable
  */
 .tab-working-indicator,
 .tab-answer-indicator {
@@ -312,7 +312,7 @@
 
 .tab-working-indicator::before {
   background-color: var(--color-amber-400, oklch(82.8% 0.189 84.429));
-  /* 光彩は形を固定し、丸と一緒に transform / opacity で動かす (影そのものを補間すると毎フレーム再描画になる) */
+  /* The glow keeps a fixed shape and moves with the dot via transform / opacity (interpolating the shadow itself would repaint every frame) */
   box-shadow: 0 0 5px 1px color-mix(in srgb, var(--color-amber-400, oklch(82.8% 0.189 84.429)) 45%, transparent);
   animation: tab-working-pulse 1.6s ease-in-out infinite;
 }
@@ -348,8 +348,8 @@
 }
 
 /*
- * 返事待ちの赤い丸。黄色の丸の滑らかな脈と見分けられるよう、はっきり点滅させる。
- * 周期は 1 秒 (光の点滅の発作を避ける目安の、1 秒に 3 回を超えない)
+ * The red dot while waiting for an answer. It blinks clearly so it can be told apart from the yellow dot's smooth pulse.
+ * The period is 1 second (staying within the guideline for avoiding photosensitive seizures: no more than 3 flashes per second)
  */
 .tab-answer-indicator::before {
   background-color: #e7000b;
@@ -369,7 +369,7 @@
   }
 }
 
-/* 動きを減らす設定の時は、従来どおり止まった丸だけを出す */
+/* When reduced motion is set, show only the still dot, as before */
 @media (prefers-reduced-motion: reduce) {
   .tab-working-indicator::before {
     animation: none;
@@ -387,7 +387,7 @@
   }
 }
 
-/* タブバーのドラッグでの並べ替え (tab-drag.ts)。挿入先のタブの左右の端に縦の線を出す */
+/* Drag-to-reorder in the tab bar (tab-drag.ts). Draws a vertical line at the left or right edge of the target tab */
 [data-tab-dragging] {
   opacity: 0.45;
 }
@@ -412,7 +412,7 @@
   right: -1px;
 }
 
-/* 区画の分割 (pane-layout.ts)。タブバーのグループの枠と、区画の枠 */
+/* Split panes (pane-layout.ts): the group frames in the tab bar and the pane frames */
 .tab-grouped {
   --tab-group-color: #30343a;
   box-shadow:
@@ -422,7 +422,7 @@
     inset 0 -1px 0 0 var(--tab-group-color);
 }
 
-/* 余白は付けない (分割中と 1 区画でタブの位置が変わると、リサイズした時にポインターの下に別のタブが入る) */
+/* No margin: if tab positions differed between split and a single pane, a resize would put another tab under the pointer */
 .tab-group-first {
   --tab-group-left: 1px;
 }

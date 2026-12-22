@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-// @ts-expect-error node:fs の型 (@types/node) は入れていない。テストは node で動く
+// @ts-expect-error the types for node:fs (@types/node) are not installed. The tests run in node
 import { readFileSync } from 'node:fs';
 import { normalizeUserSummary, normalizeUserTitle, TAB_ANSWER_INDICATOR_CLASS, TAB_WORKING_INDICATOR_CLASS, tabClasses, tabDotClasses, tabHoverTitle, tabIndicatorLabel, tabLabel, tabNameOverride, tabNumberClasses, tabSummaryOverride, tabSummaryTitle, tabTitle, USER_SUMMARY_MAX_LENGTH, USER_TITLE_MAX_LENGTH, WAITING_BADGE, WAITING_TITLE_SUFFIX } from './tab-bar';
 
@@ -12,7 +12,7 @@ describe('tabClasses', () => {
   it('turns red while the tab waits for the user, in front and behind', () => {
     expect(tabClasses(true, true)).toContain('text-[#ff8a80]');
     expect(tabClasses(false, true)).toContain('text-[#ff8a80]');
-    // 裏のタブは背景も変える (文字色だけだと、ほかのタブの灰色と並んで埋もれる)
+    // Background tabs also change the background (with text color alone, they get lost next to the gray of the other tabs)
     expect(tabClasses(false, true)).toContain('bg-[#331416]');
     expect(tabClasses(true, true)).not.toContain('text-[#8a8a8a]');
   });
@@ -34,7 +34,7 @@ describe('tabLabel / tabHoverTitle (avatar)', () => {
     expect(tabLabel('york: workspace', 'york', false)).toBe('york: workspace');
     expect(tabLabel('york: workspace', 'york', true)).toBe('workspace');
     expect(tabLabel('york', 'york', true)).toBe('');
-    // 名前が一致するだけの別の題は削らない
+    // A different title that only matches the name is not trimmed
     expect(tabLabel('yorkshire: x', 'york', true)).toBe('yorkshire: x');
     expect(tabLabel('user@host: ~', 'york', true)).toBe('user@host: ~');
   });
@@ -78,9 +78,9 @@ describe('tab indicator', () => {
   });
 
   it('defines the indicator animation in app.css, with a reduced-motion fallback', () => {
-    // vitest は CSS の import を空にするので、ファイルを直接読む
+    // vitest turns CSS imports into empty modules, so read the file directly
     const css = readFileSync(new URL('../app.css', import.meta.url), 'utf8');
-    // `from` 以降でセレクターを含むルールの中身を全部つなげて返す (共通部分を並べて書いたルールも拾う)
+    // Join and return the bodies of all rules after `from` that contain the selector (also picks up rules that list shared selectors together)
     const rule = (from: number, selector: string) => {
       let body = '';
       for (let at = css.indexOf(`${selector}`, from); at >= 0; at = css.indexOf(`${selector}`, at + 1)) {

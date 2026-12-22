@@ -9,7 +9,7 @@ function box(left: number, width: number): DOMRect {
 
 describe('TabTooltip.svelte', () => {
   it('measures the visible range on the tab bar even when the tab sits in a wrapper without a box (display: contents)', () => {
-    // Arrange: タブバーの左端で、タブ (0〜200) の左半分がスクロールで隠れている
+    // Arrange: at the left end of the tab bar, the left half of the tab (0 to 200) is scrolled out of view
     const bar = document.createElement('div');
     bar.dataset.annotate = 'tab-bar';
     bar.getBoundingClientRect = () => box(100, 600);
@@ -31,7 +31,7 @@ describe('TabTooltip.svelte', () => {
     const tooltip = target.querySelector<HTMLElement>('[role="tooltip"]')!;
     const left = parseFloat(tooltip.style.left);
 
-    // Assert (見えている 100〜200 の中央 = 150 に置く。jsdom では吹き出しの幅が 0 なので、左端がその中央になる)
+    // Assert (placed at the middle of the visible 100 to 200 = 150; jsdom gives the bubble a width of 0, so its left edge is that middle)
     expect(left).toBe(150);
     unmount(component);
     bar.remove();

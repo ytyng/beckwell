@@ -1,14 +1,14 @@
-// Settings 画面 (CYBERNEURA-DEV-1302) のフォームの論理: 読み込んだ値 → フォームの値 → 保存パッチ。
-// Tauri にも DOM にも依存しないので vitest で直接テストする (settings-form.test.ts)。
-// バックエンド (src-tauri/src/settings.rs) は変えてよいキーを `EDITABLE_KEYS` で絞り、保存の前に
-// 設定全体を Config と build_targets で検証し直す。ここの検証は送る前に項目の横へ出すためのもの。
+// Form logic for the Settings screen (CYBERNEURA-DEV-1302): loaded values → form values → save patch.
+// It depends on neither Tauri nor the DOM, so it is tested directly in vitest (settings-form.test.ts).
+// The backend (src-tauri/src/settings.rs) limits the keys that may be changed with `EDITABLE_KEYS`, and before saving
+// it validates the whole config again with Config and build_targets. The validation here is for showing errors next to fields before sending.
 
 import { ALL_AGENTS, CHAT_AGENTS, type Agent } from './tab-spec';
 import { DEFAULT_PANE_BREAKPOINTS, MAX_SPLITS } from './pane-layout';
 
 export const CONFIG_OVERRIDE_COMMAND_KEY = 'config_override_command';
 
-/// 保存要求の 1 項目 (settings.rs の FieldChange)
+/// One field of a save request (FieldChange in settings.rs)
 export type FieldChange = { key: string; op: 'set'; value: unknown } | { key: string; op: 'unset' };
 
 export interface SettingsView {
@@ -18,9 +18,9 @@ export interface SettingsView {
   hasComments: boolean;
   backupPath: string;
   backupExists: boolean;
-  /// ローカルの config.yaml の値 (秘密は消してある)
+  /// Values from the local config.yaml (secrets removed)
   local: { values: Record<string, unknown> | null; secretsSet: string[] };
-  /// config_override_command が値を与えるキー
+  /// Keys whose values come from config_override_command
   overridden: string[];
   overrideError: string | null;
   overridePending: boolean;
@@ -47,18 +47,18 @@ export const DISPLAYS = [
 
 export const AGENTS: Agent[] = ALL_AGENTS;
 
-/// 接続先の `agents` に書けるもの (`shell` は書けない: build_targets が拒否する。素のシェルは常に開ける)
+/// What can be written in a target's `agents` (`shell` cannot: build_targets rejects it. A bare shell can always be opened)
 export const TARGET_AGENTS: Agent[] = CHAT_AGENTS;
 
 export const OP_COMMAND_EXAMPLE = 'op read "op://<vault>/<item>/<field>"';
 
-/// 1Password のその欄に入れる YAML (config.yaml へマージされる)
+/// YAML to put in that 1Password field (merged into config.yaml)
 export const OVERRIDE_YAML_TEMPLATE = 'tabSummary:\n  apiKey: sk-...\n';
 
-/// 真偽値の項目: '' = 未設定 (既定) / 'true' / 'false'
+/// Boolean fields: '' = not set (default) / 'true' / 'false'
 export type Toggle = '' | 'true' | 'false';
 
-/// 接続先 1 つ分のフォーム。フォームで扱わないキー (`opBridge` 等) は `extra` に入れて、そのまま書き戻す
+/// The form for one target. Keys the form does not handle (`opBridge` etc.) go in `extra` and are written back as they are
 export interface TargetForm {
   name: string;
   kind: 'ssh' | 'kubernetes';
@@ -69,7 +69,7 @@ export interface TargetForm {
   deployment: string;
   container: string;
   workingDirectory: string;
-  /// null = 省略 (claude と codex の両方)
+  /// null = omitted (both claude and codex)
   agents: Agent[] | null;
   skipPermissions: boolean;
   forwardAgent: boolean;
@@ -92,16 +92,16 @@ export interface FormValues {
   summaryModel: string;
   summaryCommand: string;
   summaryInterval: string;
-  /// 区画の分割 (panes)。カンマか空白で区切った数。空は「分けない」(空のリスト)
+  /// Split panes (panes): numbers separated by commas or spaces. Empty means never split (an empty list)
   paneColumns: string;
   paneRows: string;
   apiKeyMode: 'op' | 'direct';
   apiKeyInput: string;
   removeApiKey: boolean;
   overrideCommand: string;
-  /// Reset を押した: ファイルの config_override_command を消す (値が空・不正で残っている時も)
+  /// Reset was pressed: remove config_override_command from the file (also when it is left with an empty or invalid value)
   clearOverrideCommand: boolean;
-  /// 読み込んだ時、ファイルに config_override_command のキーがあったか
+  /// Whether the file had a config_override_command key when it was loaded
   overrideCommandPresent: boolean;
 }
 
@@ -135,7 +135,7 @@ export function targetFromConfig(value: unknown): TargetForm {
   };
 }
 
-/// config.yaml に書く形。空の項目は書かない (null も書かない)
+/// The form written to config.yaml. Empty fields are not written (null is not written either)
 export function targetToConfig(t: TargetForm): Record<string, unknown> {
   const out: Record<string, unknown> = { name: t.name.trim() };
   const put = (key: string, value: string) => {
@@ -155,7 +155,7 @@ export function targetToConfig(t: TargetForm): Record<string, unknown> {
   if (t.skipPermissions) out.skipPermissions = true;
   if (t.kind === 'ssh' && t.forwardAgent) out.forwardAgent = true;
   put('avatar', t.avatar);
-  // ssh だけのキー (opBridge) は kubernetes に切り替えたら落とす (build_targets が拒否するため)
+  // Keys that are only for ssh (opBridge) are dropped when switching to kubernetes (because build_targets rejects them)
   for (const [key, value] of Object.entries(t.extra)) {
     if (t.kind === 'kubernetes' && key === 'opBridge') continue;
     out[key] = value;
@@ -189,7 +189,7 @@ export function initialValues(view: SettingsView): FormValues {
     summaryInterval: typeof summary.intervalSeconds === 'number' ? String(summary.intervalSeconds) : '',
     paneColumns: breakpointsText(obj(v.panes).columnBreakpoints, DEFAULT_PANE_BREAKPOINTS.columnBreakpoints),
     paneRows: breakpointsText(obj(v.panes).rowBreakpoints, DEFAULT_PANE_BREAKPOINTS.rowBreakpoints),
-    // ファイルにキーを置いている人にはその状態を見せ、それ以外は 1Password を先に案内する
+    // People who keep the key in the file are shown that state; everyone else is pointed to 1Password first
     apiKeyMode: apiKeySet ? 'direct' : 'op',
     apiKeyInput: '',
     removeApiKey: false,
@@ -199,12 +199,12 @@ export function initialValues(view: SettingsView): FormValues {
   };
 }
 
-/// ファイルに書かれていなければ既定値を出す (空欄は「分けない」なので、空欄で既定を表せない)
+/// Shows the default when the file does not set it (an empty field means "never split", so it cannot stand for the default)
 function breakpointsText(value: unknown, fallback: number[]): string {
   return (Array.isArray(value) ? value : fallback).join(', ');
 }
 
-/// 区画の分割の値 ("1100, 1800")。カンマか空白で区切る。空は空のリスト (分けない)。規則は Rust の panes.rs と同じ
+/// Pane breakpoints ("1100, 1800"), separated by commas or spaces. Empty is an empty list (never split). The same rules as panes.rs in Rust
 export function parseBreakpoints(text: string): { ok: true; value: number[] } | { ok: false; message: string } {
   const values = text
     .split(/[\s,]+/)
@@ -216,8 +216,8 @@ export function parseBreakpoints(text: string): { ok: true; value: number[] } | 
   return { ok: true, value: values };
 }
 
-/// `field` の値が config_override_command から来るか (settings.rs の is_overridden と同じ規則)。
-/// 子が上書きされていても true (`startupTab` / `targets` は丸ごと書き換えるため)
+/// Whether the value of `field` comes from config_override_command (the same rule as is_overridden in settings.rs).
+/// true even if only a child is overridden (because `startupTab` / `targets` are rewritten as a whole)
 export function isOverridden(overridden: string[], field: string): boolean {
   return overridden.some((key) => key === field || field.startsWith(`${key}.`) || key.startsWith(`${field}.`));
 }
@@ -262,7 +262,7 @@ export function validateTargets(targets: TargetForm[]): string | null {
   return null;
 }
 
-/// ユーザーが変えた項目のエラー (override 由来の項目は除く)
+/// Errors for fields the user changed (excluding fields that come from the override)
 export function validate(values: FormValues, initial: FormValues, overridden: string[]): Record<string, string> {
   const errors: Record<string, string> = {};
   const add = (field: string, changed: boolean, message: string | null) => {
@@ -306,7 +306,7 @@ function flag(key: string, now: Toggle, before: Toggle): FieldChange | null {
   return now === '' ? { key, op: 'unset' } : { key, op: 'set', value: now === 'true' };
 }
 
-/// 保存パッチ: 読み込んだ時から変わった項目だけ。override 由来の項目は入れない
+/// Save patch: only the fields that changed since loading. Fields that come from the override are not included
 export function buildChanges(values: FormValues, initial: FormValues, overridden: string[]): FieldChange[] {
   const changes: (FieldChange | null)[] = [
     text('startupCommand', values.startupCommand, initial.startupCommand),

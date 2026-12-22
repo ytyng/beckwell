@@ -1,29 +1,29 @@
-// チャットの会話の中の文字列検索 (Cmd+F)。
-// WKWebView にはページ内検索が無いので自前で探す。見つけた位置は Range で返し、
-// 塗るのは呼び出し側 (CSS Custom Highlight API)。DOM には触らない。
+// Text search within the chat conversation (Cmd+F).
+// WKWebView has no find-in-page, so we search ourselves. Matches are returned as Ranges, and
+// the caller paints them (CSS Custom Highlight API). The DOM is not touched.
 
-// Range は webview が DOM の変更に追従させ続けるので、1 文字の検索で数十万件を作らない
+// The webview keeps Ranges updated as the DOM changes, so do not create hundreds of thousands of them for a one-character search
 export const FIND_MAX_MATCHES = 5000;
 
 export type FindResult = {
   ranges: Range[];
-  // FIND_MAX_MATCHES で打ち切った
+  // Cut off at FIND_MAX_MATCHES
   truncated: boolean;
 };
 
-// CSS Custom Highlight API に登録する名前 (app.css の ::highlight() と合わせる)
+// Name registered with the CSS Custom Highlight API (must match ::highlight() in app.css)
 const FIND_HIGHLIGHT = 'chat-find';
 const FIND_CURRENT_HIGHLIGHT = 'chat-find-current';
 
-// 登録はページ全体で 1 つなので、最後に塗ったもの (タブ) を覚えておく。
-// 閉じたタブが持ち主のまま残ると、外された会話の DOM を Range が握り続けるため
+// There is one registration for the whole page, so remember who (which tab) painted last.
+// If a closed tab stayed as the owner, its Ranges would keep holding the DOM of the removed conversation
 let highlightOwner: unknown = null;
 
 function highlightRegistry(): HighlightRegistry | null {
   return typeof CSS !== 'undefined' && 'highlights' in CSS && typeof Highlight !== 'undefined' ? CSS.highlights : null;
 }
 
-// 一致を塗る。API が無い webview では何もしない (件数と移動は呼び出し側で動く)
+// Paint the matches. Does nothing in a webview without the API (counting and moving still work on the caller's side)
 export function paintHighlights(owner: unknown, ranges: Range[], current: Range | undefined): void {
   const registry = highlightRegistry();
   if (!registry) return;
@@ -33,7 +33,7 @@ export function paintHighlights(owner: unknown, ranges: Range[], current: Range 
   else registry.delete(FIND_CURRENT_HIGHLIGHT);
 }
 
-// owner が塗ったものが残っていれば消す (他のタブが塗り直した後なら触らない)
+// Clear what owner painted, if it is still there (do not touch it if another tab has repainted since)
 export function clearHighlights(owner: unknown): void {
   const registry = highlightRegistry();
   if (!registry || highlightOwner !== owner) return;
@@ -42,25 +42,25 @@ export function clearHighlights(owner: unknown): void {
   registry.delete(FIND_CURRENT_HIGHLIGHT);
 }
 
-// 正規表現の特殊文字をエスケープする
+// Escape regular expression special characters
 function escapeRegExp(text: string): string {
   return text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 }
 
-// 文字の流れを切らない要素。これ以外の要素 (段落・リスト・<br> など) の境目では、一致をつなげない
+// Elements that do not break the flow of text. At the boundary of any other element (paragraphs, lists, <br>, etc.), matches are not joined
 const INLINE_TAGS = new Set([
   'A', 'ABBR', 'B', 'BDI', 'BDO', 'CITE', 'CODE', 'DEL', 'DFN', 'EM', 'I', 'INS', 'KBD',
   'MARK', 'Q', 'S', 'SAMP', 'SMALL', 'SPAN', 'STRONG', 'SUB', 'SUP', 'TIME', 'U', 'VAR',
 ]);
 
-// node を含む、最も近いブロックの要素
+// The nearest block element containing node
 function blockOf(node: Node, unit: Element): Element {
   let element = node.parentElement;
   while (element && element !== unit && INLINE_TAGS.has(element.tagName)) element = element.parentElement;
   return element ?? unit;
 }
 
-// 画面に出ていない文字か。閉じた <details> の中身 (summary 以外) と、読み上げ用でない飾り (aria-hidden) は探さない
+// Whether the text is not shown on screen. The contents of a closed <details> (other than summary) and decorations not meant for screen readers (aria-hidden) are not searched
 function isHidden(node: Node, root: Node): boolean {
   let child: Node = node;
   for (let element = node.parentElement; element && element !== root; element = element.parentElement) {
@@ -73,21 +73,21 @@ function isHidden(node: Node, root: Node): boolean {
   return false;
 }
 
-// root の子要素 (会話の項目) ごとに、見えている文字をつなげて query を探す。
-// data-find-ignore を付けた要素 (過去のセッションの一覧、作業中の表示、応答の相対時刻) は会話ではないので探さない。
-// 項目・段落・<br> をまたぐ一致は作らない (境目に改行を挟む。検索欄は 1 行なので、改行を含む一致は無い)。
-// 大文字と小文字は区別しない
+// For each child element of root (a conversation item), join the visible text and search for query.
+// Elements with data-find-ignore (the list of past sessions, the working indicator, the relative time of a reply) are not part of the conversation, so they are not searched.
+// No match spans items, paragraphs or <br> (a newline is put at the boundary; the search field is one line, so no match contains a newline).
+// Case-insensitive
 export function findMatches(root: Element, query: string): FindResult {
   const ranges: Range[] = [];
   if (!query) return { ranges, truncated: false };
-  // 小文字にしたコピー同士で比べると、İ のように長さが変わる文字でオフセットがずれるので、正規表現で探す
+  // Comparing lowercased copies shifts offsets for characters whose length changes, like İ, so search with a regular expression
   const pattern = new RegExp(escapeRegExp(query), 'giu');
   const document = root.ownerDocument;
 
   for (const unit of Array.from(root.children)) {
     if (unit.hasAttribute('data-find-ignore')) continue;
     const nodes: Text[] = [];
-    // nodes[i] の文字が、つなげた文字列のどこから始まるか
+    // Where the text of nodes[i] starts in the joined string
     const starts: number[] = [];
     let text = '';
     let lastBlock: Element | null = null;
@@ -108,7 +108,7 @@ export function findMatches(root: Element, query: string): FindResult {
     }
     if (!text) continue;
 
-    // 一致の開始・終了のオフセットを、テキストノードとその中の位置に戻す
+    // Map the match's start and end offsets back to a text node and a position within it
     let nodeIndex = 0;
     const locate = (offset: number, isEnd: boolean): [Text, number] => {
       while (
@@ -138,7 +138,7 @@ export function findMatches(root: Element, query: string): FindResult {
   return { ranges, truncated: false };
 }
 
-// range が見える位置まで、stop までの祖先のスクロールを送る (ツールの結果の <pre> のような、内側のスクロールも)
+// Scroll the ancestors up to stop until range is visible (including inner scrolling, like the <pre> of a tool result)
 export function revealRange(range: Range, stop: Element): void {
   for (let element = range.startContainer.parentElement; element; element = element.parentElement) {
     const style = getComputedStyle(element);

@@ -1,15 +1,15 @@
-// チャットタブに貼り付け / ドロップされた画像を、tmp に置いてパスを返す
+// Puts an image pasted or dropped into a chat tab in tmp and returns its path
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 use tauri::ipc::{InvokeBody, Request};
 
-// Claude Code の Read が画像として読める形式
+// Formats that Claude Code's Read can read as images
 const IMAGE_EXTENSIONS: &[&str] = &["png", "jpg", "jpeg", "gif", "webp"];
 static COUNTER: AtomicU64 = AtomicU64::new(0);
 
-// 小文字の拡張子。画像でなければ None
+// Lowercase extension. None if it is not an image
 pub fn image_extension(path: &Path) -> Option<String> {
     let extension = path.extension()?.to_str()?.to_ascii_lowercase();
     IMAGE_EXTENSIONS.contains(&extension.as_str()).then_some(extension)
@@ -19,8 +19,10 @@ fn attachments_dir() -> PathBuf {
     std::env::temp_dir().join("beckwell").join("attachments")
 }
 
-// 置き場所の 1 階層を、自分だけが読める権限で作る。既にあるものは symlink でなく自分のものであることを確かめ、
-// 他人にも見える権限なら閉じる (temp_dir が共有されている環境で、他人が先に用意したディレクトリを使わないように)
+// Creates one level of the storage location with permissions only we can read. If it already
+// exists, checks that it is not a symlink and that it is ours, and closes it if its permissions let
+// others see it (so that, where temp_dir is shared, we don't use a directory someone else prepared
+// first)
 fn ensure_private_dir(dir: &Path) -> Result<(), String> {
     match std::fs::symlink_metadata(dir) {
         Ok(metadata) => {
@@ -53,14 +55,16 @@ fn ensure_private_dir(dir: &Path) -> Result<(), String> {
     }
 }
 
-// temp_dir の下の 2 階層 (beckwell / attachments) を順に確かめる。recursive な create_dir_all だと親を検査できない
+// Checks the two levels under temp_dir (beckwell / attachments) in turn. A recursive create_dir_all
+// cannot check the parents
 fn ensure_dir(dir: &Path) -> Result<(), String> {
     let parent = dir.parent().ok_or_else(|| format!("{} has no parent", dir.display()))?;
     ensure_private_dir(parent)?;
     ensure_private_dir(dir)
 }
 
-// 名前は同じプロセスが同じミリ秒に複数作っても衝突しない。既にある名前 (symlink を含む) は開かず、新規作成だけ許す
+// Names don't collide even if the same process creates several in the same millisecond. Existing
+// names (symlinks included) are not opened; only creating a new file is allowed
 fn create_file(dir: &Path, extension: &str) -> Result<(PathBuf, std::fs::File), String> {
     ensure_dir(dir)?;
     let millis = SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_millis()).unwrap_or(0);
@@ -93,7 +97,8 @@ fn save_bytes(dir: &Path, extension: &str, bytes: &[u8]) -> Result<String, Strin
     write_image(dir, extension, bytes)
 }
 
-// ドロップされたファイルは丸ごと読み込まず、開いた先へ流す (大きなファイルでメモリを使い切らないように)
+// A dropped file is not read in whole but streamed to the opened destination (so a large file
+// doesn't use up memory)
 fn copy_image(dir: &Path, source: &Path) -> Result<String, String> {
     let extension = image_extension(source).ok_or_else(|| format!("Not an image: {}", source.display()))?;
     let mut input = std::fs::File::open(source).map_err(|e| format!("Failed to read {}: {}", source.display(), e))?;
@@ -106,8 +111,10 @@ fn copy_image(dir: &Path, source: &Path) -> Result<String, String> {
     Ok(path.to_string_lossy().into_owned())
 }
 
-// 貼り付けられた画像。本体は raw body、形式は x-extension ヘッダー (JSON の base64 を経由しない)。
-// 同期のコマンドはメインスレッドで走って画面が止まるので、async を付けて別スレッドで実行させる
+// A pasted image. The content is the raw body and the format is the x-extension header (no detour
+// through base64 in JSON).
+// Synchronous commands run on the main thread and freeze the screen, so mark it async to run it on
+// another thread
 #[tauri::command(async)]
 pub fn save_attachment(request: Request<'_>) -> Result<String, String> {
     let extension = request
@@ -123,7 +130,8 @@ pub fn save_attachment(request: Request<'_>) -> Result<String, String> {
     save_bytes(&attachments_dir(), &extension, bytes)
 }
 
-// ドロップされた画像ファイル。tmp に複製してそのパスを返す (大きなファイルの複製で画面を止めないよう別スレッド)
+// A dropped image file. Copies it to tmp and returns that path (on another thread so copying a
+// large file doesn't freeze the screen)
 #[tauri::command(async)]
 pub fn import_attachment(path: String) -> Result<String, String> {
     copy_image(&attachments_dir(), Path::new(&path))
@@ -195,7 +203,7 @@ mod tests {
     #[test]
     fn existing_directories_are_closed_to_others_and_symlinks_are_rejected() {
         use std::os::unix::fs::PermissionsExt;
-        // Arrange: 親が他人にも見える権限で先にある
+        // Arrange: the parent already exists with permissions that let others see it
         let root = fixture("existing");
         std::fs::create_dir_all(&root).unwrap();
         std::fs::set_permissions(&root, std::fs::Permissions::from_mode(0o755)).unwrap();
@@ -203,9 +211,9 @@ mod tests {
         // Act
         save_bytes(&root.join("attachments"), "png", b"abc").unwrap();
 
-        // Assert: 自分だけの権限に閉じられる
+        // Assert: it is closed to permissions for us only
         assert_eq!(std::fs::metadata(&root).unwrap().permissions().mode() & 0o777, 0o700);
-        // 親、または置き場所そのものが symlink なら使わない
+        // Not used if the parent, or the storage location itself, is a symlink
         let elsewhere = fixture("existing-target");
         std::fs::create_dir_all(&elsewhere).unwrap();
         let linked_parent = fixture("existing-link");

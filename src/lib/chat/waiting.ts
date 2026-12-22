@@ -1,34 +1,34 @@
 import type { Item } from '$ai-chat/types.ts';
 
-// 利用者の番かどうか (CYBERNEURA-DEV-1105)。
+// Whether it is the user's turn (CYBERNEURA-DEV-1105).
 //
-// 権限確認 (permission) か質問 (question) の項目が返事を待っている間は、エージェントではなく利用者が
-// 止めている。ChatTab はこれで「working…」の表示を消し、ページはタブに印を付けて色を変える
-// (裏のタブで Allow / Deny を待たれていることに気づけるように)。
+// While a permission request or question item is waiting for a reply, it is the user, not the agent, who is
+// holding things up. ChatTab uses this to hide the "working…" indicator, and the page marks the tab and changes its color
+// (so you notice a background tab waiting for Allow / Deny).
 export function isWaitingForInput(items: readonly Item[]): boolean {
   return items.some((item) => (item.kind === 'permission' || item.kind === 'question') && !item.decision);
 }
 
 /**
- * タブバーのインジケーターに出す、エージェントの状態。
- * needs-answer は権限確認・質問の返事待ち、needs-prompt は次の指示待ち (どちらも利用者の番)
+ * The agent's state shown in the tab bar indicator.
+ * needs-answer means waiting for a reply to a permission request or question; needs-prompt means waiting for the next instruction (both are the user's turn)
  */
 export type AgentState = 'stopped' | 'needs-answer' | 'working' | 'needs-prompt';
 
 export type AgentSituation = {
-  /** プロセスを起動しているか、動いている */
+  /** Whether the process is starting or running */
   alive: boolean;
-  /** 手元の中継は切れたが、エージェントは接続先で動いていて繋ぎ直せる (永続セッション) */
+  /** The local relay has dropped, but the agent is still running on the connection target and can be reconnected (persistent session) */
   canReconnect: boolean;
   ready: boolean;
-  /** 今のプロセスから出力が届いた。Claude は最初の要求を書けただけで ready になり、繋がらない接続先でも ready が立つ */
+  /** Output has arrived from the current process. Claude becomes ready as soon as the app has written its first request to it, so ready is set even for a target that cannot connect */
   responded: boolean;
   busy: boolean;
   waitingForInput: boolean;
 };
 
 export function agentState(now: AgentSituation): AgentState {
-  // 返事待ちの項目は、プロセスが終わっても返事の無いまま残る。届ける先が無くなったら促さない
+  // Items waiting for a reply stay unanswered even after the process ends. Once there is nowhere to deliver the reply, do not prompt
   if (now.waitingForInput && (now.alive || now.canReconnect)) return 'needs-answer';
   if (!now.alive) return 'stopped';
   return now.busy || !now.ready || !now.responded ? 'working' : 'needs-prompt';

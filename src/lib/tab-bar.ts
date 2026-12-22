@@ -1,19 +1,19 @@
 import type { AgentState } from '$lib/chat/waiting';
 
-// タブバーの見た目のうち、状態で変わる部分 (CYBERNEURA-DEV-1105)。
+// The parts of the tab bar's look that change with state (CYBERNEURA-DEV-1105).
 //
-// 文字列を組み立てるだけの関数にしてあるのは、Tauri の IPC をモックしなくてもテストできるように。タブの色は 3 段: 前面 / 裏 / 利用者の返事待ち。返事待ちは前面でも裏でも同じ赤で、
-// 裏にあるタブが Allow / Deny を待っていることをタブバーで分かるようにする。
+// These are functions that only build strings, so they can be tested without mocking Tauri's IPC. Tab colors have 3 levels: front / background / waiting for the user's reply. Waiting for a reply is the same red in front or in the background,
+// so that the tab bar shows that a background tab is waiting for Allow / Deny.
 
-/** 返事待ちのタブに出すバッヂの文字。`title` 属性の説明と対で使う */
+/** The badge text shown on a tab waiting for a reply. Used together with the description in the `title` attribute */
 export const WAITING_BADGE = '!';
 export const WAITING_TITLE_SUFFIX = ' — waiting for your input';
 
 /**
- * タブ 1 つの文字色・背景のクラス。
+ * The text color and background classes for one tab.
  *
- * クラス名は完全な文字列で書く (Tailwind はソースを文字列で走査するので、`text-[${color}]` のように
- * 組み立てると CSS が生成されない)。琥珀色にしないのは、黄色の丸が「エージェントが動いている」の意味なので。
+ * Write class names as complete strings (Tailwind scans the source as text, so if they are built like `text-[${color}]`
+ * no CSS is generated). It is not amber because the yellow dot means "the agent is working".
  */
 export function tabClasses(active: boolean, waiting: boolean): string {
   if (waiting) {
@@ -22,15 +22,15 @@ export function tabClasses(active: boolean, waiting: boolean): string {
   return active ? 'text-[#e5e5e5]' : 'text-[#8a8a8a] hover:text-[#c5c5c5] hover:bg-[#1d1d1d]';
 }
 
-/** `title` 属性 (ホバーで出る説明)。返事待ちの時はその旨を足す */
+/** The `title` attribute (the description shown on hover). When waiting for a reply, add a note saying so */
 export function tabTitle(title: string, waiting: boolean): string {
   return waiting ? `${title}${WAITING_TITLE_SUFFIX}` : title;
 }
 
-// 接続先のアバター (CYBERNEURA-DEV-1146)。アバターのある接続先のタブは、タイトルの先頭の接続先の名前を
-// アバターに置き換える。名前はホバーで出す説明 (`title` 属性) に残す
+// Target avatars (CYBERNEURA-DEV-1146). On tabs for a target that has an avatar, the target name at the start of the title
+// is replaced with the avatar. The name stays in the description shown on hover (the `title` attribute)
 
-/** タブに出す文字。アバターを出す時は、先頭の `<接続先>: ` を落とす (タイトルが接続先の名前だけなら空) */
+/** The text shown on the tab. When an avatar is shown, drop the leading `<target>: ` (empty if the title is only the target name) */
 export function tabLabel(title: string, target: string, hasAvatar: boolean): string {
   if (!hasAvatar) return title;
   if (title === target) return '';
@@ -39,32 +39,32 @@ export function tabLabel(title: string, target: string, hasAvatar: boolean): str
 }
 
 /**
- * アバターを出すタブの、ホバーの説明に使うタイトル。接続先の名前を含んでいなければ前に足す
- * (ターミナルタブはシェルが付けた題に替わり、接続先の名前が消えることがある)
+ * The title used in the hover description of a tab that shows an avatar. If it does not contain the target name, add it in front
+ * (on terminal tabs it is replaced by the title the shell sets, and the target name can disappear)
  */
 export function tabHoverTitle(title: string, target: string, hasAvatar: boolean): string {
   if (!hasAvatar || title === target || title.startsWith(`${target}: `)) return title;
   return `${target}: ${title}`;
 }
 
-// タブ名と要約 (CYBERNEURA-DEV-1198)。要約をホバーで出す設定 (tabSummary.display: tooltip) の時は、
-// ホバーの説明の 2 行目以降に要約を足す
+// Tab names and summaries (CYBERNEURA-DEV-1198). When the summary is set to show on hover (tabSummary.display: tooltip),
+// add the summary from the second line of the hover description onward
 
-/** ホバーの説明。要約があれば空行を挟んで足す */
+/** The hover description. If there is a summary, add it after a blank line */
 export function tabSummaryTitle(title: string, summary: string | undefined): string {
   return summary ? `${title}\n\n${summary}` : title;
 }
 
-// タブの番号のインジケーター。チャットタブのエージェントの状態を、番号の背景の丸で示す:
-// 動いている間は黄色 (脈打つ)、返事待ちは赤 (点滅)、指示待ちは緑 (動かない)。
-// 動く丸は app.css が擬似要素で描く。番号の文字は動かさない (読みにくくなるため)
+// The tab number indicator. It shows the state of a chat tab's agent with a dot behind the number:
+// yellow while working (pulsing), red while waiting for a reply (blinking), green while waiting for instructions (still).
+// The moving dots are drawn by app.css with pseudo-elements. The number text does not move (it would be hard to read)
 
-/** 動いている間の丸のクラス (app.css) */
+/** The dot class while working (app.css) */
 export const TAB_WORKING_INDICATOR_CLASS = 'tab-working-indicator';
-/** 返事待ちの丸のクラス (app.css) */
+/** The dot class while waiting for a reply (app.css) */
 export const TAB_ANSWER_INDICATOR_CLASS = 'tab-answer-indicator';
 
-// 返事待ちだけ白い文字にするのは、丸が消えかけて暗い背景が見えている間も読めるように
+// Only the waiting-for-reply state uses white text, so that it stays readable while the dot fades and the dark background shows through
 const TAB_INDICATORS: Record<Exclude<AgentState, 'stopped'>, { circle: string; text: string; label: string }> = {
   working: { circle: TAB_WORKING_INDICATOR_CLASS, text: 'text-[#141414]', label: 'working' },
   'needs-answer': { circle: TAB_ANSWER_INDICATOR_CLASS, text: 'text-white', label: 'waiting for your answer' },
@@ -73,7 +73,7 @@ const TAB_INDICATORS: Record<Exclude<AgentState, 'stopped'>, { circle: string; t
 
 const indicatorOf = (state: AgentState | undefined) => (state && state !== 'stopped' ? TAB_INDICATORS[state] : undefined);
 
-/** タブの番号 (1〜9) のクラス。丸を出さない時 (停止中、チャットタブ以外) は灰色の文字だけ */
+/** The class of the tab number (1–9). When no dot is shown (stopped, or not a chat tab), only gray text */
 export function tabNumberClasses(state: AgentState | undefined): string {
   const indicator = indicatorOf(state);
   return indicator
@@ -81,27 +81,27 @@ export function tabNumberClasses(state: AgentState | undefined): string {
     : 'text-[10px] text-[#666]';
 }
 
-/** 番号の無いタブ (10 番目以降) に出す丸のクラス。出さない時は undefined */
+/** The dot class shown on tabs without a number (the 10th and later). undefined when none is shown */
 export function tabDotClasses(state: AgentState | undefined): string | undefined {
   const indicator = indicatorOf(state);
   return indicator && `${indicator.circle} w-2 h-2`;
 }
 
-/** 丸の意味の読み上げ用の文字。丸を出さない時は undefined */
+/** Text read aloud for what the dot means. undefined when no dot is shown */
 export function tabIndicatorLabel(state: AgentState | undefined): string | undefined {
   return indicatorOf(state)?.label;
 }
 
-// 利用者が付けるタブ名 (CYBERNEURA-DEV-1512)。タブをダブルクリックすると名前を入力できる。
-// 利用者が付けた名前 (`TabInfo.userTitle`) は、LLM のタブ名 (`autoTitle`) やシェル・エージェントが付ける題 (`title`) より
-// 優先して出し、それらが変わっても置き換えない。空にすると自動の名前に戻る
+// Tab names set by the user (CYBERNEURA-DEV-1512). Double-clicking a tab lets the user type a name.
+// The name set by the user (`TabInfo.userTitle`) is shown in preference to the LLM tab name (`autoTitle`) and the title set by the shell or agent (`title`),
+// and is not replaced when those change. Clearing it goes back to the automatic name
 
-/** 利用者が付ける名前の長さの上限 (文字数。タブの幅は max-w で切るので、これは保存する値の歯止め) */
+/** The maximum length of a name set by the user (in characters. The tab width is cut by max-w, so this is a guard on the stored value) */
 export const USER_TITLE_MAX_LENGTH = 100;
 
 /**
- * 入力された名前を保存する形に整える。前後の空白を落とし、改行・タブなどの制御文字と連続する空白を 1 つの空白にし、
- * 上限で切る (サロゲートペアを割らないよう文字単位で数える)。空になったら undefined (名前を外す)
+ * Turn the entered name into the form to store. Trim surrounding whitespace, turn control characters such as line breaks and tabs, and runs of whitespace, into a single space,
+ * and cut it at the limit (counted per character so that surrogate pairs are not split). undefined if it becomes empty (remove the name)
  */
 export function normalizeUserTitle(input: string): string | undefined {
   return normalizeOneLine(input, USER_TITLE_MAX_LENGTH);
@@ -114,23 +114,23 @@ function normalizeOneLine(input: string, maxLength: number): string | undefined 
   return Array.from(cleaned).slice(0, maxLength).join('').trimEnd();
 }
 
-/** タブバーに出す名前。利用者が付けた名前 > LLM が付けた名前。どちらも無ければ undefined (呼び出し側が題から作る) */
+/** The name shown on the tab bar. User-set name > LLM-set name. undefined if neither exists (the caller builds one from the title) */
 export function tabNameOverride(userTitle: string | undefined, autoTitle: string | undefined): string | undefined {
   return userTitle ?? autoTitle;
 }
 
-// 利用者が指定する要約。コマンドラインの `--summary` で付ける (`TabInfo.userSummary`)。名前と同じく LLM の要約 (`summary`) より
-// 優先して出し、LLM の要約が変わっても置き換えない。画面から変える・外す手段は無い (タブを閉じるまで残る)
+// A summary given by the user. Set with `--summary` on the command line (`TabInfo.userSummary`). Like the name, it is shown in preference to the LLM summary (`summary`),
+// and is not replaced when the LLM summary changes. There is no way to change or remove it from the UI (it stays until the tab is closed)
 
-/** 利用者が指定する要約の長さの上限 (文字数。LLM の要約は 200 文字ほど。これは保存する値の歯止め) */
+/** The maximum length of a summary given by the user (in characters. LLM summaries are about 200 characters. This is a guard on the stored value) */
 export const USER_SUMMARY_MAX_LENGTH = 500;
 
-/** 指定された要約を保存する形に整える (名前と同じく 1 行にして上限で切る)。空になったら undefined */
+/** Turn the given summary into the form to store (like the name, make it one line and cut it at the limit). undefined if it becomes empty */
 export function normalizeUserSummary(input: string): string | undefined {
   return normalizeOneLine(input, USER_SUMMARY_MAX_LENGTH);
 }
 
-/** 画面に出す要約。利用者が指定した要約 > LLM の要約 */
+/** The summary shown on screen. User-given summary > LLM summary */
 export function tabSummaryOverride(userSummary: string | undefined, summary: string | undefined): string | undefined {
   return userSummary ?? summary;
 }

@@ -1,29 +1,29 @@
-// 終了した時のタブを次の起動で開き直すための、タブの状態の形と、その保存のタイミング。
+// The shape of tab state, and when to save it, so that the tabs open at exit can be reopened on the next launch.
 //
-// 状態は Rust (tab_state.rs) が設定ファイルと同じディレクトリの tabs.json に置く。終了の瞬間にはフロントは動けない
-// (WebView が先に壊れる) ので、終了時ではなく、状態が変わるたびに書く (SaveScheduler で間引く)。
-// 読む時は、壊れた値や設定から消えた接続先のタブを捨てて、開けるものだけにする (restorableTabs)。
+// Rust (tab_state.rs) keeps the state in tabs.json, in the same directory as the config file. At the moment of exit the frontend cannot run
+// (the WebView is torn down first), so it is written each time the state changes rather than at exit (thinned out by SaveScheduler).
+// When reading, drop broken values and tabs whose target was removed from the config, keeping only the ones that can be opened (restorableTabs).
 //
-// ページ (+page.svelte) は Tauri に依存していて vitest で mount できないので、ここは Tauri にも DOM にも依存させない
+// The page (+page.svelte) depends on Tauri and cannot be mounted in vitest, so this file depends on neither Tauri nor the DOM
 
 import { agentChoices, isAgent, isChatAgent, LOCAL_TARGET, type Agent, type ChatAgent, type TargetInfo } from './tab-spec';
 
 export const TAB_STATE_VERSION = 1;
 
-// 変わってから書くまでの待ち時間と、変わり続けている時でも書く間隔
+// How long to wait after a change before writing, and how often to write even while it keeps changing
 export const SAVE_DELAY_MS = 1_000;
 export const SAVE_MAX_WAIT_MS = 5_000;
 
-// タブの右に開いていたサブターミナル (幅は開く時に計算し直す)
+// The sub-terminal that was open to the right of the tab (its width is recalculated when it opens)
 export type SavedSide = { cwd: string | null };
 
 export type SavedLauncherTab = { kind: 'launcher' };
-// cwd はローカルならシェルが今いるディレクトリ、リモートなら開いた時の指定。draft は入力エリアの下書き。
-// autoTitle / summary は LLM が付けたタブ名と要約。userTitle は利用者が付けたタブ名 (CYBERNEURA-DEV-1512)、
-// userSummary は利用者がコマンドラインの --summary で指定した要約
+// For a local tab, cwd is the directory the shell is currently in; for a remote one, it is what was given when it was opened. draft is the input area's draft.
+// autoTitle / summary are the tab name and summary set by the LLM. userTitle is the tab name set by the user (CYBERNEURA-DEV-1512),
+// and userSummary is the summary the user gave with --summary on the command line
 export type SavedTerminalTab = { kind: 'terminal'; target: string; agent: Agent; cwd?: string; draft?: string; autoTitle?: string; userTitle?: string; summary?: string; userSummary?: string; side?: SavedSide };
-// resume は続きにするセッションの ID (記録がディスクにあると分かる時だけ)。persistent は永続セッションのタブで、
-// attach は繋ぎ直す永続セッションの ID
+// resume is the ID of the session to continue (only when its record is known to be on disk). persistent marks a persistent-session tab,
+// and attach is the ID of the persistent session to reattach to
 export type SavedChatTab = {
   kind: 'chat';
   target: string;
@@ -34,7 +34,7 @@ export type SavedChatTab = {
   attach?: string;
   model?: string;
   draft?: string;
-  // 下書きの記録 (chat/drafts.ts) の open と対にするための、タブごとの ID
+  // A per-tab ID used to pair with open in the draft record (chat/drafts.ts)
   draftId?: string;
   autoTitle?: string;
   userTitle?: string;
@@ -44,7 +44,7 @@ export type SavedChatTab = {
 };
 export type SavedTab = SavedLauncherTab | SavedTerminalTab | SavedChatTab;
 
-// active は前面のタブの位置 (tabs の添字)。タブが無ければ null
+// active is the position of the front tab (an index into tabs). null if there are no tabs
 export type SavedState = { version: typeof TAB_STATE_VERSION; active: number | null; tabs: SavedTab[] };
 
 export function serializeState(state: SavedState): string {
@@ -67,7 +67,7 @@ function parseTab(value: unknown): SavedTab | null {
   if (tab.kind === 'launcher') return { kind: 'launcher' };
   if (typeof tab.target !== 'string' || tab.target === '') return null;
   if (tab.kind === 'terminal') {
-    // pi は 0.58.0 で外した (CYBERNEURA-DEV-1573)。そのターミナルタブは、入力エリアの下書きを失わないよう素のシェルで開き直す
+    // pi was removed in 0.58.0 (CYBERNEURA-DEV-1573). Its terminal tabs are reopened as a bare shell so that the input area's draft is not lost
     const agent = tab.agent === 'pi' ? 'shell' : tab.agent;
     if (!isAgent(agent)) return null;
     return {
@@ -106,7 +106,7 @@ function parseTab(value: unknown): SavedTab | null {
   return null;
 }
 
-// 保存した文字列を読む。無い・壊れている・知らない版なら null。読めないタブは飛ばす (その分だけ active の位置は前にずれる)
+// Read the saved string. null if it is missing, broken or an unknown version. Tabs that cannot be read are skipped (the active position moves back by that many)
 export function parseSavedState(text: string | null | undefined): SavedState | null {
   if (!text) return null;
   let parsed: unknown;
@@ -129,9 +129,9 @@ export function parseSavedState(text: string | null | undefined): SavedState | n
   return { version: TAB_STATE_VERSION, active, tabs };
 }
 
-// 今の設定で開けるタブだけにする。設定から消えた接続先と、その接続先で使えなくなったエージェントのタブは落とす
-// (ローカルに寄せると、別の接続先のセッションの続きをローカルで始めてしまう)。永続セッションは ssh の接続先でしか
-// 動かないので、それ以外では普通のタブにする
+// Keep only the tabs that can be opened with the current config. Drop tabs whose target was removed from the config, and tabs for agents that can no longer be used on that target
+// (moving them to local would start, locally, a continuation of a session from another target). Persistent sessions only work on ssh targets,
+// so on anything else they become normal tabs
 export function restorableTabs(state: SavedState, targets: TargetInfo[]): { tabs: SavedTab[]; active: number | null; dropped: SavedTab[] } {
   const tabs: SavedTab[] = [];
   const dropped: SavedTab[] = [];
@@ -160,8 +160,8 @@ function openable(tab: SavedTab, targets: TargetInfo[]): SavedTab | null {
   return tab;
 }
 
-// 接続先の設定 (config.yaml の targets) が無いと開けないタブがあるか。設定を読めない起動では、これらは開けずに
-// 消える (ターミナルタブは起動の失敗で取り除かれる) ので、ページはその間 tabs.json を書かない
+// Whether there are tabs that cannot be opened without the target config (targets in config.yaml). On a launch that cannot read the config, these cannot be opened and
+// disappear (terminal tabs are removed when they fail to start), so the page does not write tabs.json during that time
 export function needsTargetConfig(state: SavedState): boolean {
   return state.tabs.some((tab) => tab.kind !== 'launcher' && tab.target !== LOCAL_TARGET);
 }
@@ -174,11 +174,11 @@ export type SchedulerOptions = {
   clearTimer?: (timer: unknown) => void;
 };
 
-// 保存を間引く。schedule のたびに delayMs 待ち直すが、最初の schedule から maxWaitMs たったら待たずに書く
-// (ターミナルの出力が続いている間も、ときどきは書く)。save は前の save が終わってから呼ぶ
+// Thin out saves. Each schedule waits delayMs again, but once maxWaitMs has passed since the first schedule, it writes without waiting
+// (so it still writes now and then while terminal output keeps coming). save is called after the previous save has finished
 export class SaveScheduler {
   private timer: unknown = undefined;
-  // 待ち始めた時刻。待っていない間は null
+  // When the wait started. null while not waiting
   private since: number | null = null;
   private chain: Promise<void> = Promise.resolve();
   private disposed = false;
@@ -208,7 +208,7 @@ export class SaveScheduler {
     this.timer = this.setTimer(() => this.flush(), wait);
   }
 
-  // 待たずに今すぐ書く
+  // Write right now without waiting
   flush(): Promise<void> {
     if (this.timer !== undefined) this.clearTimer(this.timer);
     this.timer = undefined;

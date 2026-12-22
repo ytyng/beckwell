@@ -1,5 +1,6 @@
-// チャットタブのバックエンド。エージェント (Claude Code の stream-json、Codex の app-server) を子プロセスとして起動し、
-// stdin / stdout の JSON 行をフロントと中継する。JSON の中身は解釈しない
+// The backend of chat tabs. Starts an agent (Claude Code's stream-json, Codex's app-server) as a
+// child process and relays JSON lines on stdin / stdout to and from the frontend. The JSON content
+// is not interpreted
 use serde::Serialize;
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Write};
@@ -10,7 +11,7 @@ use std::time::{Duration, Instant};
 use crate::target::{Agent, Target};
 use tauri::{AppHandle, Emitter, Manager};
 
-// 終了を促してから強制終了に切り替えるまでの猶予
+// The grace period between asking to exit and switching to a forced kill
 const EXIT_TIMEOUT: Duration = Duration::from_secs(2);
 
 struct AgentProcess {
@@ -21,13 +22,15 @@ struct AgentProcess {
 #[derive(Default)]
 struct Processes {
     map: HashMap<u32, AgentProcess>,
-    // これまでに受け付けた最大の ID。ページを再読み込みしても ID を再利用しないよう、フロントはこの次から採番する
-    // (再利用すると、前のプロセスの残りイベントが新しいセッションに混ざる)
+    // The largest ID accepted so far. So that IDs are not reused even if the page is reloaded, the
+    // frontend numbers from the next one (reusing one would mix leftover events from the previous
+    // process into the new session)
     highest_id: u32,
-    // 全終了 (stop_all) のたびに進める。フロントは agent_reset で受け取った世代を agent_start に添える。
-    // 再読み込み前のページが送った、処理待ちの agent_start を拒否するため
+    // Advanced on every full stop (stop_all). The frontend attaches the generation it received from
+    // agent_reset to agent_start, so that pending agent_start calls sent by the page before a
+    // reload are rejected
     generation: u64,
-    // 終了待ちのスレッド。アプリの終了時に join して、SIGKILL へのフォールバックまで済ませる
+    // Threads waiting for exits. Joined when the app quits, so the fallback to SIGKILL is completed
     reaping: Vec<JoinHandle<()>>,
 }
 
@@ -50,7 +53,8 @@ struct AgentExit {
 
 #[derive(Clone, Serialize)]
 pub struct AgentStarted {
-    // 起動したディレクトリ。リモートで指定が無い時は None (相手に接続した時のディレクトリで、手元からは分からない)
+    // The directory it was started in. None when remote and not specified (the directory on
+    // connecting to the other side, which can't be known from here)
     cwd: Option<String>,
 }
 
@@ -66,7 +70,8 @@ fn send_sigterm(child: &Child) {
     unsafe {
         libc::kill(child.id() as libc::pid_t, libc::SIGTERM);
     }
-    // Windows には終了を促す手段が無いので、すぐに子孫ごと止める (実行中のツールのコマンドも一緒に止まる)
+    // Windows has no way to ask a process to exit, so stop it right away along with its descendants
+    // (the commands of running tools stop too)
     #[cfg(windows)]
     crate::target::windows::kill_process_tree(child.id());
     #[cfg(not(any(unix, windows)))]
@@ -86,10 +91,10 @@ fn wait_exit(child: &mut Child, timeout: Duration) -> Option<ExitStatus> {
     }
 }
 
-// SIGTERM を送った後の子プロセスを回収する。猶予内に終わらなければ SIGKILL する。
-// SIGKILL だと claude は実行中のツールのコマンドを止められず、そのコマンドが孤児として残る。
-// SIGTERM なら claude が自分で止めてから終了するので、先にその機会を与える。
-// アプリの終了がこの関数を待つので、どの待ちにも上限を付ける
+// Reaps a child process after SIGTERM has been sent. If it doesn't finish within the grace period,
+// SIGKILL it. With SIGKILL, claude can't stop the commands of running tools, and those commands are
+// left as orphans. With SIGTERM, claude stops them itself and then exits, so give it that chance
+// first. Quitting the app waits for this function, so every wait has an upper bound
 fn reap(mut child: Child) {
     if wait_exit(&mut child, EXIT_TIMEOUT).is_some() {
         return;
@@ -98,20 +103,22 @@ fn reap(mut child: Child) {
     if wait_exit(&mut child, EXIT_TIMEOUT).is_some() {
         return;
     }
-    // SIGKILL しても終わらないプロセスに、これ以上できることは無い。呼び出し元は待たせず、回収だけ続ける
+    // Nothing more can be done for a process that doesn't end even after SIGKILL. Don't keep the
+    // caller waiting; just keep reaping
     std::thread::spawn(move || {
         let _ = child.wait();
     });
 }
 
-// 一覧から取り除いたプロセスを終了させる。SIGTERM はこの場で送り、終了待ちは呼び出し元を待たせないよう別スレッドで行う
+// Ends a process removed from the list. SIGTERM is sent right here, and waiting for the exit
+// happens on a separate thread so the caller doesn't wait
 fn terminate(processes: &mut Processes, process: AgentProcess) {
     send_sigterm(&process.child);
     processes.reaping.retain(|handle| !handle.is_finished());
     processes.reaping.push(std::thread::spawn(move || reap(process.child)));
 }
 
-// 残っているプロセスを全て終了させ、世代を進める
+// Ends all remaining processes and advances the generation
 fn stop_all(processes: &mut Processes) {
     processes.generation += 1;
     let drained: Vec<AgentProcess> = processes.map.drain().map(|(_, p)| p).collect();
@@ -120,7 +127,8 @@ fn stop_all(processes: &mut Processes) {
     }
 }
 
-// アプリの終了時に呼ぶ。終了待ちのスレッドが残ったままアプリが終了すると SIGKILL へのフォールバックが効かないので、終了を待つ
+// Called when the app quits. If the app exits while threads waiting for exits remain, the fallback
+// to SIGKILL doesn't take effect, so wait for them to finish
 pub fn stop_all_and_wait(app_handle: &AppHandle) {
     let state = app_handle.state::<AgentState>();
     let handles = {
@@ -133,7 +141,9 @@ pub fn stop_all_and_wait(app_handle: &AppHandle) {
     }
 }
 
-// フロントの初期化時に呼ぶ。ページの再読み込みで、前のページが起動したプロセスが残っていれば終了させる。フロントは highest_id の次から採番し、以後の agent_start に世代を添える
+// Called when the frontend initializes. On a page reload, ends any processes the previous page
+// started that are still around. The frontend numbers from the one after highest_id and attaches
+// the generation to subsequent agent_start calls
 #[tauri::command]
 pub async fn agent_reset(app_handle: AppHandle) -> AgentReset {
     let state = app_handle.state::<AgentState>();
@@ -145,7 +155,8 @@ pub async fn agent_reset(app_handle: AppHandle) -> AgentReset {
     }
 }
 
-// stdout / stderr を行ごとに読む。不正な UTF-8 が 1 行混ざっただけで中継を止めないよう、行ごとに置換する
+// Reads stdout / stderr line by line. Replaces invalid UTF-8 per line so that one bad line doesn't
+// stop the relay
 fn for_each_line(reader: impl std::io::Read, mut on_line: impl FnMut(String)) {
     let mut reader = BufReader::new(reader);
     let mut buf = Vec::new();
@@ -163,14 +174,15 @@ fn for_each_line(reader: impl std::io::Read, mut on_line: impl FnMut(String)) {
     }
 }
 
-// 起動するディレクトリ。cwd が空なら接続先の workingDirectory。それも無ければ、ローカルはホーム、
-// リモートは None (相手に接続した時のディレクトリ)
+// The directory to start in. If cwd is empty, the target's workingDirectory. If that is missing
+// too, home for local and None for remote (the directory on connecting to the other side)
 pub fn resolve_cwd(target: &Target, cwd: Option<String>) -> Result<Option<String>, String> {
     let cwd = cwd
         .filter(|s| !s.trim().is_empty())
         .or_else(|| target.working_directory.clone());
     if !target.is_local() {
-        // リモートのディレクトリは手元からは確かめられない。無ければ起動用のスクリプトの cd が失敗する
+        // A remote directory can't be checked from here. If it is missing, the cd in the startup
+        // script fails
         return Ok(cwd);
     }
     let cwd = cwd
@@ -183,9 +195,10 @@ pub fn resolve_cwd(target: &Target, cwd: Option<String>) -> Result<Option<String
     Ok(Some(cwd))
 }
 
-// エージェントを起動する。target は接続先の名前 (省略時はローカル)。
-// resume は続きから始めるセッションの ID (Claude だけが使う。Codex はフロントが thread/resume を送る)。
-// persistent があれば、接続先で切り離して動かすエージェントを起動するか、動いているものに繋ぐ (persistent_session.rs)
+// Starts an agent. target is the target's name (local when omitted). resume is the ID of a session
+// to continue (only Claude uses it; for Codex the frontend sends thread/resume). If persistent is
+// set, starts an agent that runs detached on the target, or attaches to one that is running
+// (persistent_session.rs)
 #[tauri::command]
 pub async fn agent_start(
     id: u32,
@@ -209,18 +222,21 @@ pub async fn agent_start(
             return Err("Persistent sessions are only available for Claude".into());
         }
         crate::persistent_session::check_target(&target)?;
-        // 繋ぎ直した時に、切断中に送った利用者のメッセージも出力から並べ直せるように
+        // So that, on reconnecting, the user's messages sent while disconnected can also be rebuilt
+        // from the output
         argv.push("--replay-user-messages".into());
         argv = crate::persistent_session::session_argv(persistent, argv)?;
-        // 繋ぐだけの時は、起動した時のディレクトリへ移らない (消されていても繋げるように)
+        // When only attaching, don't move to the directory it was started in (so it can attach even
+        // if that was deleted)
         if persistent.attach {
             cwd = None;
         }
     }
 
     let state = app_handle.state::<AgentState>();
-    // 世代の検査から登録までロックを握り続ける。起動してから登録するまでの間に stop_all
-    // (ページの初期化・アプリの終了) が走ると、一覧に無いそのプロセスを止められない
+    // Keep holding the lock from the generation check through registration. If stop_all (page
+    // initialization, app quit) runs between starting and registering, it can't stop that process,
+    // which is not in the list
     let (stdout, stderr) = {
         let mut processes = state.processes.lock().unwrap();
         if generation != processes.generation {
@@ -231,8 +247,9 @@ pub async fn agent_start(
         }
         processes.highest_id = processes.highest_id.max(id);
 
-        // リモートの接続先では、子プロセスは ssh / kubectl になる。それを止めると相手のエージェントは
-        // stdin の EOF を受け取り、実行中のツールを止めてから自分で終了する (永続セッションでは中継だけが終わる)
+        // On a remote target, the child process is ssh / kubectl. Stopping it makes the agent on
+        // the other side receive EOF on stdin, stop its running tools, and exit by itself (for a
+        // persistent session only the relay ends)
         let mut command = crate::target::agent_pipe_command(&target, cwd.as_deref(), &argv);
         let mut child = command
             .stdin(Stdio::piped())
@@ -240,7 +257,8 @@ pub async fn agent_start(
             .stderr(Stdio::piped())
             .spawn()
             .map_err(|e| match e.kind() {
-                // Windows では sh を挟まずに起動するので、コマンドが無いことはここで分かる
+                // On Windows it is started without sh in between, so a missing command is detected
+                // here
                 std::io::ErrorKind::NotFound => format!(
                     "Failed to start the agent: {} was not found. Install it and make sure it is in PATH",
                     command.get_program().to_string_lossy()
@@ -278,13 +296,15 @@ pub async fn agent_start(
             let _ = app_for_stdout.emit("agent_event", AgentLine { id, line });
         });
 
-        // stdout が閉じても (読み取りエラーでも) プロセスが生きていることがある。終了を確認できるまでは
-        // 一覧に残して agent_stop / stop_all から止められるようにし、猶予を過ぎたらここから終了させる
+        // The process may be alive even after stdout closes (or on a read error). Until the exit is
+        // confirmed, keep it in the list so agent_stop / stop_all can stop it, and end it from here
+        // once the grace period passes
         let state = app_for_stdout.state::<AgentState>();
         let deadline = Instant::now() + EXIT_TIMEOUT;
         let code = loop {
             let mut processes = state.processes.lock().unwrap();
-            // 一覧に無ければ agent_stop / stop_all が取り除き済みで、終了処理はそちらが行う (agent_exit も送らない)
+            // If it is not in the list, agent_stop / stop_all already removed it and they handle
+            // the shutdown (agent_exit is not sent either)
             let Some(process) = processes.map.get_mut(&id) else {
                 return;
             };
@@ -310,8 +330,8 @@ pub async fn agent_start(
     Ok(AgentStarted { cwd })
 }
 
-// エージェントを JSON でやりとりするモードで起動するコマンド。
-// local はローカルの接続先かどうか (Claude in Chrome は手元の Chrome 拡張と繋ぐので、ローカルだけ有効にする)
+// The command that starts the agent in the mode that exchanges JSON. local is whether the target is
+// local (Claude in Chrome connects to the local Chrome extension, so it is enabled only for local)
 fn agent_argv(
     agent: Agent,
     local: bool,
@@ -333,14 +353,17 @@ fn agent_argv(
             "--permission-prompt-tool",
             "stdio",
         ],
-        // モデルや承認の方針は渡さず、相手の ~/.codex/config.toml の既定に従う (skipPermissions の時だけ -c で上書きする)
+        // Model and approval policy are not passed; it follows the defaults in the other side's
+        // ~/.codex/config.toml (overridden with -c only for skipPermissions)
         Agent::Codex => vec!["codex", "app-server"],
-        // モデルと続きのセッションは、起動した後にフロントが ACP の要求で選ぶ
+        // The model and the session to continue are chosen by the frontend with ACP requests after
+        // it starts
         Agent::OpenCode => vec!["opencode", "acp"],
         Agent::Shell => return Err("A shell cannot be opened in a chat tab".to_string()),
     };
     let mut argv: Vec<String> = argv.into_iter().map(String::from).collect();
-    // -p (print) モードでは Claude in Chrome が既定で無効で、--chrome を渡した時だけ MCP の claude-in-chrome が載る (2.1.305 で確認)
+    // In -p (print) mode Claude in Chrome is disabled by default, and the claude-in-chrome MCP is
+    // loaded only when --chrome is passed (checked with 2.1.305)
     if agent == Agent::Claude && local {
         argv.push("--chrome".into());
     }
@@ -363,8 +386,9 @@ fn agent_argv(
     Ok(argv)
 }
 
-// 起動の引数に置く値。`-` で始まるとオプションとして読まれるので断る。
-// 断った値はエラーに含めない (誤って API キーなどを入れた時に、そのまま画面に出さないため)
+// A value placed in the startup arguments. A value starting with `-` would be read as an option, so
+// it is refused. The refused value is not included in the error (so that an API key or the like
+// entered by mistake is not shown on screen as is)
 fn check_argument(value: &str) -> Result<(), String> {
     if value.starts_with('-') || value.chars().any(char::is_control) {
         return Err("Invalid model name: it must not start with '-' or contain control characters".to_string());
@@ -372,7 +396,7 @@ fn check_argument(value: &str) -> Result<(), String> {
     Ok(())
 }
 
-// JSON 1 行を stdin に書く (JSON の組み立てはフロントが行う)
+// Writes one JSON line to stdin (the frontend builds the JSON)
 #[tauri::command]
 pub async fn agent_write(id: u32, line: String, app_handle: AppHandle) -> Result<(), String> {
     let stdin = {
@@ -392,7 +416,8 @@ pub async fn agent_write(id: u32, line: String, app_handle: AppHandle) -> Result
         .map_err(|e| format!("Failed to write to the agent: {}", e))
 }
 
-// ここで止めたプロセスには agent_exit を送らないので、止めた側 (フロント) が自分で状態を更新する
+// agent_exit is not sent for a process stopped here, so the side that stopped it (the frontend)
+// updates its own state
 #[tauri::command]
 pub async fn agent_stop(id: u32, app_handle: AppHandle) -> Result<(), String> {
     let state = app_handle.state::<AgentState>();
@@ -415,7 +440,8 @@ mod tests {
         let plain_claude = agent_argv(Agent::Claude, false, false, None, None).unwrap();
         let plain_codex = agent_argv(Agent::Codex, false, false, None, None).unwrap();
 
-        // Assert: Claude はフラグ、Codex は app-server の設定の上書き。--model はその後ろ
+        // Assert: a flag for Claude, an app-server config override for Codex. --model comes after
+        // it
         assert!(claude.contains(&"--dangerously-skip-permissions".to_string()));
         assert_eq!(&claude[claude.len() - 2..], ["--model", "opus"]);
         assert_eq!(
@@ -432,7 +458,8 @@ mod tests {
         // Arrange / Act
         let opencode = agent_argv(Agent::OpenCode, true, true, Some("openai/gpt-5".into()), Some("ses_1".into())).unwrap();
 
-        // Assert: OpenCode はモデルと続きを ACP の要求で選ぶので、引数に足さない
+        // Assert: OpenCode chooses the model and the session to continue with ACP requests, so they
+        // are not added to the arguments
         assert_eq!(opencode, ["opencode", "acp"]);
     }
 

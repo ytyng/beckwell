@@ -33,7 +33,7 @@ function createHost() {
 }
 
 describe('withAppCommands', () => {
-  it('チャットタブの /resume を先頭に足し、同じ名前のエージェントのコマンドは落とす', () => {
+  it('adds the chat tab\'s /resume first and drops the agent\'s command with the same name', () => {
     // Arrange
     const reported = [
       { name: 'model', description: 'Set the model', argumentHint: '<model>' },
@@ -87,13 +87,13 @@ describe('isCommandPrefix', () => {
     [0, 'see /mod', false],
     [0, '', false],
     [1, '/mod', false],
-  ])('%i 行目の %j → %s', (row, before, expected) => {
+  ])('line %i, %j → %s', (row, before, expected) => {
     expect(isCommandPrefix(row, before)).toBe(expected);
   });
 });
 
 describe('commandCompletions', () => {
-  it('長い引数の説明は切り詰める', () => {
+  it('truncates long argument descriptions', () => {
     // Arrange
     const commands = [{ name: 'compact', description: '', argumentHint: '<optional custom summarization instructions>' }];
 
@@ -105,7 +105,7 @@ describe('commandCompletions', () => {
     expect(completion.meta.length).toBe(20);
   });
 
-  it('先頭に / を付け、渡した順に並ぶ点数を付ける', () => {
+  it('adds a leading / and scores that keep the order passed in', () => {
     // Arrange
     const commands = [
       { name: 'resume', description: 'Resume', argumentHint: '' },
@@ -123,8 +123,8 @@ describe('commandCompletions', () => {
   });
 });
 
-describe('createClaudeProtocol のスラッシュコマンドとモデル', () => {
-  it('起動時に initialize を送ってから ready にし、応答のコマンドとモデルを渡す', async () => {
+describe('slash commands and models in createClaudeProtocol', () => {
+  it('sends initialize at startup before becoming ready, and passes on the commands and models in the reply', async () => {
     // Arrange
     const { protocol, written, state } = createHost();
 
@@ -159,7 +159,7 @@ describe('createClaudeProtocol のスラッシュコマンドとモデル', () =
     ]);
   });
 
-  it('initialize がエラーで返っても、何も出さない', async () => {
+  it('shows nothing even if initialize returns an error', async () => {
     // Arrange
     const { protocol, items, state } = createHost();
     await protocol.start();
@@ -172,7 +172,7 @@ describe('createClaudeProtocol のスラッシュコマンドとモデル', () =
     expect(state.commands).toBeNull();
   });
 
-  it('setModel は set_model を送り、空文字は default にする。失敗は理由を出す', async () => {
+  it('setModel sends set_model, turns an empty string into default, and shows the reason on failure', async () => {
     // Arrange
     const { protocol, items, written } = createHost();
 
@@ -190,7 +190,7 @@ describe('createClaudeProtocol のスラッシュコマンドとモデル', () =
     expect(items).toEqual([{ kind: 'note', text: 'Could not change the model: Unknown model', level: 'error' }]);
   });
 
-  it('コマンドの出力は注記にし、ツールの結果はこれまでどおり対応づける', () => {
+  it('turns command output into a note and still matches tool results as before', () => {
     // Arrange
     const { protocol, items } = createHost();
     protocol.handleMessage({ type: 'assistant', message: { content: [{ type: 'tool_use', id: 't1', name: 'Read', input: {} }] } });
@@ -207,7 +207,7 @@ describe('createClaudeProtocol のスラッシュコマンドとモデル', () =
     ]);
   });
 
-  it('/clear で会話が始め直されたら、画面の項目を消す', () => {
+  it('clears the items on screen when /clear restarts the conversation', () => {
     // Arrange
     const { protocol, items } = createHost();
     protocol.handleMessage({ type: 'assistant', message: { content: [{ type: 'text', text: '前の会話' }] } });

@@ -55,7 +55,7 @@ describe('preferUserNaming', () => {
     const summaryOnly = preferUserNaming(generated, { userSummary: 'Given' });
     const neither = preferUserNaming(generated, {});
 
-    // Assert: 指定が無い方は LLM のものが残り、ほかの項目 (key) は変わらない
+    // Assert: the side not specified keeps the LLM's value, and the other items (key) are unchanged
     expect(both).toEqual({ title: 'Mine', summary: 'Given', key: 'session-1' });
     expect(summaryOnly).toEqual({ title: 'Auto', summary: 'Given', key: 'session-1' });
     expect(neither).toEqual(generated);
@@ -64,14 +64,14 @@ describe('preferUserNaming', () => {
 
 describe('mergeLoadedSessionSummaries', () => {
   it('keeps the loaded name when a summary was saved without a name before the load arrived', () => {
-    // Arrange: 要約だけを指定したタブが、読み込みより先に空の名前で保存した
+    // Arrange: a tab that specified only the summary saved with an empty name before the load arrived
     const remembered = withSavedSessionSummary(new Map(), 'a', { title: '', summary: 'Given' }, 9);
     const loaded = toSavedSessionSummaries({ a: { title: 'Auto', summary: 'old', updatedAt: 1 }, b: { title: 'b', summary: 'b', updatedAt: 1 } });
 
     // Act
     const merged = mergeLoadedSessionSummaries(loaded, remembered);
 
-    // Assert: 読み込みの後に保存した時と同じ結果になる
+    // Assert: same result as saving after the load
     expect(merged.get('a')).toEqual(withSavedSessionSummary(loaded, 'a', { title: '', summary: 'Given' }, 9).get('a'));
     expect(merged.get('a')).toEqual({ title: 'Auto', summary: 'Given', updatedAt: 9 });
     expect(merged.get('b')).toEqual(loaded.get('b'));

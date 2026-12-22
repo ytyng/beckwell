@@ -6,8 +6,8 @@
   import { LOCAL_TARGET } from '$lib/tab-spec';
   import { findKeyAction, formatFindCount, initialFindQuery } from '$lib/terminal-find';
 
-  // タブの右に開くサブターミナル。タブと同じ接続先・ディレクトリで、startupCommand を実行しない素のシェルを開く。
-  // id はターミナルタブと同じ採番 (start_shell の ID)
+  // The sub-terminal opened to the right of a tab. It opens a bare shell that does not run startupCommand, with the same target and directory as the tab.
+  // id is numbered the same way as terminal tabs (the start_shell ID)
   type Props = {
     id: number;
     target: string;
@@ -20,12 +20,12 @@
 
   let host: HTMLDivElement;
   let terminal = $state.raw<TerminalSession | null>(null);
-  // start_shell が登録を終える前に close_shell を送ると空振りして PTY が残るので、閉じる時に待つ
+  // Sending close_shell before start_shell has finished registering misses and leaves the PTY behind, so wait for it when closing
   let startPromise: Promise<void> = Promise.resolve();
   let destroyed = false;
   const unlisteners: UnlistenFn[] = [];
 
-  // 検索 (Cmd+F / macOS 以外は Ctrl+F)。強調は xterm の addon-search が描く
+  // Search (Cmd+F / Ctrl+F outside macOS). The highlight is drawn by xterm's addon-search
   const isMac = typeof navigator !== 'undefined' && /Mac|iPhone|iPad/.test(navigator.platform);
   let findInput = $state<HTMLInputElement>();
   let findOpen = $state(false);
@@ -33,8 +33,8 @@
   let findIndex = $state(-1);
   let findCount = $state(0);
 
-  // フォーカスは開いた直後だけ移す (タブが前面に出た時は、チャットの入力欄が受け取る)
-  // active は先に読む (terminal?. が null で打ち切られると active を読まず、依存に入らない)
+  // Move focus only right after opening (when the tab comes to the front, the chat input box receives it)
+  // Read active first (if terminal?. stops at null, active is not read and does not become a dependency)
   $effect(() => {
     const visible = active;
     terminal?.setActive(visible);
@@ -49,12 +49,12 @@
       findCount = resultCount;
     };
     session.setActive(active);
-    // 購読してから起動する (起動直後の出力を取りこぼさない順)
+    // Subscribe, then start (in this order so that output right after the start is not missed)
     for (const listening of [
       listen<{ id: number; data: string }>('terminal_output', (event) => {
         if (event.payload.id === id) session.write(event.payload.data);
       }),
-      // リモートへの接続に失敗した時は、理由を読めるように閉じずに残す (ターミナルタブと同じ)
+      // If connecting to the remote fails, keep it open so that the reason can be read (same as terminal tabs)
       listen<{ id: number; code: number | null }>('terminal_exit', (event) => {
         if (event.payload.id !== id) return;
         if (target !== LOCAL_TARGET && event.payload.code !== 0) {
@@ -85,14 +85,14 @@
     terminal?.find(findQuery, direction, incremental);
   }
 
-  // 閉じた状態から開く時は、ターミナルの 1 行の選択を検索語にする。開いていれば入力欄を選び直す
+  // When opening from the closed state, use a one-line selection in the terminal as the search term. If already open, reselect the input box
   function openFind() {
     if (!findOpen) {
       findQuery = initialFindQuery(terminal?.getSelection() ?? '') ?? findQuery;
       findOpen = true;
       runFind(1, true);
     }
-    // 入力欄は findOpen で描かれるので、描かれてから移す
+    // The input box is drawn by findOpen, so move focus after it is drawn
     requestAnimationFrame(() => {
       findInput?.focus();
       findInput?.select();
@@ -108,8 +108,8 @@
     terminal?.focus();
   }
 
-  // キーはこの区画の中で押されたものだけを capture で拾う (xterm の textarea に届く前に止める)。
-  // ChatTab の Cmd+F はこの区画の中のキーに反応しないので、二重には開かない
+  // Pick up with capture only the keys pressed inside this pane (stop them before they reach xterm's textarea).
+  // ChatTab's Cmd+F does not react to keys inside this pane, so it does not open twice
   function handleKeydown(event: KeyboardEvent) {
     if (event.isComposing || event.keyCode === 229) return;
     const action = findKeyAction(event, isMac, findOpen);
@@ -120,7 +120,7 @@
     else runFind(action === 'next' ? 1 : -1, false);
   }
 
-  // Enter / Shift+Enter で次 / 前、Esc で閉じる。Esc は検索バーの中だけ (ターミナルの Esc はアプリに渡す)
+  // Enter / Shift+Enter go to the next / previous match, Esc closes. Esc only inside the search bar (Esc in the terminal is passed to the app)
   function handleFindKeydown(event: KeyboardEvent) {
     if (event.isComposing || event.keyCode === 229) return;
     if (event.key === 'Escape') {
@@ -169,7 +169,7 @@
           spellcheck="false"
           autocomplete="off"
           oninput={(event) => {
-            // bind:value の更新より先に呼ばれることがあるので、入力欄の値を直接読む
+            // This can be called before bind:value updates, so read the input box's value directly
             findQuery = event.currentTarget.value;
             runFind(1, true);
           }}
@@ -177,7 +177,7 @@
         <span class="min-w-14 text-center font-mono {findQuery && findCount === 0 ? 'text-red-400' : 'text-[#999]'}">
           {formatFindCount(findQuery, findIndex, findCount)}
         </span>
-        <!-- 押してもフォーカスを入力欄から奪わない (奪うと Enter / Esc が効かなくなる) -->
+        <!-- Pressing it does not take focus away from the input box (if it did, Enter / Esc would stop working) -->
         <button type="button" class="px-1.5 py-0.5 rounded hover:bg-[#333] text-[#ccc] disabled:opacity-40" title="Previous (Shift+Enter)" disabled={findCount === 0} onmousedown={(e) => e.preventDefault()} onclick={() => runFind(-1, false)}>↑</button>
         <button type="button" class="px-1.5 py-0.5 rounded hover:bg-[#333] text-[#ccc] disabled:opacity-40" title="Next (Enter)" disabled={findCount === 0} onmousedown={(e) => e.preventDefault()} onclick={() => runFind(1, false)}>↓</button>
         <button type="button" class="px-1.5 py-0.5 rounded hover:bg-[#333] text-[#ccc]" title="Close (Esc)" onclick={closeFind}>✕</button>

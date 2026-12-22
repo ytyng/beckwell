@@ -42,6 +42,7 @@ beckwell [-p TEXT | -t] [-s] [--target NAME] [--mode chat|terminal]
 | `--title <TEXT>` | Name shown on the tab. It stays until the user renames the tab |
 | `--summary <TEXT>` | Summary of the tab (summary bar, tab tooltip, session list). It stays until the tab is closed |
 | `--notify` | Show an OS notification when the tab opens: `--title` as its title, `--summary` as its text |
+| `--license` | Print Beckwell's license and the third-party notices to stdout and exit. Opens no tab and does not contact the app. On Windows, redirect it (`beckwell.exe --license > licenses.txt`): the release build is a GUI program and shows no console output |
 | `DIRECTORY` | Working directory of the tab. Local target only. A relative path is resolved from where you run the command |
 
 A tab is opened only when `-p`, `-t`, `DIRECTORY` or a message on standard input is

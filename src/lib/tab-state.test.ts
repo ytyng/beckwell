@@ -30,7 +30,7 @@ describe('parseSavedState', () => {
   });
 
   it('drops chat tabs of the removed pi agent and reopens its terminal tabs as a shell', () => {
-    // Arrange: pi を外す前の版が書いた tabs.json
+    // Arrange: a tabs.json written by a version before pi was removed
     const text = JSON.stringify({
       version: TAB_STATE_VERSION,
       active: 2,
@@ -44,7 +44,7 @@ describe('parseSavedState', () => {
     // Act
     const parsed = parseSavedState(text);
 
-    // Assert: ターミナルタブの下書きは残る
+    // Assert: the terminal tab's draft is kept
     expect(parsed).toEqual({
       version: TAB_STATE_VERSION,
       active: 1,
@@ -65,7 +65,7 @@ describe('parseSavedState', () => {
   });
 
   it('skips tabs it cannot read and moves the active index with them', () => {
-    // Arrange: 2 番目は種類が無く、3 番目は接続先が無い
+    // Arrange: the 2nd has no kind, and the 3rd has no target
     const text = JSON.stringify({
       version: TAB_STATE_VERSION,
       active: 3,
@@ -75,7 +75,7 @@ describe('parseSavedState', () => {
     // Act
     const parsed = parseSavedState(text);
 
-    // Assert: 読めない persistent と空の cwd は落ちる
+    // Assert: an unreadable persistent and an empty cwd are dropped
     expect(parsed).toEqual({ version: TAB_STATE_VERSION, active: 1, tabs: [{ kind: 'launcher' }, { kind: 'chat', target: 'local', agent: 'claude' }] });
   });
 
@@ -156,7 +156,7 @@ describe('SaveScheduler', () => {
     scheduler.schedule();
     await vi.advanceTimersByTimeAsync(999);
 
-    // Assert: 2 回目から 1 秒たつまで書かない
+    // Assert: nothing is written until 1 second after the 2nd schedule
     expect(save).not.toHaveBeenCalled();
     await vi.advanceTimersByTimeAsync(1);
     expect(save).toHaveBeenCalledTimes(1);
@@ -168,13 +168,13 @@ describe('SaveScheduler', () => {
     const save = vi.fn();
     const scheduler = setup(save);
 
-    // Act: 0.5 秒ごとに変わり続ける
+    // Act: keeps changing every 0.5 seconds
     for (let i = 0; i < 12; i++) {
       scheduler.schedule();
       await vi.advanceTimersByTimeAsync(500);
     }
 
-    // Assert: 6 秒のうち、5 秒の時点で 1 回書いている
+    // Assert: over 6 seconds, it has written once, at the 5-second mark
     expect(save).toHaveBeenCalledTimes(1);
     vi.useRealTimers();
   });

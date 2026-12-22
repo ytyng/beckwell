@@ -1,10 +1,11 @@
-//! 区画の分割の設定 (config.yaml の `panes`)。ウインドウのタブの中身の領域が値を超えるたびに、列 / 行を 1 つ足す。
-//! 読み込む時に検証するので、Settings 画面の保存の検証 (`validate_config_doc`) にも同じ規則が効く。
-//! 規則はフロントの `settings-form.ts` の `parseBreakpoints` と同じ。
+//! Split pane settings (`panes` in config.yaml). Each time the window's tab area goes past a value,
+//! one more column / row is added. Validated on load, so the same rules apply when the Settings
+//! screen validates a save (`validate_config_doc`). The rules match `parseBreakpoints` in the
+//! frontend's `settings-form.ts`.
 
 use serde::{Deserialize, Serialize};
 
-/// それぞれの向きに書ける値の数 (最大 4 列 / 4 行)
+/// How many values each direction takes (up to 4 columns / 4 rows)
 pub const MAX_BREAKPOINTS: usize = 3;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

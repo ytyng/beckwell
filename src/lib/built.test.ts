@@ -1,5 +1,5 @@
-// builtLine (built.ts): About 画面の 2 行目。日時はローカルの値で作る (`new Date(2026, 11, 3, 10, 20)`)。
-// CI は UTC で動くので、Unix 秒から作ると期待値がマシンのタイムゾーンで変わる
+// builtLine (built.ts): the second line of the About screen. The date and time are built from local values (`new Date(2026, 11, 3, 10, 20)`).
+// CI runs in UTC, so building from Unix seconds would make the expected value depend on the machine's time zone
 import { describe, expect, it } from 'vitest';
 import { builtLine, zoneName } from './built';
 
@@ -28,7 +28,7 @@ describe('builtLine', () => {
 
 describe('zoneName', () => {
   it('names the zone', () => {
-    // どの名前かはマシンと表示言語による
+    // Which name it is depends on the machine and the display language
     expect(zoneName(new Date(2026, 11, 3, 10, 20))).not.toBe('');
   });
 });

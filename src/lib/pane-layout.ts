@@ -1,12 +1,12 @@
-// 区画の分割 (ウインドウの大きさで、タブの中身を縦横に並べる) の計算。DOM にも Tauri にも触らない。
-// グリッドの計算は cyberneura/astragal の pane-layout.ts と同じ
+// Calculations for split panes (laying tab contents out side by side by window size). Touches neither the DOM nor Tauri.
+// The grid calculations are the same as cyberneura/astragal's pane-layout.ts
 
-/** 縦横それぞれの最大分割数 (ブレークポイント 3 つ) */
+/** The maximum number of splits in each direction (3 breakpoints) */
 export const MAX_SPLITS = 4;
 
 export type Grid = { cols: number; rows: number };
 
-/** グリッドのセル。`row * MAX_SPLITS + col` で、グリッドの大きさに依らない (列や行が増減しても同じ位置は同じ番号) */
+/** A grid cell. `row * MAX_SPLITS + col`, independent of the grid size (the same position keeps its number as columns or rows come and go) */
 export type Slot = number;
 
 export type Direction = 'left' | 'right' | 'up' | 'down';
@@ -27,7 +27,7 @@ export function colOf(slot: Slot): number {
   return slot % MAX_SPLITS;
 }
 
-/** 表示領域の大きさから分割数を決める。値を「超えた」ブレークポイントの数だけ増える (ちょうど同じ幅では増えない) */
+/** The split counts for an area size. One more for each breakpoint the size goes past (an exactly equal size does not add one) */
 export function gridFor(width: number, height: number, breakpoints: PaneBreakpoints): Grid {
   const splits = (size: number, points: readonly number[]) => Math.min(MAX_SPLITS, 1 + points.filter((point) => size > point).length);
   return { cols: splits(width, breakpoints.columnBreakpoints), rows: splits(height, breakpoints.rowBreakpoints) };
@@ -37,7 +37,7 @@ export function capacityOf(grid: Grid): number {
   return grid.cols * grid.rows;
 }
 
-/** グリッドのスロットを読み順 (左上から右へ、次の行へ) で返す */
+/** The grid's slots in reading order (left to right from the top left, then the next row) */
 export function slotsOf(grid: Grid): Slot[] {
   const slots: Slot[] = [];
   for (let row = 0; row < grid.rows; row++) {
@@ -46,12 +46,12 @@ export function slotsOf(grid: Grid): Slot[] {
   return slots;
 }
 
-/** グリッドの外のスロットを、行と列をそれぞれ端に寄せた位置へ移す */
+/** Moves a slot outside the grid to the nearest edge in row and column */
 export function clampToGrid(slot: Slot, grid: Grid): Slot {
   return slotAt(Math.min(rowOf(slot), grid.rows - 1), Math.min(colOf(slot), grid.cols - 1));
 }
 
-/** 隣のスロット。端なら null (回り込まない) */
+/** The neighboring slot. null at an edge (no wrapping) */
 export function neighbor(slot: Slot, grid: Grid, direction: Direction): Slot | null {
   const row = rowOf(slot) + (direction === 'down' ? 1 : direction === 'up' ? -1 : 0);
   const col = colOf(slot) + (direction === 'right' ? 1 : direction === 'left' ? -1 : 0);
@@ -59,25 +59,25 @@ export function neighbor(slot: Slot, grid: Grid, direction: Direction): Slot | n
   return slotAt(row, col);
 }
 
-/** スロットの位置と大きさ (表示領域に対する %) */
+/** A slot's position and size (% of the area) */
 export function slotRect(slot: Slot, grid: Grid): { left: number; top: number; width: number; height: number } {
   return { left: (colOf(slot) * 100) / grid.cols, top: (rowOf(slot) * 100) / grid.rows, width: 100 / grid.cols, height: 100 / grid.rows };
 }
 
-/** 表示領域の中の点 (0〜1 の割合) のスロット */
+/** The slot at a point in the area (fractions from 0 to 1) */
 export function slotAtPoint(x: number, y: number, grid: Grid): Slot {
   const col = Math.min(grid.cols - 1, Math.max(0, Math.floor(x * grid.cols)));
   const row = Math.min(grid.rows - 1, Math.max(0, Math.floor(y * grid.rows)));
   return slotAt(row, col);
 }
 
-// ---- タブのグループ ----
-// タブはタブバーの並びのまま、グループの番号 (group) を持つ。同じ番号のタブは並びの中で連続する。
-// 番号は付け直さない (見えているグループを番号で追うため)。新しいグループには使われていない番号を振る
+// ---- Tab groups ----
+// Tabs stay in tab bar order and carry a group number (group). Tabs with the same number are contiguous in that order.
+// Numbers are never reassigned (the visible group is tracked by its number). A new group gets an unused number
 
 export type GroupEntry = { id: number; group: number };
 
-/** 並びの順のグループ (同じ番号が連続する所ごと) */
+/** The groups in order (each run of the same number) */
 export function groupsOf(entries: readonly GroupEntry[]): { key: number; ids: number[] }[] {
   const groups: { key: number; ids: number[] }[] = [];
   for (const entry of entries) {
@@ -96,12 +96,12 @@ function unusedKey(entries: readonly GroupEntry[]): number {
   return entries.reduce((max, entry) => Math.max(max, entry.group), -1) + 1;
 }
 
-/** 区画の数が変わった時・開き直した時。並びの順に、区画の数ずつのグループに分け直す */
+/** When the pane count changes or tabs are reopened: regroups in order, pane-count tabs per group */
 export function regroup(ids: readonly number[], capacity: number): GroupEntry[] {
   return ids.map((id, index) => ({ id, group: Math.floor(index / Math.max(1, capacity)) }));
 }
 
-/** 新しいタブを足す。見えているグループに空きがあればその末尾へ、無ければ並びの末尾に新しいグループを作る */
+/** Adds a new tab: to the end of the visible group if it has room, otherwise as a new group at the end */
 export function addToGroups(entries: readonly GroupEntry[], id: number, visibleKey: number | null, capacity: number): GroupEntry[] {
   const groups = groupsOf(entries);
   const visible = groups.find((group) => group.key === visibleKey);
@@ -113,8 +113,8 @@ export function addToGroups(entries: readonly GroupEntry[], id: number, visibleK
 }
 
 /**
- * source を target の前 (before) か後ろへ移し、target のグループに入れる。溢れた分 (末尾のタブ) は直後に新しいグループを作る。
- * 並びもグループも変わらない時は null
+ * Moves source before (before) or after target, into target's group. The overflow (the last tab) starts a new group right after it.
+ * null when neither the order nor the groups change
  */
 export function moveInGroups(entries: readonly GroupEntry[], sourceId: number, targetId: number, before: boolean, capacity: number): GroupEntry[] | null {
   if (sourceId === targetId) return null;
@@ -134,7 +134,7 @@ export function moveInGroups(entries: readonly GroupEntry[], sourceId: number, t
   return same ? null : moved;
 }
 
-/** 見えているグループのタブを、左上から読み順でスロットに置く */
+/** Puts the visible group's tabs into slots in reading order from the top left */
 export function slotsForGroup(ids: readonly number[], grid: Grid): Map<Slot, number> {
   const cells = slotsOf(grid);
   const slots = new Map<Slot, number>();

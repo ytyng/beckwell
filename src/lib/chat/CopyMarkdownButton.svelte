@@ -1,8 +1,8 @@
 <script lang="ts">
-  // エージェントの応答を Markdown のままコピーするボタン (CYBERNEURA-DEV-1513)。
-  // 親の `.reply-block` にホバーした時だけ右上に出し、コピーしたら 3 秒チェックマークにする。
-  // 見た目はコードブロックのコピーボタン (エンジンの copy.ts、app.css の `.copy-code`) と揃えるが、
-  // クラスは分ける (`.copy-code` は会話の click でエンジンの handleCopyClick が拾い、隣の <pre> を探すため)
+  // Button that copies the agent's reply as Markdown (CYBERNEURA-DEV-1513).
+  // Shown at the top right only while the parent `.reply-block` is hovered; after copying, it shows a check mark for 3 seconds.
+  // It looks like the code block copy button (the engine's copy.ts, `.copy-code` in app.css), but
+  // the class is separate (`.copy-code` is picked up by the engine's handleCopyClick on conversation clicks, which looks for the adjacent <pre>)
   import { COPIED_MS } from '$ai-chat/copy.ts';
   import { writeClipboard } from './clipboard';
 
@@ -11,7 +11,7 @@
 
   let copied = $state(false);
   let timer: ReturnType<typeof setTimeout> | undefined;
-  // 書き込みを待つ間にタブが閉じられたら、後からタイマーを作らない
+  // If the tab is closed while waiting for the write, do not create a timer afterwards
   let destroyed = false;
 
   async function copy() {

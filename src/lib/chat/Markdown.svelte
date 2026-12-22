@@ -4,16 +4,16 @@
 
   type Props = {
     text: string;
-    // 差分が届いている途中か
+    // Whether deltas are still arriving
     streaming?: boolean;
     class?: string;
-    // 遅らせた描画の後に呼ぶ (高さが変わるので、呼び出し側がスクロール位置を合わせ直す)
+    // Called after a deferred render (the height changes, so the caller readjusts the scroll position)
     onRender?: () => void;
   };
   let { text, streaming = false, class: className = '', onRender }: Props = $props();
 
-  // ストリーミング中は差分のたびに全文を解釈し直すことになるので、描画の間隔を空ける
-  // (差分ごとに描画すると、処理量が応答の長さの 2 乗で増える)
+  // While streaming, every delta means re-parsing the whole text, so space out the renders
+  // (rendering on every delta makes the work grow with the square of the reply length)
   const STREAMING_INTERVAL_MS = 100;
 
   let html = $state('');

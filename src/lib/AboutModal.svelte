@@ -1,26 +1,35 @@
 <script lang="ts">
-  // アプリのメニューの About Beckwell で開く画面 (CYBERNEURA-DEV-1460)。
-  // 「Version N.N.N」の下に「(ビルド日時 タイムゾーン略称)」を表示しているマシンのローカル時刻で出す。
-  // macOS 標準の About パネルは 1 行しか出せないので自前で出す。値は Rust の about_info (src-tauri/src/about.rs)。
-  // フォーカスを自分に移すのは、チャットタブの Esc (応答の中止) や Cmd+F がタブの外にフォーカスがあるキーを
-  // 無視するため (SettingsModal / CloseTabConfirm と同じ)
-  import { onMount } from 'svelte';
+  // The screen opened from About Beckwell in the app menu (CYBERNEURA-DEV-1460).
+  // Below "Version N.N.N" it shows "(build date and time, time zone abbreviation)" in the local time of the machine showing it.
+  // The standard macOS About panel can only show one line, so this is drawn by the app. The values come from about_info in Rust (src-tauri/src/about.rs).
+  // Focus is moved to this dialog because the chat tab's Esc (stopping the response) and Cmd+F ignore keys when focus is
+  // outside the tab (same as SettingsModal / CloseTabConfirm)
+  import { onDestroy, onMount } from 'svelte';
   import { invoke } from '@tauri-apps/api/core';
+  import { rememberFocus, swallowEscapeRepeat, trapTab } from './modal-keys';
   import { builtLine } from './built';
 
   interface AboutInfo {
     version: string;
-    /** ビルド日時 (Unix 秒、UTC) */
+    /** Build date and time (Unix seconds, UTC) */
     built_at: number;
-    /** その日時でのタイムゾーン略称 (tzdata の tm_zone)。OS が持たない時は null */
+    /** The time zone abbreviation at that date and time (tm_zone from tzdata). null when the OS does not have one */
     zone: string | null;
   }
 
   interface Props {
     onClose: () => void;
+    /** Give the focus back to where it was when this screen closes (false when Settings is behind: it takes the focus itself) */
+    restoreFocus?: boolean;
   }
 
-  let { onClose }: Props = $props();
+  let { onClose, restoreFocus = true }: Props = $props();
+
+  // Taken before the focus moves to the Close button
+  const giveFocusBack = rememberFocus();
+  onDestroy(() => {
+    if (restoreFocus) giveFocusBack();
+  });
 
   let version = $state<string | null>(null);
   let built = $state<string | null>(null);
@@ -34,7 +43,7 @@
       try {
         const info = await invoke<AboutInfo>('about_info');
         version = info.version;
-        // 日時を出せなくても (Intl が投げても) バージョンは出す
+        // Show the version even if the date and time cannot be shown (even if Intl throws)
         try {
           built = builtLine(new Date(info.built_at * 1000), info.zone);
         } catch (e) {
@@ -50,11 +59,15 @@
     if (event.key === 'Escape') {
       event.preventDefault();
       event.stopPropagation();
+      // The held key repeats after this screen is gone; keep the repeats away from the chat tab's Esc
+      swallowEscapeRepeat();
       onClose();
+      return;
     }
+    trapTab(event, dialog);
   }
 
-  // 出している間に後ろの入力欄がフォーカスを取ることがある (エージェントの起動が終わった時など) ので戻す
+  // While it is shown, the input box behind it may take focus (for example when an agent finishes starting), so take it back
   function handleFocusIn(event: FocusEvent) {
     if (event.target instanceof Node && dialog && !dialog.contains(event.target)) closeButton?.focus();
   }

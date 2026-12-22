@@ -1,12 +1,12 @@
 <script lang="ts">
-  // 応答待ちの間に送られた指示の列。送られるまで書き換えられ、↑+ で 1 つ上の指示に連結できる。
-  // 列は親の状態なので、ここでは書き換えずにコールバックで頼む
+  // The queue of instructions sent while waiting for a reply. Editable until sent; ↑+ merges one into the instruction above.
+  // The queue is the parent's state, so it is not changed here; requests go through callbacks
   import ChatActionIcon from './ChatActionIcon.svelte';
   import { rowsFor, type QueuedMessage } from './queue';
 
   type Props = {
     queue: QueuedMessage[];
-    // Stop / Restart の後。Resume を押すまで送らない
+    // After Stop / Restart. Nothing is sent until Resume is pressed
     held: boolean;
     onEdit: (index: number, text: string) => void;
     onMerge: (index: number) => void;

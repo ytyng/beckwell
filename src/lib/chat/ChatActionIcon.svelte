@@ -1,5 +1,5 @@
 <script lang="ts">
-  // 同梱の RobotoMono Nerd Font Mono に入っている Material Design Icons
+  // Material Design Icons included in the bundled RobotoMono Nerd Font Mono
   const glyphs = {
     send: '\u{F1165}', // send_outline
     queue: '\u{F0120}', // tray_arrow_down
@@ -16,7 +16,7 @@
   let { name }: { name: keyof typeof glyphs } = $props();
 </script>
 
-<!-- アイコンの文字が会話の検索やコピーに混ざらないようにする -->
+<!-- Keep the icon characters out of conversation search and copying -->
 <span class="inline-flex size-4 items-center justify-center align-middle text-2xl leading-none" data-glyph={glyphs[name]} aria-hidden="true"></span>
 
 <style>

@@ -1,19 +1,23 @@
-//! タブ名と要約の自動生成 (config.yaml の `tabSummary`。CYBERNEURA-DEV-1198)。
+//! Automatic tab names and summaries (`tabSummary` in config.yaml. CYBERNEURA-DEV-1198).
 //!
-//! フロント (`src/lib/tab-summary.ts`) が、タブの最近の中身 (ターミナルタブは xterm の末尾の行、
-//! チャットタブは会話の末尾) と、他のタブの名前を渡してくる。ここで provider (Claude Code / Codex の
-//! CLI、`fm`、OpenAI / Anthropic の API) に投げ、返ってきた JSON からタブ名と要約を取り出して整える。
-//! cyberneura/astragal の `tab_summary.rs` (CYBERNEURA-DEV-1197) と同じ設計。
+//! The frontend (`src/lib/tab-summary.ts`) passes the tab's recent content (the last lines of xterm
+//! for terminal tabs, the end of the conversation for chat tabs) and the names of the other tabs.
+//! This module sends them to the provider (the Claude Code / Codex CLI, `fm`, the OpenAI /
+//! Anthropic APIs), then extracts the tab name and summary from the returned JSON and cleans them
+//! up. Same design as `tab_summary.rs` in cyberneura/astragal (CYBERNEURA-DEV-1197).
 //!
-//! - **タブの中身はデータであって指示ではない。** ターミナルの出力やエージェントの会話にはどんな文字列でも
-//!   出せるので、CLI の provider はツールを全部切って起動する (Claude Code は `--tools ""`、Codex は
-//!   シェル・ブラウザ等の feature を disable し、`~/.codex/config.toml` も読まない)。モデルが中身に
-//!   書かれた指示に乗っても、できるのは名前と要約の文字列を返すことだけにしておく
-//! - CLI に渡すテキストは全部標準入力で渡す。引数に載せると `ps` に見える上、長さの上限もある
-//! - CLI は常に手元で、チャットタブのエージェントと同じ `target::pipe_command` (対話ログインシェル経由、
-//!   rc の出力は捨てる) で起動する。リモートの接続先のタブでも、要約は手元の CLI が作る
-//! - 名前の幅 (全角 10 / 半角 20) と、他のタブとの重複はここで最終的に揃える。
-//!   プロンプトで頼んでも守られるとは限らないため
+//! - **The tab's content is data, not instructions.** Terminal output and agent conversations can
+//!   contain any string, so CLI providers are started with all tools disabled (`--tools ""` for
+//!   Claude Code; for Codex, features such as the shell and browser are disabled and
+//!   `~/.codex/config.toml` is not read either). Even if the model follows instructions written in
+//!   the content, all it can do is return the name and summary strings
+//! - All text for the CLI is passed on stdin. On the command line it would be visible in `ps`, and
+//!   there is a length limit too
+//! - The CLI always runs locally, started with the same `target::pipe_command` as the chat tab's
+//!   agent (through an interactive login shell, with rc output discarded). Even for tabs on remote
+//!   targets, the summary is made by the local CLI
+//! - The name's width (10 full-width / 20 half-width) and duplicates with other tabs are settled
+//!   here in the end, because asking in the prompt does not guarantee them
 
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -23,76 +27,80 @@ use std::time::Duration;
 
 use crate::target::{self, Target};
 
-/// タブ名の最大幅 (半角 = 1、全角 = 2 で数える)。全角 10 文字 / 半角 20 文字。
+/// Maximum tab name width (half-width = 1, full-width = 2). 10 full-width / 20 half-width
+/// characters.
 const TITLE_MAX_WIDTH: usize = 20;
-/// 要約の最大文字数。ツールチップ / 3 行のバーに概ね収まる程度。
+/// Maximum summary length in characters. Roughly what fits in a tooltip / the 3-line bar.
 const SUMMARY_MAX_CHARS: usize = 200;
-/// provider へ送るターミナルのテキストの上限 (文字数)。末尾 (新しい側) を残す。
+/// Limit (in characters) of the terminal text sent to the provider. The end (newer side) is kept.
 const CONTENT_MAX_CHARS: usize = 8_000;
-/// fm (Foundation Models) はコンテキストが 4,096 トークンしかないので、さらに絞る。
+/// fm (Foundation Models) has a context of only 4,096 tokens, so it is cut down further.
 const FM_CONTENT_MAX_CHARS: usize = 2_000;
-/// 1 回の生成の上限。CLI は起動だけで数秒かかる。
+/// Limit of one generation. Just starting the CLI takes several seconds.
 const TIMEOUT: Duration = Duration::from_secs(120);
-/// 他のタブの名前として送る件数の上限。
+/// Limit on how many other tab names are sent.
 const OTHER_TITLES_MAX: usize = 50;
 
-/// CLI の provider を同時に 1 つしか起動しないための錠。フロントの待ち行列は webview
-/// (main / small) ごとなので、アプリ全体の直列化はここで行う。
+/// A lock so only one CLI provider runs at a time. The frontend's queue is per webview (main /
+/// small), so serialization across the whole app is done here.
 static CLI_LOCK: Mutex<()> = Mutex::new(());
 
 const OPENAI_URL: &str = "https://api.openai.com/v1/chat/completions";
 const ANTHROPIC_URL: &str = "https://api.anthropic.com/v1/messages";
 const ANTHROPIC_VERSION: &str = "2023-06-01";
 
-/// `MIN_INTERVAL_SECS` を下回る `intervalSeconds` はこの値に上げる。0 や 1 を書かれて、出力のたびに
-/// CLI が起動するのを防ぐ。
+/// An `intervalSeconds` below `MIN_INTERVAL_SECS` is raised to this value. Prevents the CLI from
+/// starting on every output when 0 or 1 is written.
 const MIN_INTERVAL_SECS: u64 = 15;
-/// 同じタブを作り直す最短の間隔の既定値 (秒)。CLI の provider は 1 回に数秒〜数十秒かかり、
-/// サブスクリプションの利用枠も食うので、出力が続くタブでも詰めすぎない。
+/// Default minimum interval (seconds) for regenerating the same tab. A CLI provider takes from
+/// several seconds to tens of seconds per run and uses up the subscription's quota, so do not run
+/// it too often even for a tab with continuous output.
 const DEFAULT_INTERVAL_SECS: u64 = 120;
 
-// ── 設定 ─────────────────────────────────────────────────────────────────────
+// ── Settings ─────────────────────────────────────────────────────────────────
 
-/// タブ名と要約の生成元。
+/// Where tab names and summaries are generated.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum TabSummaryProvider {
-    /// Claude Code の CLI (`claude -p`)。サブスクリプションで使う想定
+    /// The Claude Code CLI (`claude -p`). Meant for use with a subscription
     ClaudeCode,
-    /// Codex の CLI (`codex exec`)。サブスクリプションで使う想定
+    /// The Codex CLI (`codex exec`). Meant for use with a subscription
     Codex,
-    /// macOS のオンデバイス Foundation Models (`fm respond`)
+    /// macOS on-device Foundation Models (`fm respond`)
     Fm,
     #[serde(rename = "openai")]
     OpenAi,
     Anthropic,
 }
 
-/// 要約を出す場所。
+/// Where the summary is shown.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum TabSummaryDisplay {
-    /// タブにマウスを載せた時のツールチップ
+    /// The tooltip shown when hovering over the tab
     Tooltip,
-    /// タブバーの下の欄 (3 行まで)
+    /// The area below the tab bar (up to 3 lines)
     Bar,
 }
 
-/// config.yaml の `tabSummary`。既定は無効。
+/// `tabSummary` in config.yaml. Disabled by default.
 ///
-/// 有効にすると、中身の変わったタブの末尾を provider へ送る。ターミナルの出力や会話そのものを
-/// 送る機能なので、既定は OFF にして README に送る範囲を書く。
+/// When enabled, the end of each tab whose content changed is sent to the provider. The feature
+/// sends terminal output and the conversation itself, so it is OFF by default and the README states
+/// what is sent.
 #[derive(Clone, Deserialize)]
 #[serde(default, rename_all = "camelCase", deny_unknown_fields)]
 pub struct TabSummaryConfig {
     pub enabled: bool,
     pub provider: TabSummaryProvider,
     pub display: TabSummaryDisplay,
-    /// 空なら provider ごとの既定 (`default_model`)
+    /// When empty, the per-provider default (`default_model`)
     pub model: String,
-    /// CLI の provider で起動するコマンド。空なら claude / codex / fm
+    /// The command started for a CLI provider. When empty, claude / codex / fm
     pub command: String,
-    /// openai / anthropic の API キー。空なら環境変数 (`OPENAI_API_KEY` / `ANTHROPIC_API_KEY`)
+    /// API key for openai / anthropic. When empty, the environment variable (`OPENAI_API_KEY` /
+    /// `ANTHROPIC_API_KEY`)
     pub api_key: String,
     pub interval_seconds: u64,
 }
@@ -111,7 +119,7 @@ impl Default for TabSummaryConfig {
     }
 }
 
-/// API キーをログやパニックのメッセージに出さないよう、Debug では伏せる (Config は Debug を持つ)。
+/// Hidden in Debug so the API key does not end up in logs or panic messages (Config has Debug).
 impl std::fmt::Debug for TabSummaryConfig {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("TabSummaryConfig")
@@ -126,7 +134,7 @@ impl std::fmt::Debug for TabSummaryConfig {
     }
 }
 
-// Config が Serialize を derive しているので要る。API キーは書き出さない
+// Needed because Config derives Serialize. The API key is not written out
 impl Serialize for TabSummaryConfig {
     fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         FrontendTabSummary::from(self).serialize(serializer)
@@ -134,7 +142,7 @@ impl Serialize for TabSummaryConfig {
 }
 
 impl TabSummaryConfig {
-    /// openai / anthropic で使う API キー。設定 → 環境変数の順。
+    /// API key used for openai / anthropic. Settings first, then the environment variable.
     fn resolve_api_key(&self) -> Option<String> {
         let key = self.api_key.trim();
         if !key.is_empty() {
@@ -148,13 +156,14 @@ impl TabSummaryConfig {
         std::env::var(variable).ok().map(|key| key.trim().to_string()).filter(|key| !key.is_empty())
     }
 
-    /// 同じタブを作り直す間隔 (秒)。短すぎる値は下限に上げる
+    /// Interval (seconds) for regenerating the same tab. Values that are too short are raised to
+    /// the minimum
     fn interval_seconds(&self) -> u64 {
         self.interval_seconds.max(MIN_INTERVAL_SECS)
     }
 }
 
-/// フロントに渡す設定。provider・コマンド・API キーは webview に渡さない
+/// Settings passed to the frontend. The provider, command and API key are not passed to the webview
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct FrontendTabSummary {
@@ -169,14 +178,14 @@ impl From<&TabSummaryConfig> for FrontendTabSummary {
     }
 }
 
-/// フロントへ返す結果。
+/// The result returned to the frontend.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct TabSummary {
     pub title: String,
     pub summary: String,
 }
 
-/// モデルに返させる JSON。
+/// The JSON the model is asked to return.
 #[derive(Deserialize)]
 struct RawSummary {
     #[serde(default)]
@@ -185,14 +194,14 @@ struct RawSummary {
     summary: String,
 }
 
-/// model が空の時に使うモデル。None は「CLI の既定に任せる」。
+/// The model used when model is empty. None means "leave it to the CLI's default".
 fn default_model(provider: TabSummaryProvider) -> Option<&'static str> {
     match provider {
-        // 名前と 1〜2 文の要約なので、速くて利用枠の消費が少ないモデルにする
+        // A name and a 1-2 sentence summary, so use a fast model that uses little quota
         TabSummaryProvider::ClaudeCode => Some("haiku"),
         TabSummaryProvider::OpenAi => Some("gpt-6-luna"),
         TabSummaryProvider::Anthropic => Some("claude-haiku-5-5"),
-        // Codex はアカウントの種類で使えるモデルが変わるので、CLI の既定に任せる
+        // The models Codex can use depend on the account type, so leave it to the CLI's default
         TabSummaryProvider::Codex | TabSummaryProvider::Fm => None,
     }
 }
@@ -243,7 +252,7 @@ fn user_message(content: &str) -> String {
     format!("<terminal>\n{content}\n</terminal>")
 }
 
-/// CLI に標準入力で渡す 1 本のプロンプト (CLI はシステムプロンプトを分けて渡さない)。
+/// The single prompt passed to the CLI on stdin (the CLI is not given a separate system prompt).
 fn cli_prompt(content: &str, other_titles: &[String]) -> String {
     format!(
         "{}\n\n{}",
@@ -252,10 +261,12 @@ fn cli_prompt(content: &str, other_titles: &[String]) -> String {
     )
 }
 
-// ── 出力の整形 ───────────────────────────────────────────────────────────────
+// ── Output cleanup ───────────────────────────────────────────────────────────
 
-/// 端末での表示幅 (半角 = 1、全角 = 2)。East Asian Wide / Fullwidth の主な範囲だけを見る。
-/// 依存を増やさないための近似で、合字や結合文字の細かい扱いはしない。
+/// Display width in a terminal (half-width = 1, full-width = 2). Only the main East Asian Wide /
+/// Fullwidth ranges are checked.
+/// An approximation to avoid adding a dependency; ligatures and combining characters are not
+/// handled in detail.
 #[cfg(test)]
 fn display_width(text: &str) -> usize {
     text.chars().map(char_width).sum()
@@ -286,7 +297,7 @@ fn char_width(c: char) -> usize {
     }
 }
 
-/// 表示幅が `max` を超えないところまでで切る。
+/// Cuts where the display width does not exceed `max`.
 fn truncate_width(text: &str, max: usize) -> &str {
     let mut width = 0;
     for (index, c) in text.char_indices() {
@@ -305,7 +316,7 @@ fn truncate_chars(text: &str, max: usize) -> &str {
     }
 }
 
-/// 末尾 (新しい出力) の `max` 文字を残す。
+/// Keeps the last `max` characters (the newest output).
 fn tail_chars(text: &str, max: usize) -> &str {
     let count = text.chars().count();
     if count <= max {
@@ -317,7 +328,7 @@ fn tail_chars(text: &str, max: usize) -> &str {
     }
 }
 
-/// 制御文字を落とし、空白の連続を 1 つにする (改行も空白にする)。
+/// Drops control characters and collapses runs of whitespace into one (newlines become spaces too).
 fn single_line(text: &str) -> String {
     text.split(|c: char| c.is_whitespace() || c.is_control())
         .filter(|part| !part.is_empty())
@@ -327,7 +338,8 @@ fn single_line(text: &str) -> String {
 
 fn clean_title(raw: &str) -> String {
     let line = single_line(raw);
-    // 「…」。 のように句点が括弧の外に付くこともあるので、括弧の前後で句点を落とす
+    // A full stop can come outside the brackets, as in 「…」。, so drop full stops both before and
+    // after the brackets
     const QUOTES: [char; 9] = ['"', '\'', '`', '「', '」', '『', '』', '*', '#'];
     const STOPS: [char; 4] = ['。', '.', '、', ','];
     let line = line
@@ -348,8 +360,8 @@ fn clean_summary(raw: &str) -> String {
     }
 }
 
-/// 他のタブの名前と重ならないようにする。重なったら " 2"、" 3" … を付ける
-/// (付けた分だけ元の名前を削って幅に収める)。大文字小文字と前後の空白は区別しない。
+/// Keeps the name from clashing with other tabs' names. On a clash, adds " 2", " 3" ... (trimming
+/// the original name by that much to fit the width). Case and surrounding whitespace are ignored.
 fn make_unique(title: &str, others: &[String]) -> String {
     let taken = |candidate: &str| {
         others
@@ -370,9 +382,10 @@ fn make_unique(title: &str, others: &[String]) -> String {
     unreachable!("the loop above only ends by returning")
 }
 
-/// モデルの応答から JSON を取り出し、名前と要約に整える。
+/// Extracts the JSON from the model's response and cleans it up into a name and a summary.
 ///
-/// 指示しても前置きやコードフェンスが付くことがあるので、最初の `{` から最後の `}` までを読む。
+/// Even when instructed, a preamble or code fence may be added, so read from the first `{` to the
+/// last `}`.
 fn parse_reply(raw: &str, other_titles: &[String]) -> Result<TabSummary, String> {
     let start = raw.find('{');
     let end = raw.rfind('}');
@@ -399,14 +412,15 @@ fn parse_reply(raw: &str, other_titles: &[String]) -> Result<TabSummary, String>
 
 // ── provider ─────────────────────────────────────────────────────────────────
 
-/// 起動する CLI と引数。テキストは全部標準入力で渡すので、ここには載らない。
+/// The CLI to start and its arguments. All text is passed on stdin, so none of it appears here.
 #[derive(Debug, PartialEq, Eq)]
 struct CliInvocation {
     program: String,
     args: Vec<String>,
-    /// 生成ごとの空の作業ディレクトリ。プロジェクトの CLAUDE.md / AGENTS.md 等を拾わない
+    /// An empty working directory for each generation. So the project's CLAUDE.md / AGENTS.md etc.
+    /// are not picked up
     workdir: PathBuf,
-    /// 応答を標準出力ではなくこのファイルから読む (Codex の `-o`)
+    /// Read the response from this file rather than stdout (Codex's `-o`)
     output_file: Option<PathBuf>,
 }
 
@@ -430,9 +444,10 @@ fn cli_invocation(
     let mut output_file = None;
     let program = match config.provider {
         TabSummaryProvider::ClaudeCode => {
-            // ツールは全部切る (`--tools ""`)。MCP も読まず、セッションも残さない。
-            // user / project の設定 (フックを含む) も読まない。
-            // sandbox を必須にし、利用できない時の続行や sandbox 外での再実行を許さない
+            // Disable all tools (`--tools ""`). Do not read MCP, and do not keep the session.
+            // Do not read user / project settings (including hooks) either.
+            // Require the sandbox, and do not allow continuing when it is unavailable or rerunning
+            // outside the sandbox
             args.extend(
                 [
                     "-p",
@@ -467,15 +482,18 @@ fn cli_invocation(
                     "approval_policy=never",
                     "--color",
                     "never",
-                    // ~/.codex/config.toml を読まない。そこに登録された MCP サーバーは
-                    // --disable では消えず、ファイルの読み書きや外部送信の道具になりうる
-                    // (認証は CODEX_HOME のまま使われる)
+                    // Do not read ~/.codex/config.toml. MCP servers registered there are not
+                    // removed by --disable and could become tools for reading and writing files or
+                    // sending data out (authentication still uses CODEX_HOME)
                     "--ignore-user-config",
-                    // コマンドの実行・code mode の JS・画像の読み込み・ブラウザ・アプリ連携・サブエージェントを
-                    // 切る。read-only の sandbox でもファイルは読めるので、中身に書かれた指示で読みに行かせない。
-                    // codex 0.156 で、これを全部切ると /etc/hostname を読めないことを確かめた
-                    // (view_image は画像のパスを渡されるとそのファイルを読む。code_mode_host は functions.exec)。
-                    // 知らない名前を渡すと codex は起動を断る (古い codex では要約が失敗するだけで、緩む方には倒れない)
+                    // Disable command execution, code mode JS, image loading, the browser, app
+                    // integrations and subagents. Files can be read even in the read-only sandbox,
+                    // so do not let instructions in the content make it read them.
+                    // Checked with codex 0.156 that with all of these disabled, /etc/hostname
+                    // cannot be read (view_image reads the file when given an image path.
+                    // code_mode_host is functions.exec).
+                    // codex refuses to start when given an unknown name (with an old codex,
+                    // summaries just fail; it does not fail open)
                     "--disable",
                     "shell_tool",
                     "--disable",
@@ -511,15 +529,15 @@ fn cli_invocation(
             args.extend([
                 "-o".to_string(),
                 file.to_string_lossy().into_owned(),
-                // プロンプトは標準入力から読ませる
+                // Have it read the prompt from stdin
                 "-".to_string(),
             ]);
             output_file = Some(file);
             program("codex")
         }
         TabSummaryProvider::Fm => {
-            // 位置引数のプロンプトと標準入力を併用すると、fm は標準入力を黙って捨てる。
-            // 指示も本文も標準入力にまとめる
+            // When a positional prompt and stdin are used together, fm silently discards stdin.
+            // Put both the instructions and the body on stdin
             args.extend(["respond", "--no-stream"].map(String::from));
             program("fm")
         }
@@ -533,9 +551,10 @@ fn cli_invocation(
     })
 }
 
-/// CLI を起動して応答を返す。チャットタブのエージェントと同じく、手元の対話ログインシェル経由で起動する
-/// (`target::pipe_command`)。GUI から起動したアプリはシェルの PATH を引き継がず、node 製の claude / codex
-/// が見つからないため。rc の出力は捨てられるので、標準出力にはプログラムの出力だけが載る
+/// Starts the CLI and returns the response. Like the chat tab's agent, it is started through a
+/// local interactive login shell (`target::pipe_command`), because an app started from the GUI does
+/// not inherit the shell's PATH and the node-based claude / codex would not be found. rc output is
+/// discarded, so only the program's output reaches stdout
 fn run_cli(invocation: &CliInvocation, stdin_text: &str) -> Result<String, String> {
     let mut argv = vec![invocation.program.clone()];
     argv.extend(invocation.args.iter().cloned());
@@ -552,7 +571,7 @@ fn run_cli(invocation: &CliInvocation, stdin_text: &str) -> Result<String, Strin
     }
 }
 
-/// CLI ごとの作業ディレクトリ。生成のたびに作って消す。
+/// A working directory for each CLI. Created and removed on every generation.
 struct TempDir(PathBuf);
 
 impl TempDir {
@@ -584,7 +603,7 @@ fn http_client() -> Result<reqwest::Client, String> {
         .map_err(|e| format!("Could not set up the HTTP client: {e}"))
 }
 
-/// API のエラー応答を 1 行にする (OpenAI も Anthropic も `error.message` を持つ)。
+/// Turns an API error response into one line (both OpenAI and Anthropic have `error.message`).
 fn api_error(service: &str, status: reqwest::StatusCode, body: &str) -> String {
     let message = serde_json::from_str::<Value>(body)
         .ok()
@@ -603,7 +622,8 @@ fn openai_body(model: &str, instructions: &str, content: &str) -> Value {
             { "role": "user", "content": user_message(content) },
         ],
         "max_completion_tokens": 400,
-        // 名前と短い要約なので推論は要らない。推論が出力枠を使い切らないように切る
+        // A name and a short summary need no reasoning. Disable it so reasoning does not use up the
+        // output budget
         "reasoning_effort": "none",
     })
 }
@@ -685,7 +705,7 @@ async fn ask_anthropic(
         .collect())
 }
 
-/// タブの最近の中身から、名前と要約を作る。
+/// Makes a name and summary from the tab's recent content.
 pub async fn generate(config: &TabSummaryConfig, content: &str, other_titles: &[String]) -> Result<TabSummary, String> {
     if !config.enabled {
         return Err("Tab summaries are turned off (tabSummary.enabled in config.yaml).".to_string());
@@ -718,7 +738,8 @@ pub async fn generate(config: &TabSummaryConfig, content: &str, other_titles: &[
             let config = config.clone();
             let prompt = cli_prompt(content, other_titles);
             tauri::async_runtime::spawn_blocking(move || {
-                // 前の生成が panic しても錠は使い続ける (守っているのは起動の数だけ)
+                // Keep using the lock even if a previous generation panicked (it only guards the
+                // number of starts)
                 let _running = CLI_LOCK
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -764,7 +785,8 @@ mod tests {
 
     #[test]
     fn title_is_cut_without_splitting_a_full_width_character() {
-        // 19 桁目までで全角を入れると 21 桁になるので、その文字は入れない
+        // Putting a full-width character in by column 19 would make it 21 columns, so that
+        // character is left out
         // Act
         let title = clean_title("abcdefghijklmnopqrsテスト");
 
@@ -1024,7 +1046,7 @@ mod tests {
 
     #[test]
     fn cli_runs_through_the_login_shell_with_stdin_and_the_temp_dir() {
-        // Arrange: claude の代わりに cat を起動し、標準入力がそのまま返ることを見る
+        // Arrange: start cat instead of claude, and check that stdin comes back as is
         let workdir = TempDir::new().unwrap();
         let invocation =
             CliInvocation { program: "cat".to_string(), args: Vec::new(), workdir: workdir.0.clone(), output_file: None };

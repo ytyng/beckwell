@@ -1,14 +1,15 @@
-//! コマンドラインの `--notify`。タブを開く要求を受け取った時に OS の通知を出す。
+//! The command-line `--notify`. Shows an OS notification when a request to open a tab arrives.
 
 use tauri::AppHandle;
 
 use crate::cli::{agent_name, TabRequest};
 
-// OS も長い文は省略するが、--summary は長さを制限せずに届く
+// The OS also truncates long text, but --summary arrives with no length limit
 const TITLE_MAX_CHARS: usize = 100;
 const BODY_MAX_CHARS: usize = 300;
 
-/// 通知の題と本文。メッセージの中身は入れない (通知は通知センターに残り、ロック画面にも出る)
+/// The notification's title and body. The message content is not included (notifications stay in
+/// Notification Center and also show on the lock screen)
 pub fn notification_text(request: &TabRequest) -> (String, String) {
     let given = |value: &Option<String>, max_chars| {
         value.as_deref().map(|text| one_line(text, max_chars)).filter(|text| !text.is_empty())
@@ -24,7 +25,8 @@ pub fn notification_text(request: &TabRequest) -> (String, String) {
     (title, body)
 }
 
-// 制御文字も空白として扱う (タブの名前の整形と同じ。NUL は C の文字列にも渡せない)
+// Control characters are treated as whitespace too (same as formatting tab names. NUL can't be
+// passed in a C string either)
 fn one_line(text: &str, max_chars: usize) -> String {
     let text = text
         .split(|c: char| c.is_whitespace() || c.is_control())
@@ -37,7 +39,7 @@ fn one_line(text: &str, max_chars: usize) -> String {
     text.chars().take(max_chars - 1).chain(std::iter::once('…')).collect()
 }
 
-/// 出せなくても呼び出し側には知らせない (タブを開く方は続ける)
+/// Failure to show it is not reported to the caller (opening the tab continues)
 #[cfg(target_os = "macos")]
 pub fn show(_app: &AppHandle, title: &str, body: &str) {
     use std::ffi::{c_char, CString};
@@ -47,14 +49,16 @@ pub fn show(_app: &AppHandle, title: &str, body: &str) {
     let (Ok(title), Ok(body)) = (CString::new(title), CString::new(body)) else {
         return;
     };
-    // SAFETY: 文字列は呼び出しの間だけ使われ、向こうで NSString に写される
+    // SAFETY: the strings are used only during the call and are copied into NSString on the other
+    // side
     unsafe { beckwell_notify(title.as_ptr(), body.as_ptr()) };
 }
 
 #[cfg(not(target_os = "macos"))]
 pub fn show(app: &AppHandle, title: &str, body: &str) {
     use tauri_plugin_notification::NotificationExt;
-    // プラグインは表示を別のタスクで行い、その失敗を捨てるので、ここに届くのは一部だけ
+    // The plugin shows it in a separate task and discards that failure, so only some of them reach
+    // here
     if let Err(e) = app.notification().builder().title(title).body(body).show() {
         eprintln!("Could not show the notification: {}", e);
     }

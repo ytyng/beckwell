@@ -16,7 +16,7 @@ describe('planSidePane', () => {
   });
 
   it('widens by at least the minimum pane width', () => {
-    // Arrange: 半分 (350) は下限 (400) より狭い
+    // Arrange: half (350) is narrower than the minimum (400)
     const window = { x: 100, y: 50, width: 1400, height: 1000 };
 
     // Act
@@ -27,7 +27,7 @@ describe('planSidePane', () => {
   });
 
   it('moves the window to the left when the room on the right is not enough', () => {
-    // Arrange: 右の空きは 400、左の空きは 1000 (合わせても、半分の 1600 に足りない)
+    // Arrange: the space on the right is 400 and on the left 1000 (even combined, not enough for half, 1600)
     const window = { x: 1000, y: 50, width: 1600, height: 1000 };
 
     // Act
@@ -38,24 +38,24 @@ describe('planSidePane', () => {
   });
 
   it('splits the window when the room is narrower than the minimum pane', () => {
-    // Arrange: 空きは合わせて 600 (論理 300)
+    // Arrange: the space is 600 combined (300 logical)
     const window = { x: 200, y: 50, width: 2400, height: 1000 };
 
     // Act
     const plan = planSidePane(window, workArea, 1201, 2);
 
-    // Assert: 中身とサブターミナルを 2:1 に分ける
+    // Assert: the content and sub-terminal are split 2:1
     expect(plan).toEqual({ kind: 'split', paneWidth: 400 });
   });
 
   it('does not count the part of the window outside the work area as room', () => {
-    // Arrange: ウィンドウが画面の右にはみ出している
+    // Arrange: the window sticks out past the right of the screen
     const window = { x: 2500, y: 50, width: 1000, height: 1000 };
 
     // Act
     const plan = planSidePane(window, workArea, 1000, 2);
 
-    // Assert: 左の空き (2500) だけを使う
+    // Assert: only the space on the left (2500) is used
     expect(plan).toEqual({ kind: 'widen', window: { x: 1500, y: 50, width: 2000, height: 1000 }, paneWidth: 500 });
   });
 });

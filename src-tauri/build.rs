@@ -3,8 +3,8 @@ use std::time::{SystemTime, UNIX_EPOCH};
 fn main() {
     emit_build_time();
 
-    // `crash_log.rs` と `notify.rs` が呼ぶ。target は build script の実行環境ではなくビルド対象で判定する
-    // (universal ビルドは aarch64 / x86_64 をそれぞれ作る)
+    // Called by `crash_log.rs` and `notify.rs`. Decide by the build target, not the environment the
+    // build script runs in (a universal build builds aarch64 / x86_64 separately)
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("macos") {
         println!("cargo:rerun-if-changed=src/macos/exception_guard.m");
         cc::Build::new()
@@ -23,19 +23,19 @@ fn main() {
     tauri_build::build()
 }
 
-// About に出すビルド日時を `BECKWELL_BUILT_AT` (Unix 秒、UTC) として埋め込む (CYBERNEURA-DEV-1460)。
-// 整形済みの文字列ではなく数値にするのは、表示するマシンのタイムゾーンで出すため
-// (リリースは GitHub Actions = UTC でビルドする)
+// Embeds the build date shown in About as `BECKWELL_BUILT_AT` (Unix seconds, UTC)
+// (CYBERNEURA-DEV-1460). It is a number rather than a formatted string so that it is shown in the
+// time zone of the machine displaying it (releases are built on GitHub Actions = UTC)
 fn emit_build_time() {
-    // 9999-12-30 23:59:59 UTC。ローカル時刻 (UTC+14 まで) にしても About の 4 桁の年に収まる上限。
-    // もっと後ではページの Date / Intl が投げる
+    // 9999-12-30 23:59:59 UTC. The upper limit that still fits About's 4-digit year in local time
+    // (up to UTC+14). Any later and the page's Date / Intl throw
     const LATEST_SHOWABLE: u64 = 253_402_214_399;
-    // 再現可能なビルドの慣習。設定されていればビルド日時とみなす
+    // The convention for reproducible builds. If set, treat it as the build date
     println!("cargo:rerun-if-env-changed=SOURCE_DATE_EPOCH");
     let built_at = std::env::var("SOURCE_DATE_EPOCH")
         .ok()
         .and_then(|value| value.trim().parse::<u64>().ok())
-        // 表示できない値は、読めない値と同じく無視して時計を使う
+        // A value that can't be displayed is ignored like an unreadable one, and the clock is used
         .filter(|&value| value <= LATEST_SHOWABLE)
         .unwrap_or_else(|| {
             SystemTime::now()
@@ -43,9 +43,10 @@ fn emit_build_time() {
                 .map_or(0, |since| since.as_secs())
         });
     println!("cargo:rustc-env=BECKWELL_BUILT_AT={built_at}");
-    // tauri-build は設定ファイルなどにだけ rerun-if-changed を出すので、そのままだとソースだけを変えたビルドで
-    // build.rs が再実行されず、古い日時が残る。リリースビルドでは存在しないパスを指定して毎回実行させる。
-    // 開発ビルドでは出さない (毎回再コンパイルになるため。日時は古いことがある)
+    // tauri-build emits rerun-if-changed only for things like config files, so as is, a build that
+    // changes only sources doesn't rerun build.rs and the old date stays. For release builds, name
+    // a path that doesn't exist so it runs every time. Not emitted for dev builds (it would
+    // recompile every time; the date may be stale)
     if std::env::var("PROFILE").is_ok_and(|profile| profile == "release") {
         println!("cargo:rerun-if-changed=rerun-on-every-release-build");
     }

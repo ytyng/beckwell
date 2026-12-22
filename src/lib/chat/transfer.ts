@@ -1,13 +1,13 @@
-// セッションを別の接続先へ移した後に出す注記と、移した先の入力欄に入れておく文。
-// 移すのは会話の記録だけなので、ソースコードの状態が両側で違うかを git の状態から知らせる
+// The note shown after moving a session to another connection target, and the text put in the input field at the destination.
+// Only the conversation record is moved, so use the git state to tell whether the source code differs between the two sides
 import type { NoteLevel } from '$ai-chat/types.ts';
 
-// Rust の claude_transfer::GitState
+// Rust's claude_transfer::GitState
 export type GitState = { branch: string; head: string; changes: number; unpushed: number | null };
-// Rust の claude_transfer::TransferResult。git の管理下に無い側は null
+// Rust's claude_transfer::TransferResult. null for a side that is not under git
 export type TransferResult = { source: GitState | null; destination: GitState | null; bytes: number };
 
-// 移す元 / 移す先。cwd が空なら接続先の既定のディレクトリ
+// Source / destination. An empty cwd means the connection target's default directory
 export type Place = { target: string; cwd: string };
 
 export type TransferNote = { text: string; level: NoteLevel };
@@ -50,7 +50,7 @@ export function transferNotes(sessionId: string, from: Place, to: Place, result:
   return notes.concat(warnings.map((text) => ({ text, level: 'error' })));
 }
 
-// 移した先で最初に送る文の下書き。それまでの会話に出てくるパスは移す前の場所のものなので、エージェントに知らせる
+// Draft of the first message to send at the destination. Paths mentioned in the conversation so far are from the old location, so tell the agent
 export function movedSessionMessage(from: Place, to: Place): string {
   return [
     `This session was moved from ${describePlace(from)} to ${describePlace(to)}.`,
@@ -58,8 +58,8 @@ export function movedSessionMessage(from: Place, to: Place): string {
   ].join('\n');
 }
 
-// 手元で添付した画像の印 ([@/tmp/...]。attachments.ts の attachmentMarker)。
-// 移す先へ持っていく下書きにあっても、手元以外の接続先からはそのファイルを読めない
+// Markers of images attached locally ([@/tmp/...]; attachmentMarker in attachments.ts).
+// Even if they are in the draft carried over to the destination, connection targets other than the local machine cannot read those files
 const LOCAL_ATTACHMENT = /\[@\//;
 
 export function attachmentNote(drafts: string[], from: Place, to: Place, local: string): TransferNote | null {

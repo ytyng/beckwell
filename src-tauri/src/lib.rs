@@ -17,39 +17,45 @@ mod claude_sessions;
 mod claude_transfer;
 mod config_override;
 mod crash_log;
+mod notices;
 mod notify;
 mod panes;
 mod persistent_session;
+#[cfg(target_os = "macos")]
+mod quit;
 mod session_summaries;
 mod settings;
 mod tab_state;
 mod tab_summary;
 mod target;
 
-// タブ 1 つぶんの PTY
-// master を個別の Mutex にしているのは、resize の間セッション一覧のロックを握らないため。
-// 入力はチャネル経由で専用スレッドが書く (受付順を保証し、子プロセスが入力を読まずに
-// 書き込みがブロックしても tokio のワーカーを塞がないため)
+// The PTY of one tab
+// master has its own Mutex so the session list lock is not held during resize.
+// Input is written by a dedicated thread through a channel (to keep the order it was received in,
+// and so that a write that blocks because the child does not read its input does not block a
+// tokio worker)
 struct PtySession {
     master: Arc<Mutex<Box<dyn MasterPty + Send>>>,
     input_tx: SyncSender<Vec<u8>>,
     child: Box<dyn Child + Send + Sync>,
-    // ローカルのシェルか (リモートの子プロセスは手元の ssh / kubectl で、その cwd には意味が無い)
+    // Whether it is a local shell (a remote child is the local ssh / kubectl, whose cwd means
+    // nothing)
     local: bool,
 }
 
-// 全セッションの状態。1 つの Mutex にまとめているのは、reset_shells の「一覧を空にして世代を進める」と
-// start_shell の「世代が変わっていなければ登録する」を原子的にするため
+// State of all sessions. It is kept in one Mutex so that reset_shells' "empty the list and advance
+// the generation" and start_shell's "register if the generation has not changed" are atomic
 #[derive(Default)]
 struct Sessions {
     map: HashMap<u32, PtySession>,
-    // reset_shells のたびに進む。フロントのページが入れ替わった後に完了した start_shell を拒否するのに使う
+    // Advances on every reset_shells. Used to reject a start_shell that completes after the
+    // frontend page has been replaced
     generation: u64,
-    // ページ再読み込み後も ID を再利用しないための、これまでに使われた最大の ID
+    // The highest ID used so far, so IDs are not reused after a page reload
     highest_tab_id: u32,
 }
 
-// グローバルステートの管理 (キーはフロントが採番したタブ ID)
+// Global state (keys are tab IDs assigned by the frontend)
 #[derive(Default)]
 struct AppState {
     sessions: Mutex<Sessions>,
@@ -74,30 +80,31 @@ struct ResetResult {
     generation: u64,
 }
 
-// 入力キューの上限。子プロセスが入力を読まない間に貼り付けを繰り返してもメモリが増え続けないようにする
+// Limit of the input queue. Keeps memory from growing without bound when pastes are repeated while
+// the child does not read its input
 const INPUT_QUEUE_CAPACITY: usize = 256;
 
-// 設定ファイルの構造体
+// The settings file structure
 #[derive(Debug, Serialize, Deserialize, Default)]
 struct Config {
     #[serde(rename = "startupCommand")]
     startup_command: Option<String>,
-    // チャットタブで claude を起動するディレクトリ
+    // The directory where chat tabs start claude
     #[serde(rename = "workingDirectory")]
     working_directory: Option<String>,
-    // ローカル以外の接続先 (SSH / Kubernetes)
+    // Targets other than local (SSH / Kubernetes)
     #[serde(default)]
     targets: Vec<target::TargetConfig>,
-    // 起動時に開くタブ。無ければローカルの Claude のチャット
+    // The tab opened at startup. A local Claude chat if absent
     #[serde(rename = "startupTab")]
     startup_tab: Option<StartupTab>,
-    // タブ名と要約の自動生成 (tab_summary.rs)。既定は無効
+    // Automatic tab names and summaries (tab_summary.rs). Disabled by default
     #[serde(rename = "tabSummary", default)]
     tab_summary: tab_summary::TabSummaryConfig,
-    // 終了した時のタブを次の起動で開き直す (tab_state.rs)。省略時は有効
+    // Reopen the tabs from the last exit on the next start (tab_state.rs). Enabled when omitted
     #[serde(rename = "restoreTabs")]
     restore_tabs: Option<bool>,
-    // ウインドウの大きさで区画に分ける (panes.rs)
+    // Split the tab area into panes by window size (panes.rs)
     #[serde(default)]
     panes: panes::PanesConfig,
 }
@@ -126,9 +133,9 @@ fn default_target_name() -> String {
 struct TargetInfo {
     name: String,
     kind: &'static str,
-    // その接続先で使えるエージェント
+    // Agents available on this target
     agents: Vec<target::Agent>,
-    // 権限確認を飛ばして起動する接続先 (新規タブの画面が Yolo の印を出す)
+    // A target that starts without permission prompts (the new-tab screen shows the Yolo mark)
     #[serde(rename = "skipPermissions")]
     skip_permissions: bool,
 }
@@ -136,66 +143,67 @@ struct TargetInfo {
 #[derive(Clone, Serialize)]
 struct TargetList {
     targets: Vec<TargetInfo>,
-    // 設定ファイルを読めなかった理由。この時 targets はローカルだけになる
+    // Why the settings file could not be read. In that case targets is local only
     error: Option<String>,
 }
 
-// UTF-8として有効な終端位置を見つける
-// バイト列の後ろから見て、最後の完全なUTF-8文字の終端位置を返す
+// Finds the end position that is valid as UTF-8
+// Looking from the end of the bytes, returns the end position of the last complete UTF-8 character
 fn find_valid_utf8_end(data: &[u8]) -> usize {
     if data.is_empty() {
         return 0;
     }
 
-    // 後ろから最大4バイトまで見る (UTF-8の最大長)
+    // Look at up to 4 bytes from the end (the maximum length of UTF-8)
     let start = data.len().saturating_sub(4);
     let slice = &data[start..];
 
-    // 後ろから見て、継続バイト(0x80-0xBF)をスキップ
+    // Looking from the end, skip continuation bytes (0x80-0xBF)
     let mut pos = slice.len();
     while pos > 0 {
         let byte = slice[pos - 1];
 
-        // 継続バイト(10xxxxxx)かチェック
+        // Check whether it is a continuation byte (10xxxxxx)
         if (byte & 0b1100_0000) == 0b1000_0000 {
             pos -= 1;
             continue;
         }
 
-        // 開始バイトを見つけた
-        // 必要なバイト数を計算
+        // Found the leading byte
+        // Work out how many bytes are needed
         let required_bytes = if (byte & 0b1000_0000) == 0 {
-            1 // 0xxxxxxx: 1バイト文字
+            1 // 0xxxxxxx: 1-byte character
         } else if (byte & 0b1110_0000) == 0b1100_0000 {
-            2 // 110xxxxx: 2バイト文字
+            2 // 110xxxxx: 2-byte character
         } else if (byte & 0b1111_0000) == 0b1110_0000 {
-            3 // 1110xxxx: 3バイト文字
+            3 // 1110xxxx: 3-byte character
         } else if (byte & 0b1111_1000) == 0b1111_0000 {
-            4 // 11110xxx: 4バイト文字
+            4 // 11110xxx: 4-byte character
         } else {
-            // 無効なバイト、ここで切る
+            // Invalid byte; cut here
             return start + pos - 1;
         };
 
         let actual_bytes = slice.len() - (pos - 1);
         if actual_bytes >= required_bytes {
-            // 完全な文字が揃っている
+            // The character is complete
             return data.len();
         } else {
-            // 未完了、この開始バイトの前で切る
+            // Incomplete; cut before this leading byte
             return start + pos - 1;
         }
     }
 
-    // 全て継続バイトだった場合、さらに前を見る必要があるが、
-    // 安全のため、最初の4バイトの前で切る
+    // If they were all continuation bytes, we would need to look further back, but
+    // to be safe, cut before the first 4 bytes
     start
 }
 
-// シェルを起動するコマンド
-// ID をフロントから受け取るのは、invoke が返る前に届く出力イベントを
-// フロントがタブに振り分けられるようにするため。
-// generation は reset_shells が返した値。ページが入れ替わった後に実行された古いページの要求を拒否する
+// Command that starts a shell
+// The ID comes from the frontend so that the frontend can route output events that arrive before
+// invoke returns to the tab.
+// generation is the value reset_shells returned. Rejects requests from an old page that run after
+// the page has been replaced
 #[tauri::command]
 async fn start_shell(
     id: u32,
@@ -240,10 +248,10 @@ async fn spawn_shell(
         target.working_directory = agent_process::resolve_cwd(&target, cwd)?;
     }
 
-    // PTY システムを初期化
+    // Initialize the PTY system
     let pty_system = portable_pty::native_pty_system();
 
-    // PTY のサイズを設定 (80x24 がデフォルト)
+    // Set the PTY size (80x24 by default)
     let pty_size = PtySize {
         rows: 24,
         cols: 80,
@@ -251,12 +259,12 @@ async fn spawn_shell(
         pixel_height: 0,
     };
 
-    // PTY ペアを作成
+    // Create the PTY pair
     let pty_pair = pty_system
         .openpty(pty_size)
         .map_err(|e| format!("Failed to open PTY: {}", e))?;
 
-    // シェルコマンドを構築
+    // Build the shell command
     let mut cmd = target::pty_command(&target, agent);
     if explicit_cwd && target.is_local() {
         if let Some(directory) = &target.working_directory {
@@ -265,30 +273,31 @@ async fn spawn_shell(
         }
     }
 
-    // 環境変数を設定
+    // Set environment variables
     cmd.env("TERM", "xterm-256color");
     cmd.env("FORCE_COLOR", "1");
     cmd.env("COLORTERM", "truecolor");
 
-    // 子プロセスを起動
+    // Start the child process
     let child = pty_pair
         .slave
         .spawn_command(cmd)
         .map_err(|e| format!("Failed to spawn shell: {}", e))?;
 
-    // ライターとリーダーを分離
+    // Split the writer and the reader
     let writer = pty_pair.master.take_writer().map_err(|e| format!("Failed to get writer: {}", e))?;
     let reader = pty_pair.master.try_clone_reader().map_err(|e| format!("Failed to get reader: {}", e))?;
 
     let (input_tx, input_rx) = mpsc::sync_channel::<Vec<u8>>(INPUT_QUEUE_CAPACITY);
 
-    // ローカルでは、選んだエージェントのコマンドか startupCommand を最初の入力として送る
-    // rc が cd していても、コマンドを実行する前に指定した cwd に戻す (ディレクトリは環境変数で渡してある)。
+    // Locally, send the chosen agent's command or startupCommand as the first input
+    // Even if the rc ran cd, return to the given cwd before running the command (the directory is
+    // passed in an environment variable).
     let restore_cwd = explicit_cwd && target.is_local() && target.working_directory.is_some();
-    // plain (サブターミナル) は、startupCommand を実行しない素のシェル
+    // plain (sub-terminal) is a plain shell that does not run startupCommand
     let startup_command = if plain { None } else { config.startup_command.as_deref() };
     if let Some(input) = target::pty_initial_input(&target, agent, startup_command, restore_cwd) {
-        // ConPTY の先の PowerShell は、Enter として CR を待つ
+        // PowerShell behind ConPTY expects CR for Enter
         let enter = if cfg!(windows) { "\r" } else { "\n" };
         let _ = input_tx.send(format!("{}{}", input, enter).into_bytes());
     }
@@ -302,7 +311,7 @@ async fn spawn_shell(
 
     {
         let mut sessions = state.sessions.lock().unwrap();
-        // 起動中に reset_shells が走った (ページが入れ替わった) 場合、このシェルを表示するタブは無い
+        // If reset_shells ran during startup (the page was replaced), no tab shows this shell
         if sessions.generation != generation {
             drop(sessions);
             terminate_session(session);
@@ -311,7 +320,7 @@ async fn spawn_shell(
         sessions.map.insert(id, session);
     }
 
-    // read / write はブロッキングなので、tokio のワーカーを塞がないよう専用スレッドで行う
+    // read / write block, so do them on dedicated threads to avoid blocking tokio workers
     let app_handle_clone = app_handle.clone();
     std::thread::spawn(move || read_pty_output(app_handle_clone, id, reader));
     std::thread::spawn(move || write_pty_input(writer, input_rx));
@@ -319,7 +328,8 @@ async fn spawn_shell(
     Ok(())
 }
 
-// チャネルから受け取った入力を順番に PTY へ書く。セッションが削除され送信側が全て閉じると終了する
+// Writes the input received from the channel to the PTY in order. Ends when the session is removed
+// and all senders are closed
 fn write_pty_input(mut writer: Box<dyn Write + Send>, input_rx: mpsc::Receiver<Vec<u8>>) {
     for data in input_rx {
         if writer.write_all(&data).and_then(|_| writer.flush()).is_err() {
@@ -328,7 +338,7 @@ fn write_pty_input(mut writer: Box<dyn Write + Send>, input_rx: mpsc::Receiver<V
     }
 }
 
-// PTY の出力を読み続け、フロントに送る
+// Keeps reading the PTY output and sends it to the frontend
 fn read_pty_output(app_handle: AppHandle, id: u32, mut reader: Box<dyn Read + Send>) {
     let mut incomplete_utf8 = Vec::new();
     let mut buf = [0u8; 8192];
@@ -343,20 +353,20 @@ fn read_pty_output(app_handle: AppHandle, id: u32, mut reader: Box<dyn Read + Se
             }
         };
 
-        // 前回の未完了バイト列と結合
+        // Join with the incomplete bytes from last time
         let mut combined = std::mem::take(&mut incomplete_utf8);
         combined.extend_from_slice(&buf[..n]);
 
-        // UTF-8として有効な部分を見つける
+        // Find the part that is valid as UTF-8
         let valid_end = find_valid_utf8_end(&combined);
 
-        // 有効な部分だけを文字列に変換
+        // Convert only the valid part into a string
         if valid_end > 0 {
             let data = String::from_utf8_lossy(&combined[..valid_end]).to_string();
             let _ = app_handle.emit("terminal_output", TerminalOutput { id, data });
         }
 
-        // 残りを次回まで保持
+        // Keep the rest until next time
         incomplete_utf8 = combined[valid_end..].to_vec();
 
         std::thread::sleep(std::time::Duration::from_millis(10));
@@ -371,19 +381,21 @@ fn remove_session(app_handle: &AppHandle, id: u32) -> Option<PtySession> {
     sessions.map.remove(&id)
 }
 
-// シェルが終了した時の後始末
+// Cleanup when a shell exits
 fn on_shell_exited(app_handle: &AppHandle, id: u32) {
-    // close_shell で取り除き済みなら、フロントは既にタブを閉じている
+    // If close_shell already removed it, the frontend has already closed the tab
     let Some(mut session) = remove_session(app_handle, id) else {
         return;
     };
 
-    // 終了コードはフロントが使う (リモートの接続に失敗した時は、タブを残して理由を読めるようにする)
+    // The frontend uses the exit code (when a remote connection fails, the tab is kept so the
+    // reason can be read)
     let code = session.child.wait().ok().map(|status| status.exit_code());
     let _ = app_handle.emit("terminal_exit", TerminalExit { id, code });
 }
 
-// portable-pty の kill は SIGHUP 後に終了を待つので、呼び出し元を待たせないよう別スレッドで行う
+// portable-pty's kill waits for exit after SIGHUP, so do it on another thread to avoid making the
+// caller wait
 fn terminate_session(mut session: PtySession) {
     std::thread::spawn(move || {
         let _ = session.child.kill();
@@ -391,7 +403,7 @@ fn terminate_session(mut session: PtySession) {
     });
 }
 
-// タブを閉じる (シェルを終了させる)
+// Close a tab (end its shell)
 #[tauri::command]
 async fn close_shell(id: u32, app_handle: AppHandle) -> Result<(), String> {
     if let Some(session) = remove_session(&app_handle, id) {
@@ -400,7 +412,8 @@ async fn close_shell(id: u32, app_handle: AppHandle) -> Result<(), String> {
     Ok(())
 }
 
-// ローカルのシェルの今の作業ディレクトリ (シェルの中で cd した先)。リモートや、読めない時は None
+// The current working directory of a local shell (where it cd'd inside the shell). None for remote
+// shells or when it cannot be read
 #[tauri::command]
 async fn shell_cwd(id: u32, app_handle: AppHandle) -> Option<String> {
     let pid = {
@@ -415,8 +428,8 @@ async fn shell_cwd(id: u32, app_handle: AppHandle) -> Option<String> {
     tauri::async_runtime::spawn_blocking(move || process_cwd(pid)).await.ok().flatten()
 }
 
-// macOS には /proc が無いので proc_pidinfo で読む (lsof は、GUI から起動したアプリには LANG が無く、
-// ASCII 以外の文字を \xNN にエスケープして出す)
+// macOS has no /proc, so read it with proc_pidinfo (lsof, in an app started from the GUI, has no
+// LANG and escapes non-ASCII characters as \xNN)
 #[cfg(target_os = "macos")]
 fn process_cwd(pid: u32) -> Option<String> {
     use std::os::unix::ffi::OsStrExt;
@@ -439,14 +452,16 @@ fn process_cwd(pid: u32) -> Option<String> {
     std::fs::read_link(format!("/proc/{}/cwd", pid)).ok().map(|path| path.to_string_lossy().into_owned())
 }
 
-// Windows では、ほかのプロセスの作業ディレクトリを読む公開の API が無い
+// On Windows there is no public API to read another process's working directory
 #[cfg(windows)]
 fn process_cwd(_pid: u32) -> Option<String> {
     None
 }
 
-// アプリを隠す (ウィンドウの閉じるボタンと、タブが 1 つも無い時の Cmd+W)。タブのプロセスは動かしたままにする。
-// macOS 以外にはアプリを隠す操作が無い。ウィンドウを隠すと Dock に当たる戻り口も無くなるので、最小化してタスクバーに残す
+// Hides the app (the window's close button, and Cmd+W when there are no tabs). Tab processes keep
+// running.
+// Outside macOS there is no way to hide an app. Hiding the window would also leave nothing like
+// the Dock to get back to it, so minimize it and keep it in the taskbar
 fn hide_application(app_handle: &AppHandle) -> Result<(), String> {
     #[cfg(target_os = "macos")]
     {
@@ -461,16 +476,16 @@ fn hide_application(app_handle: &AppHandle) -> Result<(), String> {
     }
 }
 
-// タブが 1 つも無い時の Cmd+W で呼ばれる
+// Called by Cmd+W when there are no tabs
 #[tauri::command]
 async fn hide_app(app_handle: AppHandle) -> Result<(), String> {
     hide_application(&app_handle)
 }
 
-// フロントの初期化時に呼ぶ。ページの再読み込み (dev の依存最適化や HMR) をまたぐと、
-// 前のページが起動したシェルが残り、その出力を表示するタブはもう無いので終了させる。
-// 戻り値は次に使ってよいタブ ID (残っていたシェルの出力が新しいタブに混ざらないよう、ID は再利用しない) と、
-// 以後の start_shell に添える世代番号
+// Called when the frontend initializes. Across a page reload (dev dependency optimization or HMR),
+// shells started by the previous page remain, and no tab shows their output any more, so end them.
+// Returns the next tab ID that may be used (IDs are not reused, so output from leftover shells does
+// not mix into new tabs) and the generation number to pass to later start_shell calls
 #[tauri::command]
 async fn reset_shells(app_handle: AppHandle) -> Result<ResetResult, String> {
     let state = app_handle.state::<AppState>();
@@ -492,8 +507,8 @@ async fn reset_shells(app_handle: AppHandle) -> Result<ResetResult, String> {
     Ok(result)
 }
 
-// ターミナルの入力を PTY に送信 (書き込みスレッドのキューに積むだけなのでブロックしない)。
-// 未登録のタブ宛ては Err にして、フロントが入力を黙って失わないようにする
+// Sends terminal input to the PTY (it only queues it for the writer thread, so it does not block).
+// Input for an unregistered tab is an Err, so the frontend does not silently lose input
 #[tauri::command]
 async fn terminal_input(id: u32, data: String, app_handle: AppHandle) -> Result<(), String> {
     let state = app_handle.state::<AppState>();
@@ -509,7 +524,7 @@ async fn terminal_input(id: u32, data: String, app_handle: AppHandle) -> Result<
     })
 }
 
-// ターミナルのリサイズ
+// Resize the terminal
 #[tauri::command]
 async fn terminal_resize(id: u32, cols: u16, rows: u16, app_handle: AppHandle) -> Result<(), String> {
     let master = {
@@ -534,11 +549,12 @@ async fn terminal_resize(id: u32, cols: u16, rows: u16, app_handle: AppHandle) -
     Ok(())
 }
 
-// ネイティブメニューを構築する
-// Tauri 標準メニューの Cmd+W は「ウィンドウを閉じる」で、WebView より先に処理されてしまうため、
-// タブ操作のショートカットはメニューのアクセラレータとして定義する
+// Builds the native menu
+// Cmd+W in Tauri's standard menu is "Close Window" and is handled before the WebView, so the tab
+// shortcuts are defined as menu accelerators
 fn build_menu(app: &tauri::App) -> tauri::Result<tauri::menu::Menu<tauri::Wry>> {
-    // macOS 以外では Ctrl+T / Ctrl+W をターミナルのシェル (readline) が使うので、Shift を足したキーにする
+    // Outside macOS, Ctrl+T / Ctrl+W are used by the terminal's shell (readline), so add Shift to
+    // the keys
     let mac = cfg!(target_os = "macos");
     let new_tab = MenuItemBuilder::with_id("new_tab", "New Tab")
         .accelerator(if mac { "Cmd+T" } else { "Ctrl+Shift+T" })
@@ -556,21 +572,26 @@ fn build_menu(app: &tauri::App) -> tauri::Result<tauri::menu::Menu<tauri::Wry>> 
         .accelerator("CmdOrCtrl+Shift+[")
         .build(app)?;
 
-    // 設定のフォーム (CYBERNEURA-DEV-1302)。Cmd+, は macOS の Settings の定番
+    // The settings form (CYBERNEURA-DEV-1302). Cmd+, is the usual key for Settings on macOS
     let open_settings = MenuItemBuilder::with_id("open_settings", "Settings…")
         .accelerator("CmdOrCtrl+,")
         .build(app)?;
 
     let open_about = MenuItemBuilder::with_id("open_about", "About Beckwell").build(app)?;
+    // The licenses of the bundled third-party code (THIRD-PARTY-NOTICES.txt), shown in the page's
+    // LicensesModal.svelte. The app menu is built on Windows too, so it is reachable there as well
+    let open_licenses = MenuItemBuilder::with_id("open_licenses", "Third-Party Licenses").build(app)?;
 
     let app_menu = SubmenuBuilder::new(app, "Beckwell")
-        // macOS 標準の About パネルは「Version X (Y)」の 1 行しか出せず、ビルド日時の 2 行目を置けないので、
-        // フロントの About 画面 (AboutModal.svelte) を開く (CYBERNEURA-DEV-1460)
+        // macOS's standard About panel can only show one line, "Version X (Y)", with no room for a
+        // second line with the build date, so open the frontend's About screen (AboutModal.svelte)
+        // (CYBERNEURA-DEV-1460)
         .item(&open_about)
+        .item(&open_licenses)
         .separator()
         .item(&open_settings)
         .separator();
-    // CLI の symlink・Services・アプリを隠す項目は macOS のもの
+    // The CLI symlink, Services and hide-app items are macOS ones
     #[cfg(target_os = "macos")]
     let app_menu = app_menu
         .item(&MenuItemBuilder::with_id("install_cli", "Install beckwell CLI").build(app)?)
@@ -581,6 +602,10 @@ fn build_menu(app: &tauri::App) -> tauri::Result<tauri::menu::Menu<tauri::Wry>> 
         .hide_others()
         .show_all()
         .separator();
+    // ⌘Q asks first (`quit.rs`): Quit is an item without the shortcut instead of the predefined one
+    #[cfg(target_os = "macos")]
+    let app_menu = app_menu.item(&quit::menu_item(app)?).build()?;
+    #[cfg(not(target_os = "macos"))]
     let app_menu = app_menu.quit().build()?;
     let shell_menu = SubmenuBuilder::new(app, "Shell")
         .item(&new_tab)
@@ -610,16 +635,22 @@ fn build_menu(app: &tauri::App) -> tauri::Result<tauri::menu::Menu<tauri::Wry>> 
         .build()
 }
 
-// タブの操作は全てフロントが行う (タブの一覧を持っているのはフロントなので)
+// All tab operations are done by the frontend (the frontend holds the tab list)
 fn handle_menu_event(app_handle: &AppHandle, event: tauri::menu::MenuEvent) {
     let action = event.id().as_ref();
+    #[cfg(target_os = "macos")]
+    if action == quit::MENU_ID {
+        app_handle.exit(0);
+        return;
+    }
     if action == "install_cli" {
         install_cli(app_handle.clone());
         return;
     }
-    if action == "open_about" {
-        // About はメインウインドウの中に出すので、最小化・隠した状態でも見えるように先に出す
-        // (アプリのメニューはその状態でも選べる)
+    if action == "open_about" || action == "open_licenses" {
+        // About is shown inside the main window, so show the window first so it is visible even
+        // when minimized or hidden (the app menu can be chosen even then)
+        // Third-Party Licenses is shown in the window too, so it does the same
         #[cfg(target_os = "macos")]
         let _ = app_handle.show();
         if let Some(window) = app_handle.get_webview_window("main") {
@@ -630,13 +661,20 @@ fn handle_menu_event(app_handle: &AppHandle, event: tauri::menu::MenuEvent) {
     }
     if matches!(
         action,
-        "new_tab" | "new_terminal_tab" | "close_tab" | "next_tab" | "prev_tab" | "open_settings" | "open_about"
+        "new_tab"
+            | "new_terminal_tab"
+            | "close_tab"
+            | "next_tab"
+            | "prev_tab"
+            | "open_settings"
+            | "open_about"
+            | "open_licenses"
     ) {
         let _ = app_handle.emit("menu_action", action);
     }
 }
 
-// パスワードの入力を待つことがあるので、メニューのイベントを処理するスレッドを塞がない
+// It may wait for password input, so do not block the thread that handles menu events
 fn install_cli(app_handle: AppHandle) {
     use tauri_plugin_dialog::{DialogExt, MessageDialogKind};
     std::thread::spawn(move || {
@@ -648,8 +686,8 @@ fn install_cli(app_handle: AppHandle) {
     });
 }
 
-// ウィンドウは非表示で作り、フロントが描画後に表示する。
-// フロントの読み込みに失敗しても出てこないままにならないよう、一定時間後に表示する
+// The window is created hidden, and the frontend shows it after rendering.
+// It is shown after a set time so it does not stay hidden if the frontend fails to load
 fn show_window_after_timeout(window: tauri::WebviewWindow) {
     std::thread::spawn(move || {
         std::thread::sleep(std::time::Duration::from_secs(3));
@@ -659,19 +697,20 @@ fn show_window_after_timeout(window: tauri::WebviewWindow) {
     });
 }
 
-// 設定ファイルの場所。環境変数 BECKWELL_CONFIG があればそのパス (普段の設定を書き換えずに試すため)。
-// ホームディレクトリが分からなければ None
+// Location of the settings file. The path in the environment variable BECKWELL_CONFIG if set (to
+// try things without rewriting the usual settings).
+// None if the home directory is unknown
 pub(crate) fn config_path() -> Option<std::path::PathBuf> {
     std::env::var_os("BECKWELL_CONFIG")
         .map(std::path::PathBuf::from)
         .or_else(|| dirs::home_dir().map(|home| home.join(".config").join("beckwell").join("config.yaml")))
 }
 
-// 設定ファイルを読み込む。ファイルが無い・空の時は既定値。
-// `config_override_command` があれば、その出力の YAML をマージする (config_override.rs。結果は
-// キャッシュされ、1Password の認証は最初の 1 回だけ)。取得に失敗した時と、マージした結果が
-// 設定として読めない時は、ローカルの config.yaml だけで動く (取得先の 1 つの値のせいで全部の
-// 設定を失わないように。理由は Settings 画面に出る)
+// Loads the settings file. Defaults when the file is missing or empty.
+// If `config_override_command` is set, merges the YAML it outputs (config_override.rs. The result
+// is cached, and 1Password authentication happens only the first time). When fetching fails, or the
+// merged result cannot be read as settings, it runs with the local config.yaml only (so one value
+// from the source does not lose all settings. The reason is shown on the Settings screen)
 pub(crate) fn load_config() -> Result<Config, String> {
     let Some(path) = config_path() else {
         return Ok(Config::default());
@@ -705,14 +744,14 @@ fn parse_config_doc(
     mut doc: serde_yaml::Mapping,
     path: &std::path::Path,
 ) -> Result<Config, String> {
-    // 適用済み (取得 YAML 側にあっても再帰取得はしない)
+    // Already applied (not fetched recursively even if the fetched YAML has it)
     doc.remove(config_override::CONFIG_OVERRIDE_COMMAND_KEY);
     target::drop_removed_agents(&mut doc);
     serde_yaml::from_value::<Config>(serde_yaml::Value::Mapping(doc))
         .map_err(|e| format!("Failed to parse {}: {}", path.display(), e))
 }
 
-/// Settings 画面の保存の前に、変更後のローカルの設定全体を確かめる。
+/// Validates the whole local settings after the change, before saving on the Settings screen.
 fn validate_config_doc(doc: &serde_yaml::Mapping) -> Result<(), String> {
     let mut doc = doc.clone();
     doc.remove(config_override::CONFIG_OVERRIDE_COMMAND_KEY);
@@ -722,7 +761,7 @@ fn validate_config_doc(doc: &serde_yaml::Mapping) -> Result<(), String> {
     target::build_targets(&config.targets).map(|_| ())
 }
 
-/// Settings 画面 (CYBERNEURA-DEV-1302) に出す内容。秘密は含めない。
+/// What the Settings screen (CYBERNEURA-DEV-1302) shows. Contains no secrets.
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 struct SettingsView {
@@ -733,16 +772,19 @@ struct SettingsView {
     backup_path: String,
     backup_exists: bool,
     local: settings::LocalSettings,
-    /// config_override_command が値を与えるキー (フォームでは読み取り専用)
+    /// Keys whose values come from config_override_command (read-only in the form)
     overridden: Vec<String>,
     override_error: Option<String>,
-    /// config_override_command をまだ読み込んでいない (読み込み中) ので、override されうる項目をロック中
+    /// config_override_command has not been loaded yet (loading), so items that may be overridden
+    /// are locked
     override_pending: bool,
 }
 
-/// override の状態。`wait` が false ならコマンドを実行も待機もせず、キャッシュだけを見る
-/// (コマンドが認証待ちで止まっていても Settings を開けて、壊れたコマンドを走らせずに直せるように)。
-/// 結果が無ければ、ローカルにコマンドがある時はコマンド以外をロックする。
+/// The override state. When `wait` is false, the command is neither run nor waited for; only the
+/// cache is used (so Settings can open even when the command is stuck waiting for authentication,
+/// and a broken command can be fixed without running it).
+/// If there is no result and the local settings have a command, everything other than the command
+/// is locked.
 fn settings_override_state(
     local: &serde_yaml::Mapping,
     path: &std::path::Path,
@@ -766,8 +808,9 @@ fn settings_override_state(
     };
     match result {
         Some(Ok(fetched)) => {
-            // load_config と同じく、マージした結果が設定として読めなければ override は使われない
-            // (ローカルだけで動いている)。そのことを画面に出し、どのキーが効くか分からないのでロックする
+            // As in load_config, if the merged result cannot be read as settings, the override is
+            // not used (it runs on local settings only). Show that on the screen, and lock, since
+            // it is unknown which keys apply
             let mut merged = local.clone();
             config_override::merge_mapping(&mut merged, &fetched.overrides);
             match parse_config_doc(merged, path) {
@@ -809,7 +852,8 @@ fn read_local_config_text(path: &std::path::Path) -> Result<String, String> {
     }
 }
 
-// Settings 画面の表示内容。`load_override` が true の時だけ config_override_command を実行して待つ
+// What the Settings screen shows. Runs config_override_command and waits for it only when
+// `load_override` is true
 #[tauri::command]
 async fn get_settings(load_override: Option<bool>) -> Result<SettingsView, String> {
     let path = config_path().ok_or("Could not find the home directory")?;
@@ -847,9 +891,10 @@ async fn get_settings(load_override: Option<bool>) -> Result<SettingsView, Strin
     .map_err(|e| e.to_string())?
 }
 
-// Settings 画面の変更をローカルの config.yaml へ保存する。override 由来のキーは拒否する。
-// override の判定から保存までを 1 つの保存として直列化する (片方が config_override_command を
-// 変えた直後に、もう片方が古い判定のまま override 由来のキーを書けないように)
+// Saves changes from the Settings screen to the local config.yaml. Keys that come from the override
+// are rejected.
+// Everything from the override check to the save is serialized as one save (so that right after one
+// save changes config_override_command, another cannot write override keys based on the old check)
 #[tauri::command]
 async fn save_settings(
     patch: settings::SettingsPatch,
@@ -860,7 +905,7 @@ async fn save_settings(
     tauri::async_runtime::spawn_blocking(move || {
         let _save = SAVE_LOCK.lock().unwrap_or_else(|p| p.into_inner());
         let local = settings::parse_local(&read_local_config_text(&path)?)?;
-        // コマンドを実行も待機もしない (壊れたコマンドを直す保存で、そのコマンドを走らせない)
+        // Neither run nor wait for the command (a save that fixes a broken command must not run it)
         let (keys, _, _) = settings_override_state(&local, &path, false);
         let outcome = settings::save_patch(
             &path,
@@ -878,7 +923,8 @@ async fn save_settings(
     .map_err(|e| e.to_string())?
 }
 
-// config_override_command を試しに実行し、上書きする値の件数だけを返す (値は返さない)
+// Runs config_override_command as a test and returns only the number of values it overrides (not
+// the values)
 #[tauri::command]
 async fn test_config_override_command(command: String) -> Result<usize, String> {
     tauri::async_runtime::spawn_blocking(move || {
@@ -899,7 +945,8 @@ async fn test_config_override_command(command: String) -> Result<usize, String> 
     .map_err(|e| e.to_string())?
 }
 
-// 設定ファイルを既定のアプリで開く / Finder で表示する。無ければ空のファイルを 600 で作る
+// Opens the settings file in the default app / reveals it in Finder. If missing, creates an empty
+// file with mode 600
 fn ensure_config_file() -> Result<std::path::PathBuf, String> {
     let path = config_path().ok_or("Could not find the home directory")?;
     if !path.exists() {
@@ -937,8 +984,8 @@ fn reveal_config_file() -> Result<(), String> {
         .map_err(|e| format!("Failed to reveal {}: {e}", path.display()))
 }
 
-// 接続先の名前 (省略時はローカル) から、接続先と設定を引く。
-// 設定ファイルを読めない時も、ローカルは既定値で使えるようにする
+// Looks up the target and settings from the target name (local when omitted).
+// Local stays usable with defaults even when the settings file cannot be read
 fn resolve_target(name: Option<&str>) -> Result<(target::Target, Config), String> {
     let name = name.unwrap_or(target::LOCAL_TARGET);
     if name == target::LOCAL_TARGET {
@@ -957,37 +1004,41 @@ fn resolve_target(name: Option<&str>) -> Result<(target::Target, Config), String
 #[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 struct StartupSettings {
-    // 起動時に開くタブ。設定が無い・読めない時は None (フロントが既定のタブを開く)
+    // The tab opened at startup. None when there are no settings or they cannot be read (the
+    // frontend opens the default tab)
     tab: Option<StartupTab>,
-    // 終了した時のタブを開き直すか
+    // Whether to reopen the tabs from the last exit
     restore_tabs: bool,
-    // 区画の分割。設定を読めない時は既定値
+    // Split panes. The defaults when the settings cannot be read
     panes: panes::PanesConfig,
 }
 
-// 起動時にフロントが読む設定。設定を読めない時は既定値
+// Settings the frontend reads at startup. Defaults when the settings cannot be read
 #[tauri::command]
 async fn get_startup_settings() -> StartupSettings {
     let config = load_config().unwrap_or_default();
     StartupSettings { tab: config.startup_tab, restore_tabs: config.restore_tabs.unwrap_or(true), panes: config.panes }
 }
 
-// タブ名と要約の自動生成の設定のうち、フロントが使うもの (有効か・要約の出し方・間隔)。
-// 設定を読めない時は無効として扱う (新規タブの画面がその理由を出している)
+// The parts of the automatic tab name and summary settings the frontend uses (enabled, how
+// summaries are shown, interval).
+// Treated as disabled when the settings cannot be read (the new-tab screen shows the reason)
 #[tauri::command]
 async fn get_tab_summary_config() -> tab_summary::FrontendTabSummary {
     (&load_config().unwrap_or_default().tab_summary).into()
 }
 
-// タブ名と要約を作る。content はフロントが切り出したタブの最近の中身、other_titles は他のタブの今の名前。
-// 設定は毎回読み直す (provider を書き換えたら、アプリを起動し直さずに次の生成から効く)
+// Generates a tab name and summary. content is the tab's recent content cut out by the frontend,
+// other_titles the current names of the other tabs.
+// The settings are re-read every time (when provider is changed, it applies from the next
+// generation without restarting the app)
 #[tauri::command]
 async fn tab_summary_generate(content: String, other_titles: Vec<String>) -> Result<tab_summary::TabSummary, String> {
     let config = load_config()?;
     tab_summary::generate(&config.tab_summary, &content, &other_titles).await
 }
 
-// 新規タブの画面に出す接続先の一覧。ローカルは常に先頭にある
+// The list of targets shown on the new-tab screen. Local is always first
 #[tauri::command]
 async fn get_targets() -> TargetList {
     let local = target::Target::local(None);
@@ -1016,8 +1067,9 @@ async fn get_targets() -> TargetList {
     }
 }
 
-// 接続先のアバターを img の src に入れる文字列で返す。設定が無ければ None。
-// フロントは接続先の名前だけを渡し、読むファイルは config.yaml に書かれたものに限る (avatar.rs)
+// Returns a target's avatar as a string to put in an img src. None if not set.
+// The frontend passes only the target's name, and the files read are limited to those written in
+// config.yaml (avatar.rs)
 #[tauri::command]
 async fn target_avatar(target: String) -> Result<Option<String>, String> {
     if target == target::LOCAL_TARGET {
@@ -1035,18 +1087,24 @@ async fn target_avatar(target: String) -> Result<Option<String>, String> {
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    // `beckwell --license` prints and exits before anything else (GUI, single-instance, stdin)
+    if cli::license_requested(std::env::args().skip(1)) {
+        std::process::exit(cli::print_license());
+    }
     if cli::invoked_via_symlink() {
         std::process::exit(cli::run_client());
     }
     crash_log::install();
-    // 起動済みのインスタンスがあれば、この引数は single-instance がそちらへ渡し、ここで使われずに終わる
+    // If an instance is already running, single-instance hands these arguments to it, and they are
+    // not used here
     let initial_request = cli::request_from_args(std::env::args().skip(1).collect(), None);
 
-    // single-instance は最初に登録する (2 つ目のプロセスが、ほかのプラグインを初期化する前に終わるように)
+    // Register single-instance first (so a second process exits before other plugins are
+    // initialized)
     let builder = tauri::Builder::default().plugin(tauri_plugin_single_instance::init(|app, args, cwd| {
         cli::handle_second_instance(app, args, &cwd);
     }));
-    // macOS は notify.rs が OS の API を直接呼ぶ
+    // On macOS, notify.rs calls the OS API directly
     #[cfg(not(target_os = "macos"))]
     let builder = builder.plugin(tauri_plugin_notification::init());
     builder
@@ -1062,8 +1120,10 @@ pub fn run() {
             }
             let menu = build_menu(app)?;
             app.set_menu(menu)?;
+            #[cfg(target_os = "macos")]
+            quit::watch_command_q(app.handle());
 
-            // メインウインドウのクローズイベントをハンドル
+            // Handle the main window's close event
             let app_handle = app.handle().clone();
 
             if let Some(window) = app.get_webview_window("main") {
@@ -1071,7 +1131,7 @@ pub fn run() {
 
                 window.on_window_event(move |event| {
                     if let tauri::WindowEvent::CloseRequested { api, .. } = event {
-                        // クローズをキャンセル
+                        // Cancel the close
                         api.prevent_close();
 
                         let _ = hide_application(&app_handle);
@@ -1085,6 +1145,7 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             about::about_info,
+            notices::third_party_notices,
             get_settings,
             save_settings,
             test_config_override_command,
@@ -1125,11 +1186,11 @@ pub fn run() {
         .run(|app_handle, event| {
             match event {
                 tauri::RunEvent::WindowEvent { label: _, event: _, .. } => {
-                    // ウィンドウイベント処理
+                    // Window event handling
                 }
                 #[cfg(target_os = "macos")]
                 tauri::RunEvent::Reopen { has_visible_windows: _, .. } => {
-                    // macOS の dock アイコンクリック時の処理
+                    // Handling of a click on the macOS Dock icon
                     if let Some(webview_window) = app_handle.get_webview_window("main") {
                         let _ = webview_window.unminimize();
                         let _ = webview_window.show();
@@ -1152,7 +1213,7 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn process_cwd_reads_the_working_directory_of_a_running_process() {
-        // Arrange: ASCII 以外の文字を含むディレクトリ
+        // Arrange: a directory whose name contains non-ASCII characters
         let directory = std::env::temp_dir().canonicalize().unwrap().join(format!("beckwell-cwd-作業-{}", std::process::id()));
         std::fs::create_dir_all(&directory).unwrap();
         let mut child = std::process::Command::new("sleep").arg("5").current_dir(&directory).spawn().unwrap();

@@ -25,7 +25,7 @@ describe('placeTooltip', () => {
 
     // Assert
     expect(placement.left).toBe(1000 - EDGE_MARGIN - 200);
-    // タブの中央 (975) は吹き出しの左端 (792) から 183
+    // The center of the tab (975) is 183 from the tooltip's left edge (792)
     expect(placement.arrowX).toBe(183);
   });
 

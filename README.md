@@ -1,524 +1,545 @@
 # Beckwell
 
-Claude Code などの CLI エージェントを使いやすくするための Tauri アプリケーションです。
+A Tauri application that makes CLI agents such as Claude Code easier to use.
 
-名前は "at one's beck and call" (呼べばすぐ来る) から取っています。
+The name comes from "at one's beck and call".
 
-## 概要
+## Overview
 
-このアプリは、Claude Desktop のような使い勝手を目指し、Claude Code などの CLI エージェントとのチャットを快適に行えるようにするためのアプリケーションです。ウィンドウは 1 つで、タブごとに「チャット」か「ターミナル」を選べます。
+This app aims for a user experience like Claude Desktop, and makes chatting with CLI agents such as Claude Code comfortable. It has a single window, and each tab is either a "chat" or a "terminal".
 
-## 特徴
+## Features
 
-- **チャットタブ**: ターミナルを介さず、Claude Code・Codex・OpenCode と JSON でやりとりするチャット画面
-- **ターミナルタブ**: xterm.js (WebGL レンダリング、NerdFont 対応) のターミナルと、ACE エディタの入力エリア。Command + Enter で入力内容をターミナルに送信
-- **複数タブ**: チャットとターミナルを同じタブバーに並べて使える
-- **リモートの接続先**: SSH のサーバーや Kubernetes の deployment の中で、チャットやターミナルを開ける
-- **永続セッション**: SSH の接続先の Claude を、回線が切れてもタブを閉じても動かし続け、後から繋ぎ直して続けられる
-- **Cmd + クリックでリンクを開く**: ターミナル上の URL を既定のブラウザで開く
-- **ダークテーマ**: 起動時の白フラッシュなし
-- **Tailwind CSS 4 によるモダンな UI**
-- **シングルインスタンス**: 複数起動を防止し、既存のウィンドウを前面に表示
-- **コマンドライン**: `beckwell -p "メッセージ"` で、入力欄にメッセージを入れたタブを開く。`--submit` を付けると、そのまま送信して作業を始めさせる (cron など)。`--title` / `--summary` でタブの名前と要約を指定でき、`--notify` で OS の通知も出せる
-- **動的なリサイズ対応**: ResizeObserver によるターミナルサイズの自動調整
+- **Chat tab**: a chat screen that talks to Claude Code, Codex and OpenCode in JSON, without going through a terminal
+- **Terminal tab**: an xterm.js terminal (WebGL rendering, Nerd Font support) and an ACE editor input area. Command + Enter sends the input to the terminal
+- **Multiple tabs**: chats and terminals side by side in the same tab bar
+- **Remote targets**: open chats and terminals on an SSH server or inside a Kubernetes deployment
+- **Persistent sessions**: keep Claude on an SSH target running even when the connection drops or the tab is closed, and reconnect later to continue
+- **Cmd + click to open links**: opens URLs in the terminal in the default browser
+- **Dark theme**: no white flash at startup
+- **Modern UI with Tailwind CSS 4**
+- **Single instance**: prevents multiple launches and brings the existing window to the front
+- **Command line**: `beckwell -p "message"` opens a tab with the message in the input box. With `--submit` it sends it right away to start the work (from cron, for example). `--title` / `--summary` set the tab's name and summary, and `--notify` shows an OS notification
+- **Dynamic resizing**: the terminal size adjusts automatically with ResizeObserver
 
-## 対応 OS
+## Supported OS
 
-macOS (Intel / Apple Silicon) と Windows (x64) で動きます。Windows 版は署名していない NSIS インストーラー (`Beckwell_<version>_x64-setup.exe`) で、利用者ごと (`%LOCALAPPDATA%\Beckwell`) に入ります。
+Runs on macOS (Intel / Apple Silicon) and Windows (x64). The Windows version is an unsigned NSIS installer (`Beckwell_<version>_x64-setup.exe`) and installs per user (`%LOCALAPPDATA%\Beckwell`).
 
-### Windows での違い
+### Differences on Windows
 
-- **エージェントの起動**: チャットタブの `claude` / `codex` / `opencode` と、リモートの接続先に使う `ssh` / `kubectl` は、PATH (と `%USERPROFILE%\.local\bin`) から直接起動します (`.exe` と、npm が入れる `.cmd`)。ログインシェルは経由しません。Claude Desktop に同梱の Claude Code は PATH に無いので、Claude Code を別に入れてください
-- **Git for Windows が要る機能**: ローカルの Claude の過去のセッションの一覧と続き、Move… は、Git for Windows の `sh` で記録を読みます (PATH か、既定のインストール先から探します)
-- **ターミナルタブ**: ローカルのシェルは PowerShell 7 (`pwsh`)、無ければ Windows PowerShell です。`startupCommand` はそのシェルに入力されます
-- **キー**: New Tab は Ctrl+Shift+T、New Terminal Tab は Ctrl+Shift+N、Close Tab は Ctrl+Shift+W です (Ctrl+T / Ctrl+W はシェルが使います)。そのほかは macOS の Cmd を Ctrl に読み替えます
-- **ウィンドウの閉じるボタン**: アプリを隠す代わりに最小化します。終了はメニューの Beckwell → Quit です
-- **設定ファイル**: `%USERPROFILE%\.config\beckwell\config.yaml`
-- **コマンドライン**: Install beckwell CLI はありません。`beckwell.exe` に同じ引数を直接渡します。標準入力は読みません。`|` を含むメッセージ・タブの名前・要約は渡せません (起動済みのアプリへ引数を渡す時に `|` で区切られます)
+- **Starting agents**: `claude` / `codex` / `opencode` for chat tabs, and `ssh` / `kubectl` for remote targets, are started directly from PATH (and `%USERPROFILE%\.local\bin`) (`.exe`, and the `.cmd` that npm installs). They do not go through a login shell. The Claude Code bundled with Claude Desktop is not on PATH, so install Claude Code separately
+- **Features that need Git for Windows**: the list and continuation of past local Claude sessions, and Move…, read the records with Git for Windows' `sh` (looked up on PATH or in the default install location)
+- **Terminal tab**: the local shell is PowerShell 7 (`pwsh`), or Windows PowerShell if it is not there. `startupCommand` is typed into that shell
+- **Keys**: New Tab is Ctrl+Shift+T, New Terminal Tab is Ctrl+Shift+N, and Close Tab is Ctrl+Shift+W (the shell uses Ctrl+T / Ctrl+W). For the rest, read macOS's Cmd as Ctrl
+- **The window's close button**: minimizes instead of hiding the app. Quit with Beckwell → Quit in the menu
+- **Configuration file**: `%USERPROFILE%\.config\beckwell\config.yaml`
+- **Command line**: there is no Install beckwell CLI. Pass the same arguments directly to `beckwell.exe`. Standard input is not read. Messages, tab names and summaries containing `|` cannot be passed (arguments are split at `|` when passed to the running app)
 
-Windows では使えないもの:
+Not available on Windows:
 
-- Claude の sandbox の表示と切り替え (Claude Code の sandbox が Windows に無い)。タブ名と要約の `claude-code` provider も、sandbox を必須にして起動するので使えません (未確認)。`fm` provider は macOS だけです
-- op-bridge の逆トンネル (`opBridge` は無視されます)
-- サブターミナルを「シェルが今いるディレクトリ」で開くこと (タブを開いた時のディレクトリで開きます)。タブの復元も、シェルの中で `cd` した先ではなく開いた時のディレクトリに戻ります
-- Objective-C の例外の記録 (`exceptions.log`)
+- Showing and switching Claude's sandbox (Claude Code's sandbox does not exist on Windows). The `claude-code` provider for tab names and summaries is also unavailable, because it is started with the sandbox required (unverified). The `fm` provider is macOS only
+- The op-bridge reverse tunnel (`opBridge` is ignored)
+- Opening a sub-terminal in "the directory the shell is currently in" (it opens in the directory the tab was opened in). Tab restore also goes back to the directory the tab was opened in, not where the shell `cd`'d to
+- Recording Objective-C exceptions (`exceptions.log`)
 
-## 技術スタック
+## Tech stack
 
-### フロントエンド
-- **SvelteKit 5**: フロントエンドフレームワーク
-- **Tailwind CSS 4**: スタイリング
-- **xterm.js 5.5.0**: ターミナルエミュレーター
-  - WebGL Addon: 高速レンダリング
-  - Unicode11 Addon: Unicode 11 サポート
-  - Web Links Addon: URL の検出
-- **ACE Editor**: コードエディタ
-  - Markdown モード
-  - Monokai テーマ
-  - VSCode キーバインド
+### Frontend
+- **SvelteKit 5**: frontend framework
+- **Tailwind CSS 4**: styling
+- **xterm.js 5.5.0**: terminal emulator
+  - WebGL Addon: fast rendering
+  - Unicode11 Addon: Unicode 11 support
+  - Web Links Addon: URL detection
+- **ACE Editor**: code editor
+  - Markdown mode
+  - Monokai theme
+  - VSCode key bindings
 
-### バックエンド
-- **Tauri 2.0**: デスクトップアプリフレームワーク
-- **Rust**: シェルバックエンドの実装
-- **portable-pty**: PTY (pseudo-terminal) の実装
+### Backend
+- **Tauri 2.0**: desktop app framework
+- **Rust**: shell backend implementation
+- **portable-pty**: PTY (pseudo-terminal) implementation
 
-## 開発環境のセットアップ
+## Development setup
 
-### 必要な環境
-- Node.js (v22.12 以降)
-- Rust (最新版)
-- RobotoMono Nerd Font (フォントファイルが static/fonts/ に含まれています)
+### Requirements
+- Node.js (v22.12 or later)
+- Rust (latest)
+- RobotoMono Nerd Font (the font files are included in static/fonts/)
 
-### インストール
+### Install
 
 ```bash
-# チャットのエンジン (git submodule の vendor/beckwell-ai-chat) の取得
+# Fetch the chat engine (the git submodule vendor/beckwell-ai-chat)
 git submodule update --init
 
-# 依存関係のインストール
+# Install dependencies
 pnpm install
 
-# 開発サーバーの起動
+# Start the development server
 pnpm tauri dev
 ```
 
-### ビルド
+### Build
 
 ```bash
-# プロダクションビルド
+# Production build
 pnpm tauri build
 
-# Windows のインストーラー (src-tauri/target/release/bundle/nsis/ にできる)
+# Windows installer (written to src-tauri/target/release/bundle/nsis/)
 pnpm tauri build --bundles nsis
 ```
 
-手元で常用する `.app` は、`pnpm local-deploy` でビルド・署名・Apple 公証・staple を行って `/Applications` に置きます (Developer ID の証明書が必要です)。置き場所が変わるので、メニューの Install beckwell CLI をやり直してください。
+For the `.app` you use day to day, `pnpm local-deploy` builds, signs, notarizes with Apple and staples it, then puts it in `/Applications` (requires a Developer ID certificate). Its location changes, so redo Install beckwell CLI from the menu.
 
-### テスト
+### Tests
 
 ```bash
-pnpm test                    # フロントエンドのユニットテスト (vitest)
-cd src-tauri && cargo test   # Rust のユニットテスト
+pnpm test                    # frontend unit tests (vitest)
+cd src-tauri && cargo test   # Rust unit tests
 ```
 
-### リリース
+### Release
 
-`src-tauri/tauri.conf.json` の `version` を上げて main に載せると、GitHub Actions (`.github/workflows/release.yml`) が macOS の universal `.dmg` (Developer ID で署名・公証。`.app` と `.dmg` の両方) と Windows の NSIS インストーラー (`.exe`、署名なし) をビルドして GitHub Release に公開します。テスト (svelte-check / vitest / cargo test) は macOS と Windows の両方で走ります。`package.json` と `src-tauri/Cargo.toml` の `version` も同じ値にそろえてください。version を変えない push では何も起きません。
+Bump `version` in `src-tauri/tauri.conf.json` and land it on main, and GitHub Actions (`.github/workflows/release.yml`) builds a universal macOS `.dmg` (signed with Developer ID and notarized, both the `.app` and the `.dmg`) and a Windows NSIS installer (`.exe`, unsigned) and publishes them to a GitHub Release. The tests (svelte-check / vitest / cargo test) run on both macOS and Windows. Set `version` in `package.json` and `src-tauri/Cargo.toml` to the same value too. A push that does not change the version does nothing.
 
-リポジトリの Secrets に次の 6 つが必要です。1 つでも欠けていると、リリースは draft を作る前に失敗します。登録した後は Actions の Release ワークフローを `Run workflow` (workflow_dispatch) で再実行してください。
+The repository Secrets need the following 6. If even one is missing, the release fails before creating the draft. After registering them, re-run the Release workflow from Actions with `Run workflow` (workflow_dispatch).
 
-| Secret | 内容 |
+| Secret | Contents |
 |---|---|
-| `APPLE_CERTIFICATE` | Developer ID Application 証明書 (秘密鍵込み) を書き出した `.p12` を base64 にしたもの |
-| `APPLE_CERTIFICATE_PASSWORD` | `.p12` を書き出した時のパスワード |
-| `APPLE_SIGNING_IDENTITY` | 署名に使う identity (例: `Developer ID Application: Cyberneura K.K. (2YN5TLNQ9J)`) |
-| `APPLE_ID` | 公証に使う Apple ID のメールアドレス |
-| `APPLE_PASSWORD` | その Apple ID の App 用パスワード (appleid.apple.com で発行) |
-| `APPLE_TEAM_ID` | Team ID (例: `2YN5TLNQ9J`) |
+| `APPLE_CERTIFICATE` | base64 of the `.p12` exported from the Developer ID Application certificate (including the private key) |
+| `APPLE_CERTIFICATE_PASSWORD` | The password used when exporting the `.p12` |
+| `APPLE_SIGNING_IDENTITY` | The identity used for signing (e.g. `Developer ID Application: Cyberneura K.K. (2YN5TLNQ9J)`) |
+| `APPLE_ID` | The email address of the Apple ID used for notarization |
+| `APPLE_PASSWORD` | An app-specific password for that Apple ID (issued at appleid.apple.com) |
+| `APPLE_TEAM_ID` | Team ID (e.g. `2YN5TLNQ9J`) |
 
-## プロジェクト構造
+## Project structure
 
 ```
 beckwell/
-├── src/                      # フロントエンドのソースコード
-│   ├── routes/              # SvelteKit のルート
-│   │   ├── +page.svelte    # メインページ (タブ・ターミナル用の入力エリア)
-│   │   └── +layout.svelte  # レイアウト
+├── src/                      # Frontend source code
+│   ├── routes/              # SvelteKit routes
+│   │   ├── +page.svelte    # Main page (tabs, input area for terminals)
+│   │   └── +layout.svelte  # Layout
 │   ├── lib/
-│   │   ├── ChatTab.svelte       # チャットタブ 1 つぶんの画面
-│   │   ├── chat/                # エージェントごとの通信の解釈 (Claude / Codex)、Markdown の表示
-│   │   ├── NewTab.svelte        # 新規タブの画面
-│   │   ├── tab-spec.ts          # 新規タブで選ぶ内容
-│   │   ├── terminal-session.ts  # ターミナルタブ 1 つぶんの xterm
-│   │   ├── SideTerminal.svelte  # チャットタブの横に開くターミナル
-│   │   ├── side-terminal.ts     # その区画のウィンドウの広げ方と幅の計算
-│   │   └── show-window.ts       # 初回描画後のウィンドウ表示
-│   └── app.css             # グローバルスタイル
-├── src-tauri/               # Tauri (Rust) のソースコード
+│   │   ├── ChatTab.svelte       # The screen of one chat tab
+│   │   ├── chat/                # Per-agent protocol handling (Claude / Codex), Markdown rendering
+│   │   ├── NewTab.svelte        # The new tab screen
+│   │   ├── tab-spec.ts          # What is chosen on a new tab
+│   │   ├── terminal-session.ts  # The xterm of one terminal tab
+│   │   ├── SideTerminal.svelte  # The terminal that opens beside a chat tab
+│   │   ├── side-terminal.ts     # How that pane widens the window, and width calculations
+│   │   └── show-window.ts       # Showing the window after the first render
+│   └── app.css             # Global styles
+├── src-tauri/               # Tauri (Rust) source code
 │   ├── src/
-│   │   ├── lib.rs          # PTY セッション管理・メニュー・設定
-│   │   ├── cli.rs          # コマンドラインの引数の解釈と、CLI のインストール
-│   │   ├── crash_log.rs    # 落ちた理由の記録 (panic と Objective-C の例外)
-│   │   ├── agent_process.rs  # チャットタブのエージェントの子プロセス管理
-│   │   ├── claude_sessions.rs  # Claude Code の過去のセッションの記録の読み出し
-│   │   ├── claude_transfer.rs  # Claude Code のセッションの記録を別の接続先へ移す
-│   │   ├── claude_sandbox.rs   # Claude Code の sandbox の設定の読み書き
-│   │   ├── persistent_session.rs  # 接続先で切り離して動かす永続セッションの中継
-│   │   └── target.rs         # 接続先 (SSH / Kubernetes) のコマンドの組み立て
-│   ├── Cargo.toml          # Rust の依存関係
-│   └── tauri.conf.json     # Tauri の設定
-├── static/                  # 静的ファイル
-│   └── fonts/              # フォントファイル
-├── skills/beckwell/         # コマンドラインの使い方を AI エージェントに教えるスキル
-└── package.json            # Node.js の依存関係
+│   │   ├── lib.rs          # PTY session management, menu, settings
+│   │   ├── cli.rs          # Command-line argument parsing and CLI installation
+│   │   ├── crash_log.rs    # Recording why the app crashed (panics and Objective-C exceptions)
+│   │   ├── agent_process.rs  # Child process management for chat tab agents
+│   │   ├── claude_sessions.rs  # Reading Claude Code's past session records
+│   │   ├── claude_transfer.rs  # Moving a Claude Code session record to another target
+│   │   ├── claude_sandbox.rs   # Reading and writing Claude Code's sandbox setting
+│   │   ├── persistent_session.rs  # Relaying persistent sessions that run detached on the target
+│   │   └── target.rs         # Building commands for targets (SSH / Kubernetes)
+│   ├── Cargo.toml          # Rust dependencies
+│   └── tauri.conf.json     # Tauri configuration
+├── static/                  # Static files
+│   └── fonts/              # Font files
+├── skills/beckwell/         # Skill that teaches AI agents how to use the command line
+└── package.json            # Node.js dependencies
 ```
 
-## 使い方
+## Usage
 
-アプリを起動すると、前回の終了時に開いていたタブを開き直します (「タブの復元」の節)。開いていたタブが無ければ、ローカルの Claude のチャットタブが 1 つ開きます (設定の `startupTab` で変えられます)。
+At startup, the app reopens the tabs that were open when it last quit (see "Tab restore"). If no tabs were open, one local Claude chat tab opens (configurable with `startupTab`).
 
-### 新規タブ
+### New tab
 
-⌘T (またはタブバー右端の `+`) で、何を開くかを選ぶ画面が出ます。
+⌘T (or the `+` at the right end of the tab bar) shows a screen for choosing what to open.
 
-| 項目 | 選択肢 |
+| Item | Choices |
 |---|---|
-| Target | `local` と、設定ファイルの `targets` に書いた接続先 |
-| Mode | Chat (チャット) / Terminal (ターミナル) |
-| Agent | Claude / Codex / OpenCode / Shell (Shell は Terminal のみ) |
-| Session | Normal / Persistent (Persistent は SSH の接続先の Chat の Claude のみ。下記) |
+| Target | `local`, and the targets written in `targets` in the configuration file |
+| Mode | Chat / Terminal |
+| Agent | Claude / Codex / OpenCode / Shell (Shell is Terminal only) |
+| Session | Normal / Persistent (Persistent is only for Claude in Chat on an SSH target; see below) |
 
-↑↓ で項目、←→ で選択肢を選び、Enter で開きます。前回の選択が初期値になります。
+Choose the item with ↑↓ and the choice with ←→, and open with Enter. The previous choice is the default.
 
-タブバー右端の `>_` (⌘⇧T) は、ローカルのシェルのターミナルタブをすぐに開きます。
+The `>_` at the right end of the tab bar (⌘⇧T) opens a local shell terminal tab right away.
 
-### タブ
+### Tabs
 
-| キー | 動作 |
+| Key | Action |
 |---|---|
-| ⌘T | 新規タブ (選ぶ画面) |
-| ⌘⇧T | 新規ターミナルタブ (ローカルのシェル) |
-| ⌘W | タブを閉じる (タブが無い時はアプリを隠す)。チャットタブの入力欄に書きかけの文字がある時は、閉じる前に確認します |
-| ⌘⇧] / ⌘⇧[ | 次 / 前のタブ |
-| ⌘1〜8 | N 番目のタブ |
-| ⌘9 | 最後のタブ |
+| ⌘T | New tab (the choice screen) |
+| ⌘⇧T | New terminal tab (local shell) |
+| ⌘W | Close the tab (hides the app when there are no tabs). If the chat tab's input box has unsent text, asks before closing |
+| ⌘⇧] / ⌘⇧[ | Next / previous tab |
+| ⌘1–8 | The Nth tab |
+| ⌘9 | The last tab |
 
-最後のタブを閉じてもアプリは終了せず、タブが無い画面になります。終了は ⌘Q です。
+Closing the last tab does not quit the app; it shows a screen with no tabs. Quit with ⌘Q.
 
-タブはドラッグして、別のタブの前後へ並べ替えられます (離した位置のタブの左半分なら前、右半分なら後ろ)。ドラッグ中に Esc を押すと取り消します。番号 (⌘1〜9) と、次の起動で開き直す順も並びに従います。
+Tabs can be dragged to before or after another tab (dropping on the left half of a tab puts it before, the right half after). Press Esc while dragging to cancel. The numbers (⌘1–9) and the order in which tabs are reopened at the next launch follow this order.
 
-### 区画の分割
+### Split panes
 
-ウインドウのタブの領域 (幅はタブの右に開いたサブターミナルも含めます) が設定の `panes` の値より大きくなると、区画に分けてタブを並べます。幅が値を超えるたびに列が、高さが値を超えるたびに行が 1 つ増えます (それぞれ 3 つまで、最大 4 x 4)。既定は幅 1100 を超えたら左右 2 列で、行は分けません。
+When the tab area of the window (its width includes a side terminal opened to the right of a tab) gets larger than the values in the `panes` setting, the tabs are laid out in panes. Each value the width goes past adds a column, and each value the height goes past adds a row (up to 3 values each, so up to 4 x 4). By default, a width over 1100 gives two columns side by side, and rows are not split.
 
-- 分割している時、タブバーはタブをグループで囲みます。グループは区画の数までのタブを持ちます。タブを押すとそのグループを出し、その区画にフォーカスします。見えているグループの枠と、フォーカス中の区画の枠は青く出ます
-- グループのタブは左上から右へ、次の行へと区画を埋めます。余った区画は空のままです (ほかのグループのタブは持ってきません)。空の区画を押すと、そのグループに新規タブの画面を開きます
-- タブを別のタブの前後へドラッグすると、並べ替えや別のグループへの移動ができます。グループが区画の数を超えたら、最後のタブがすぐ右に新しいグループを作ります
-- 区画の数が変わると、タブバーの順にグループを作り直し、フォーカス中のタブを出し続けます
-- ⌘T などで開いたタブは、見えているグループに空きがあればそこへ、無ければタブバーの右端に新しいグループを作ります
-- タブを閉じると、同じグループの残りが左上へ詰まります。見えているグループの最後のタブを閉じると、隣のグループに移ります
-- ⌘⌥ + 矢印キー (Windows は Alt + 矢印キー) で区画を移ります (分割している時だけ。1 区画の時は入力欄やシェルにそのまま届きます)
-- ターミナルタブの区画は、下に入力エリアの場所を取ります。入力エリアはフォーカス中のターミナルの区画に出ます
-- ファイルを落とすと、落とした位置の区画にフォーカスが移ってから、そのタブに入ります (ドラッグしている間はフォーカスは動きません)
+- While split, the tab bar draws the tabs in groups. A group holds up to one tab per pane. Clicking a tab shows its group and focuses that pane. The frame of the visible group and the frame of the focused pane are blue
+- A group's tabs fill the panes from left to right, starting at the top row. Unused panes stay empty (tabs of other groups are not brought in). Clicking an empty pane opens a new tab screen in that group
+- Drag a tab before or after another tab to reorder it or move it to another group. If a group exceeds the pane count, its last tab starts a new group immediately to its right
+- When the number of panes changes, the tabs are regrouped in tab bar order, and the focused tab stays visible
+- A tab opened with ⌘T and the like joins the visible group if it has room, or starts a new group at the right end of the tab bar
+- Closing a tab shifts the rest of its group toward the top left. Closing the last tab of the visible group moves to a neighboring group
+- ⌘⌥ + arrow keys (Alt + arrow keys on Windows) move between panes (only while split; with a single pane the keys go to the input field or the shell as before)
+- A terminal tab's pane keeps room for the input area at the bottom. The input area appears in the focused terminal pane
+- Dropping a file focuses the pane where it is dropped, then the file goes into that tab (the focus does not move while dragging)
 
-### 書きかけのメッセージ
+### Unsent messages
 
-チャットタブの入力欄に書いて、まだ送っていない文字は、次のように残ります。
+Text written in a chat tab's input box but not sent yet is kept as follows.
 
-- 書きかけの文字があるチャットタブを ⌘W かタブの × で閉じようとすると、確認が出ます (Esc か Cancel で戻ります)
-- 閉じた場合も、その文字は接続先ごとに残り、同じ接続先で次に開いたチャットタブ (新規タブの画面から開いたもの、起動時のタブ) の入力欄に戻ります。接続先ごとに新しい 30 件までです
-- 開いているタブの書きかけの文字は、変わるたびに記録されます。アプリが不意に終了しても、次の起動で、開き直したタブか、同じ接続先で最初に開いたチャットタブに戻ります (`restoreTabs: false` でも戻ります)
+- Trying to close a chat tab that has unsent text with ⌘W or the tab's × asks first (Esc or Cancel goes back)
+- Even if you close it, the text is kept per target, and comes back in the input box of the next chat tab opened on the same target (one opened from the new tab screen, or the startup tab). Up to the newest 30 per target
+- Unsent text in open tabs is recorded each time it changes. Even if the app quits unexpectedly, at the next launch it comes back in the reopened tab, or in the first chat tab opened on the same target (this works with `restoreTabs: false` too)
 
-記録はアプリの WebView の保存領域 (localStorage) に、設定ファイルごとに分けて平文で置かれます。保存できなかった時は、閉じる前の確認がそのことを知らせます。ターミナルタブの入力エリアは対象外です (開いているタブの下書きは「タブの復元」で戻ります)。
+The records are stored in plain text in the app's WebView storage (localStorage), separately per configuration file. When they could not be saved, the confirmation before closing says so. The terminal tab's input area is not covered (drafts of open tabs come back through "Tab restore").
 
-### タブの復元
+### Tab restore
 
-開いているタブの状態は、変わるたびに `~/.config/beckwell/tabs.json` (設定ファイルと同じディレクトリ) に書かれ、次の起動で開き直されます。
+The state of the open tabs is written to `~/.config/beckwell/tabs.json` (the same directory as the configuration file) each time it changes, and the tabs are reopened at the next launch.
 
-| タブ | 戻るもの |
+| Tab | What comes back |
 |---|---|
-| チャット | 接続先、エージェント、`cwd` 欄、会話の続き (Claude は `--resume`、Codex は `thread/resume`。永続セッションは繋ぎ直し)、モデル、入力欄の下書き |
-| ターミナル | 接続先、起動するもの、作業ディレクトリ (ローカルはシェルで `cd` した先)、入力エリアの下書き |
-| 共通 | タブの並び、前面のタブ、LLM が付けたタブ名と要約、サブターミナルを開いていたこと (その作業ディレクトリ) |
+| Chat | Target, agent, the `cwd` field, the continuation of the conversation (Claude uses `--resume`, Codex `thread/resume`; persistent sessions reconnect), model, the input box draft |
+| Terminal | Target, what to start, working directory (locally, where the shell `cd`'d to), the input area draft |
+| Both | Tab order, the front tab, tab names and summaries given by the LLM, whether a sub-terminal was open (and its working directory) |
 
-ターミナルタブは新しいシェルを開くだけで、画面の出力や動いていたプログラムは戻りません (Claude / Codex を起動するターミナルタブは、新しい対話セッションになります)。チャットタブの会話の続きは、そのセッションの記録が残っている時だけです (何も送っていないセッションは、新しいセッションとして開きます。記録が消されていた時は起動に失敗した注記が出るので、Start で新しいセッションを始めてください)。設定から消えた接続先のタブは開きません。終了の直前 1 秒ほどの変化 (打ちかけの下書きなど) は失われることがあります。
+A terminal tab just opens a new shell; the screen output and running programs do not come back (a terminal tab that starts Claude / Codex becomes a new interactive session). A chat tab's conversation continues only if that session's record still exists (a session where nothing was sent opens as a new session; if the record has been deleted, a note says the start failed, so start a new session with Start). Tabs for targets removed from the configuration are not opened. Changes in the last second or so before quitting (a draft being typed, etc.) may be lost.
 
-設定の `restoreTabs: false` で無効にできます (常に `startupTab` を開き、`tabs.json` も書きません)。設定ファイルを読めない時は、接続先が消えたのか分からないので、保存したタブをそのまま開きます。リモートのタブは起動に失敗しますが (チャットタブは注記が出て、ターミナルタブは閉じます)、保存したタブにリモートのものがある間は `tabs.json` を書かないので、設定を直して起動し直せば元のタブが戻ります。
+Set `restoreTabs: false` to disable it (it always opens `startupTab`, and does not write `tabs.json` either). When the configuration file cannot be read, there is no way to tell whether a target was removed, so the saved tabs are opened as they are. Remote tabs fail to start (a chat tab shows a note, a terminal tab closes), but while the saved tabs include remote ones, `tabs.json` is not written, so fixing the configuration and relaunching brings the original tabs back.
 
-設定の `tabSummary` を有効にすると、タブの中身から LLM がタブ名 (全角 10 / 半角 20 文字まで。開いている他のタブと重ならない名前) と 1〜2 文の要約を付けます。要約はタブにマウスを乗せた時の説明か、タブバーの下の欄 (3 行まで。収まらない分は省略記号) に出ます (「タブ名と要約」の節)。
+When `tabSummary` is enabled, an LLM gives each tab a name (up to 10 full-width / 20 half-width characters, not overlapping the names of the other open tabs) and a one- or two-sentence summary from the tab's contents. The summary is shown in the tooltip when hovering over the tab, or in a strip below the tab bar (up to 3 lines; anything that does not fit is cut with an ellipsis) (see "Tab names and summaries").
 
-### チャットタブ
+### Chat tab
 
-Claude Code (`claude` コマンドの stream-json モード) か Codex (`codex app-server`) を起動し、応答・思考・ツール実行をブロックごとに表示します。
+Starts Claude Code (the `claude` command in stream-json mode) or Codex (`codex app-server`) and shows replies, thinking and tool runs block by block.
 
-- 上部の `cwd` 欄で作業ディレクトリ、セレクトでモデルを指定し (Claude のみ。Codex は `~/.codex/config.toml` の設定に従います)、Start / Restart でセッションを開始し直します。Claude のモデルは、起動中に選び直すとその場で切り替わります
-- 入力欄の行頭で `/` を打つと、スラッシュコマンド (スキルを含む) の候補が出ます (Claude)。`/model sonnet`・`/compact`・`/context`・`/usage`・`/clear` などは、そのまま送れば Claude Code が処理します。`/resume` はチャットタブが処理し、過去のセッションの一覧を出します (Codex でも使えます)
-- Claude Code の対話画面だけのコマンドのうち、次のものはチャットタブが代わりに行います (Claude)。応答の途中でも送れます
-  - `/remote-control [名前]` (`/rc`): Remote Control を始め、claude.ai でこのセッションを続ける URL を出します。繋いでいる間は上部に `RC` が出て、クリックするとその URL を開きます。`/rc off` で切ります
-  - `/sandbox`: sandbox の設定 (有効か、読み書きできない場所、通信できるドメイン) を出します。ローカルでは `/sandbox on` / `/sandbox off` で切り替え、同じセッションの続きとして起動し直します (上部の `Sandbox` と同じ。応答の途中は切り替えません)
-  - `/status`: バージョン・セッション・アカウント・モデル・MCP サーバー
-  - `/permissions`: 権限のルールの一覧 (表示だけ。変えるのは設定ファイルで)
-  - `/plan`: plan モードにします (上部に `Plan` が出ます)。`/plan off` で前のモードに戻します
-- 下部の入力欄に書いて ⌘Enter (または Send) で送信します
-- 開いた直後は、その作業ディレクトリの過去のセッションの一覧が出ます。選ぶと、それまでの会話を表示して続きから始めます (ターミナルの `claude` / `codex` で作ったセッションも選べます)。選ばずにメッセージを送れば新しいセッションになり、一覧は消えます
-- `tabSummary` が有効な時にチャットタブで付いたタブ名と要約は、セッションごとに覚えておき、一覧では題の代わりにタブ名を、その下に要約を出します (「タブ名と要約」の節)
-- 一覧の見出しの入力欄に打つと、題 (覚えておいたタブ名と要約を含む) かセッション ID (先頭から。UUID を丸ごと貼ってもよい) で絞り込めます。空白で区切ると、全ての語を含むものだけが残ります。↑ / ↓ で選び、Enter で続きを始めます。一覧に出るのは新しい 200 件 (Codex は 100 件) です。入力欄から `/resume` を送って出した時は、すぐ絞り込めるよう絞り込みの欄にフォーカスが移ります
-- 自分のメッセージとエージェントの応答は Markdown として表示します (見出し・リスト・コードブロック・表など)。`http(s)` のリンクはクリックするとブラウザで、`mailto` のリンクはメールアプリで開きます (それ以外のリンクは開きません)。画像は読み込まず、リンクとして表示します
-- ツールの実行に許可が必要な時は、Allow / Deny のボタンが表示されます
-- Claude が選択肢を示して尋ねてきた時 (AskUserQuestion) は、質問と選択肢が表示されます。選択肢を押すか自由記述欄に書いて Submit を押すと答えが送られます。1 つだけ選ぶ質問で、自由記述欄に書いた後に選択肢を押すと、書いた文字は薄く表示されて残り、送られるのは選択肢です。自由記述欄を押すと、その文字を答えに戻せます。Decline で答えずに断れます
-- 入力欄に画像をペーストするか、画像ファイル (png / jpg / jpeg / gif / webp) をウィンドウにドロップすると、画像を一時フォルダに置いて `[@/そのパス]` を入力欄のカーソル位置に挿入します (画像以外のファイルをドロップした時は、そのパスを挿入します)。エージェントはそのパスを読んで画像を見ます。リモートの接続先では手元のファイルを相手が読めないので、画像は添付されません (ドロップしたパスはそのまま挿入されます)。一時フォルダの画像は自動では消しません
-- ⌘F で会話の中を検索できます。Enter / ⇧Enter (または ⌘G / ⌘⇧G) で次 / 前の一致へ移り、Esc で閉じます。閉じているツールの入出力の中は検索しません
-- 応答の途中は Send ボタンが Stop に変わり、押すか Esc で応答を中止できます (検索バーが開いている時の Esc は、検索を閉じます)。実行中のコマンドも止まり (リモートの接続先の Codex を除く)、そのまま続けてメッセージを送れます
-- 応答の途中でも、入力欄に書いて ⌘Enter (または Queue) を押すと、その指示は列に積まれ、エージェントが待機状態になるたびに古いものから 1 つずつ送られます。列は入力欄の上に出て、送られるまで書き換えられます。`↑+` で 1 つ上の指示に連結し (1 回の指示にまとめます)、✕ で取り除きます。Stop や Restart の後は、溜まっている指示を自動では送らず (列に `held` と出ます)、Resume を押すか、入力欄から直接送ると再開します
-- ローカルの Claude では、上部に Claude Code の sandbox の状態 (`Sandbox` / `No Sandbox`) が出ます。`Sandbox` をクリックすると、その作業ディレクトリの sandbox を無効にし、同じセッションの続きとして起動し直します。書き換えるのは、Git のリポジトリのルート (リポジトリの外では作業ディレクトリ) の `.claude/settings.local.json` の `sandbox.enabled` です (Claude Code の `/sandbox` と同じ場所)。同じリポジトリの他のセッションの sandbox も無効になります。このファイルが無ければ作るので、Git で管理しないようにしてください。有効に戻すのは `/sandbox on` です
-- ローカルの Claude では、Claude in Chrome (Chrome 拡張) が使えます (`--chrome` を付けて起動します)。リモートの接続先では、相手から手元の Chrome に繋げないので使えません
-- Claude のセッションは、Move… で別の接続先 (または同じ接続先の別のディレクトリ) へ移して続けられます (下記)
-- 上部のターミナルのアイコンを押すと、チャットの右にサブターミナルが開きます (下記「サブターミナル」)
-- タブを閉じるとセッションは終了します (永続セッションを除く。下記)
+- Set the working directory in the `cwd` field at the top and the model with the select (Claude only; Codex follows the settings in `~/.codex/config.toml`), and start the session again with Start / Restart. For Claude, choosing a different model while it is running switches it on the spot
+- Typing `/` at the start of a line in the input box shows slash command candidates (including skills) (Claude). `/model sonnet`, `/compact`, `/context`, `/usage`, `/clear` and so on are handled by Claude Code if sent as is. `/resume` is handled by the chat tab and shows the list of past sessions (works with Codex too)
+- Of the commands that exist only in Claude Code's interactive screen, the chat tab performs the following itself (Claude). They can be sent even in the middle of a reply
+  - `/remote-control [name]` (`/rc`): starts Remote Control and shows a URL for continuing this session on claude.ai. While connected, `RC` appears at the top; clicking it opens that URL. `/rc off` disconnects
+  - `/sandbox`: shows the sandbox settings (whether it is enabled, places that cannot be read or written, domains it can reach). Locally, `/sandbox on` / `/sandbox off` switch it and restart as a continuation of the same session (same as `Sandbox` at the top; it does not switch in the middle of a reply)
+  - `/status`: version, session, account, model, MCP servers
+  - `/permissions`: the list of permission rules (display only; change them in the settings file)
+  - `/plan`: switches to plan mode (`Plan` appears at the top). `/plan off` goes back to the previous mode
+- Write in the input box at the bottom and send with ⌘Enter (or Send)
+- Right after opening, the list of past sessions for that working directory is shown. Choosing one shows the conversation so far and continues from there (sessions created with `claude` / `codex` in a terminal can be chosen too). Sending a message without choosing starts a new session, and the list goes away
+- Tab names and summaries given in chat tabs while `tabSummary` is enabled are remembered per session; the list shows the tab name instead of the title, with the summary below it (see "Tab names and summaries")
+- Typing in the input field at the top of the list filters by title (including remembered tab names and summaries) or session ID (from the start; pasting a whole UUID also works). Words separated by spaces leave only the entries containing all of them. Choose with ↑ / ↓ and continue with Enter. The list shows the newest 200 (100 for Codex). When the list was opened by sending `/resume` from the input box, focus moves to the filter field so you can filter right away
+- Your messages and the agent's replies are rendered as Markdown (headings, lists, code blocks, tables, etc.). Clicking an `http(s)` link opens it in the browser, and a `mailto` link in the mail app (other links are not opened). Images are not loaded; they are shown as links
+- When running a tool needs permission, Allow / Deny buttons are shown
+- When Claude asks with choices (AskUserQuestion), the question and choices are shown. Press a choice or write in the free-text field and press Submit to send the answer. For a single-choice question, if you press a choice after writing in the free-text field, the written text stays, shown faded, and the choice is what is sent. Pressing the free-text field brings that text back as the answer. Decline refuses without answering
+- Pasting an image into the input box, or dropping an image file (png / jpg / jpeg / gif / webp) on the window, puts the image in a temporary folder and inserts `[@/that path]` at the cursor in the input box (dropping a non-image file inserts its path). The agent reads that path to see the image. On a remote target the other side cannot read local files, so the image is not attached (a dropped path is inserted as is). Images in the temporary folder are not deleted automatically
+- ⌘F searches within the conversation. Enter / ⇧Enter (or ⌘G / ⌘⇧G) move to the next / previous match, and Esc closes. The inputs and outputs of collapsed tools are not searched
+- During a reply the Send button turns into Stop; press it or Esc to stop the reply (Esc while the search bar is open closes the search). Running commands stop too (except Codex on a remote target), and you can keep sending messages as is
+- Even during a reply, writing in the input box and pressing ⌘Enter (or Queue) puts the instruction in a queue, and the queued instructions are sent one at a time, oldest first, each time the agent becomes idle. The queue appears above the input box and can be edited until sent. `↑+` joins an item to the one above it (merging them into one instruction), and ✕ removes it. After Stop or Restart, queued instructions are not sent automatically (the queue shows `held`); press Resume or send directly from the input box to resume
+- For local Claude, Claude Code's sandbox state (`Sandbox` / `No Sandbox`) appears at the top. Clicking `Sandbox` disables the sandbox for that working directory and restarts as a continuation of the same session. What it rewrites is `sandbox.enabled` in `.claude/settings.local.json` at the root of the Git repository (outside a repository, the working directory) (the same place as Claude Code's `/sandbox`). The sandbox of other sessions in the same repository is disabled too. This file is created if it does not exist, so keep it out of Git. `/sandbox on` enables it again
+- Local Claude can use Claude in Chrome (the Chrome extension) (it is started with `--chrome`). On remote targets it is not available, because the other side cannot connect to your local Chrome
+- A Claude session can be moved with Move… to another target (or another directory on the same target) and continued there (see below)
+- Pressing the terminal icon at the top opens a sub-terminal to the right of the chat (see "Sub-terminal" below)
+- Closing the tab ends the session (except persistent sessions; see below)
 
-リモートの接続先では、相手のサーバーに `claude` / `codex` コマンドが入っていて、ログイン済みである必要があります。macOS の接続先に ssh で繋ぐと、認証情報 (Keychain) を読めずに `Not logged in` になることがあります。
+On remote targets, the `claude` / `codex` command must be installed on the server and logged in. Connecting to a macOS target over ssh can end up `Not logged in`, because the credentials (Keychain) cannot be read.
 
-ローカルでは、`claude` / `codex` コマンドがログインシェル (`$SHELL`) の PATH から見つかる必要があります (`.zshrc` などの対話シェル用の設定で通した PATH も使われます)。
+Locally, the `claude` / `codex` command must be found on the PATH of the login shell (`$SHELL`) (PATH set in interactive-shell settings such as `.zshrc` is used too).
 
-手元の `$SHELL` と、リモートの接続先のログインシェルは、sh 互換 (zsh / bash など) を前提にしています。fish や tcsh では、チャットタブとリモートのターミナルタブを起動できません (ローカルのターミナルタブは使えます)。
+The local `$SHELL` and the login shell of remote targets are assumed to be sh-compatible (zsh / bash, etc.). With fish or tcsh, chat tabs and remote terminal tabs cannot start (local terminal tabs work).
 
-#### セッションを別の接続先へ移す (Claude)
+#### Moving a session to another target (Claude)
 
-ノート PC で進めていた会話を、夜はサーバーで続ける、といった使い方のための機能です。逆向き (サーバー → 手元) も同じ操作です。
+For example, to continue on a server at night a conversation you had been having on a laptop. The reverse direction (server → local) works the same way.
 
-1. 移す元で、作業中の変更をコミットして push しておきます (Beckwell はソースコードを移しません)
-2. 移す先に同じリポジトリを clone し、同じブランチを pull しておきます
-3. チャットタブの上部の Move… を押し、移す先の接続先と、clone したディレクトリ (空なら接続先の `workingDirectory`) を選んで Move を押します
+1. On the source, commit and push your work in progress (Beckwell does not move source code)
+2. On the destination, clone the same repository and pull the same branch
+3. Press Move… at the top of the chat tab, choose the destination target and the cloned directory (if empty, the target's `workingDirectory`), and press Move
 
-Claude Code が残したセッションの記録 (`~/.claude/projects/<ディレクトリ>/<セッション ID>.jsonl`) を移す先の同じ場所へ写し、そのタブを移す先で続きから始めるタブに入れ替えます。移す元の記録は消しません。移す先に同じセッションの記録が既にあれば (行って戻ってきた時)、上書きする前に `.jsonl.bak` に残します。
+The session record Claude Code left (`~/.claude/projects/<directory>/<session ID>.jsonl`) is copied to the same place on the destination, and the tab is replaced with a tab that continues on the destination. The record on the source is not deleted. If the destination already has a record of the same session (when you went there and came back), it is kept as `.jsonl.bak` before being overwritten.
 
-移した後の会話には、両側の git の状態を比べた結果が出ます。未コミットの変更・push していないコミット・HEAD の違いがあれば赤字で知らせるので、揃えてから続けてください。入力欄には「別の場所から移してきたので、それまでの会話のパスは古い場所のもの」という下書きが入るので、そのまま送るとエージェントが混乱しにくくなります。移す前に書きかけていた文と、まだ送っていない列の指示も、その下に入ります。
+After the move, the conversation shows the result of comparing the git state on both sides. Uncommitted changes, unpushed commits and a different HEAD are reported in red, so bring them in line before continuing. The input box gets a draft saying "this was moved from another place, so the paths in the conversation so far are from the old place"; sending it as is makes the agent less likely to get confused. The text you were writing before the move, and the queued instructions not sent yet, go below it.
 
-移すのは会話の記録だけです。サブエージェントの記録など、セッションのディレクトリ (`<セッション ID>/`) の中身は移しません。
+Only the conversation record is moved. The contents of the session directory (`<session ID>/`), such as subagent records, are not moved.
 
-#### 永続セッション (SSH の接続先の Claude)
+#### Persistent sessions (Claude on an SSH target)
 
-新規タブの画面で Session に Persistent を選ぶと、接続先で claude を ssh のセッションから切り離して起動します。回線が切れても、タブを閉じても、アプリを終了しても、claude は接続先で動き続けます。
+Choosing Persistent for Session on the new tab screen starts claude on the target detached from the ssh session. claude keeps running on the target even if the connection drops, the tab is closed or the app quits.
 
-- 回線が切れると、タブに Reconnect が出ます。押すと、それまでの出力を再生して画面を作り直し、続きから使えます。切れている間に届いた権限確認や質問には、繋ぎ直してから答えられます (claude はそれまで待っています)
-- 同じ接続先に Persistent のタブを開くと、会話を始める前の画面に、動いているほかの永続セッションの一覧が出ます。選ぶとそのセッションに繋ぎます (閉じたタブの続きや、別の Mac から始めたセッション)。✕ で終わらせられます
-- 1 つのセッションに後から別のタブが繋ぐと、先に繋いでいたタブは切れます
-- 送っている途中で回線が切れたメッセージは、claude に届きません (繋ぎ直してから送り直してください)
-- 終わらせるのは End、一覧の ✕、繋いでいる間の Restart です。一覧から別のセッションを選んだ時や、/resume で過去の会話を選んだ時は、それまでのセッションを、使われていれば接続先に残し (一覧から繋ぎ直せます)、誰も使っていなければ終わらせます。タブを閉じた時は、そのタブで新しく始めてまだ誰も何も送っていないセッションだけを終わらせます。終わらせられなかった時は、新しく始めずにそのセッションを残します。永続セッションがある間は、cwd 欄で Enter を押しても起動し直しません
-- 接続先の `~/.beckwell/sessions/<ID>/` に、claude の出力と送った内容を残します (セッションを終わらせると消します)。長いセッションほど大きくなり、繋ぎ直す時の再生にも時間がかかります
-- 接続先には sh 互換のログインシェルと、`mkfifo` / `tail` / `awk` が要ります。`systemd-logind` が `KillUserProcesses=yes` の Linux では、ログアウトで claude も止まります
+- When the connection drops, the tab shows Reconnect. Pressing it replays the output so far to rebuild the screen, and you can continue. Permission requests and questions that arrived while disconnected can be answered after reconnecting (claude waits until then)
+- When you open a Persistent tab on the same target, the screen before the conversation starts lists the other persistent sessions running there. Choosing one connects to that session (the continuation of a closed tab, or a session started from another Mac). ✕ ends it
+- When another tab later connects to the same session, the tab that was connected first is disconnected
+- A message whose connection dropped while it was being sent does not reach claude (send it again after reconnecting)
+- A session is ended by End, ✕ in the list, or Restart while connected. When you choose another session from the list, or a past conversation with /resume, the current session is left on the target if it has been used (you can reconnect from the list), and ended if nobody has used it. Closing a tab ends only a session newly started in that tab that nobody has sent anything to yet. If the session could not be ended, a new one is not started and that session is kept. While there is a persistent session, pressing Enter in the cwd field does not restart
+- claude's output and what was sent are kept on the target in `~/.beckwell/sessions/<ID>/` (deleted when the session is ended). The longer the session, the larger it gets, and the longer the replay takes when reconnecting
+- The target needs an sh-compatible login shell and `mkfifo` / `tail` / `awk`. On Linux where `systemd-logind` has `KillUserProcesses=yes`, logging out stops claude too
 
-### ターミナルタブ
+### Terminal tab
 
-1. 上部にターミナル、下部に入力エリアが表示されます
-2. 入力エリアにテキストを入力し、Command + Enter (macOS) または Ctrl + Enter (Windows/Linux) で送信します
-3. 送信内容はターミナルに送られ、入力エリアはクリアされます
-4. ターミナル上の URL は Cmd + クリックでブラウザで開きます
+1. The terminal is shown at the top and the input area at the bottom
+2. Type text in the input area and send it with Command + Enter (macOS) or Ctrl + Enter (Windows/Linux)
+3. The text is sent to the terminal and the input area is cleared
+4. Cmd + click opens a URL in the terminal in the browser
 
-Agent に Claude / Codex を選ぶと、そのコマンドを実行します (リモートでは、終了するとシェルに戻ります)。Shell を選ぶと素のシェルのままで、ローカルでは `startupCommand` を実行します。リモートでは、どの場合も接続先の `workingDirectory` で開きます。
+Choosing Claude / Codex as the Agent runs that command (on remote targets, you are back in the shell when it exits). Choosing Shell leaves a plain shell, and locally runs `startupCommand`. On remote targets it always opens in the target's `workingDirectory`.
 
-シェルを終了 (`exit`) するとそのタブが閉じます。
+Exiting the shell (`exit`) closes the tab.
 
-### サブターミナル
+### Sub-terminal
 
-チャットタブとターミナルタブの右に、もう 1 つのターミナルを開けます。チャットタブはヘッダーのアイコン、ターミナルタブは右上に重なった半透明のアイコンで開きます。
+You can open another terminal to the right of chat tabs and terminal tabs. In a chat tab, use the icon in the header; in a terminal tab, the semi-transparent icon overlaid at the top right.
 
-- タブと同じ接続先・作業ディレクトリのシェルです (`startupCommand` は実行しません)。ターミナルタブでは、ローカルならそのシェルが今いるディレクトリで開きます
-- 開いているかはタブごとで、新しいタブでは閉じています。境をドラッグすると幅を変えられます
-- 画面の右 (足りなければ左) に空きがあれば、ウィンドウを今の幅の半分 (最低 400px) 広げます。空きが無い時と、ほかのタブのために既に広げている時は、広げずに今の中身を 2:1 に分けます
-- ✕ (チャットタブはヘッダーのアイコンでも) で閉じると、ウィンドウを広げたタブなら元の幅に戻します (広げた後に大きさを変えていれば戻しません)
-- サブターミナルの中で ⌘F を押すと、スクロールバックを含めて検索できます。Enter / ⇧Enter (または ⌘G / ⌘⇧G) で次 / 前の一致へ移り、Esc で閉じます。開く時にターミナルで 1 行を選んでいれば、それを検索語にします
+- It is a shell on the same target and working directory as the tab (`startupCommand` is not run). In a local terminal tab, it opens in the directory that shell is currently in
+- Whether it is open is per tab; new tabs have it closed. Drag the divider to change its width
+- If there is free space to the right of the window on the screen (or the left, if not enough), the window is widened by half its current width (at least 400px). When there is no space, or the window is already widened for another tab, it splits the current content 2:1 without widening
+- Closing it with ✕ (or, in a chat tab, the icon in the header) restores the original width if this tab widened the window (not if you resized the window after it was widened)
+- Pressing ⌘F in the sub-terminal searches it, including the scrollback. Enter / ⇧Enter (or ⌘G / ⌘⇧G) move to the next / previous match, and Esc closes. If one line is selected in the terminal when you open the search bar, that becomes the search term
 
-### コマンドライン
+### Command line
 
-メニューの Beckwell → Install beckwell CLI で、`/usr/local/bin/beckwell` にアプリの実行ファイルへの symlink を作ります (書き込めない時は管理者のパスワードを尋ねます)。`.app` を移動したら、もう一度インストールしてください。
+Beckwell → Install beckwell CLI in the menu creates a symlink to the app's executable at `/usr/local/bin/beckwell` (asks for an administrator password if it cannot write there). If you move the `.app`, install it again.
 
 ```bash
-beckwell .                                 # 現在のディレクトリで新しいタブを開く
-beckwell ~/workspace/my-project            # 指定したディレクトリで開く
-beckwell                                   # ウィンドウを前面に出すだけ
-beckwell -p "この PR をレビューして"          # 新しいタブを開き、入力欄にメッセージを入れる
-git diff | beckwell                        # 標準入力の内容をメッセージにする
-beckwell --submit -p "依存ライブラリを更新して" ~/workspace/my-project  # 送信まで行う
-beckwell --submit ~/workspace/my-project < prompt.md                  # 標準入力の内容を送信する
-beckwell -t --title "日報" --summary "毎朝の日報を作る" ~/workspace/my-project  # タブの名前と要約を指定する
-beckwell -t --target amedeo --agent codex  # 入力欄が空の新しいタブを開く
+beckwell .                                 # Open a new tab in the current directory
+beckwell ~/workspace/my-project            # Open in the given directory
+beckwell                                   # Just bring the window to the front
+beckwell -p "Review this PR"                # Open a new tab with the message in the input box
+git diff | beckwell                        # Use standard input as the message
+beckwell --submit -p "Update the dependencies" ~/workspace/my-project  # Send it too
+beckwell --submit ~/workspace/my-project < prompt.md                  # Send the contents of standard input
+beckwell -t --title "Daily report" --summary "Write the daily report" ~/workspace/my-project  # Set the tab's name and summary
+beckwell -t --target amedeo --agent codex  # Open a new tab with an empty input box
 beckwell -p "ls -la" --mode terminal --agent shell
 ```
 
-| オプション | 内容 |
+| Option | Description |
 |---|---|
-| `-p`, `--preset-message <TEXT>` | 新しいタブを開き、入力欄に TEXT を入れる (`--submit` が無ければ送信はしない) |
-| `-s`, `--submit` | メッセージ (`-p` か標準入力) を、エージェントの準備ができ次第送信する。チャットの画面だけ |
-| `-t`, `--new-tab` | 入力欄が空の新しいタブを開く |
-| `--target <NAME>` | 接続先 (既定は `local`) |
-| `--mode <chat\|terminal>` | 画面 (既定は `chat`) |
-| `--agent <claude\|codex\|opencode\|shell>` | 起動するもの (既定は `claude`) |
-| `--title <TEXT>` | タブの名前。タブをダブルクリックして付けた名前と同じ扱いで、自動の名前に置き換わりません |
-| `--summary <TEXT>` | タブの要約。自動の要約 (`tabSummary`) に置き換わらず、タブを閉じるまで残ります |
-| `--notify` | タブを開く時に OS の通知を出す。題は `--title`、本文は `--summary` |
+| `-p`, `--preset-message <TEXT>` | Open a new tab and put TEXT in the input box (not sent unless `--submit` is given) |
+| `-s`, `--submit` | Send the message (`-p` or standard input) as soon as the agent is ready. Chat screen only |
+| `-t`, `--new-tab` | Open a new tab with an empty input box |
+| `--target <NAME>` | Target (default `local`) |
+| `--mode <chat\|terminal>` | Screen (default `chat`) |
+| `--agent <claude\|codex\|opencode\|shell>` | What to start (default `claude`) |
+| `--title <TEXT>` | The tab's name. Treated the same as a name given by double-clicking the tab, and not replaced by the automatic name |
+| `--summary <TEXT>` | The tab's summary. Not replaced by the automatic summary (`tabSummary`), and stays until the tab is closed |
+| `--notify` | Show an OS notification when opening the tab. The title is `--title`, the body `--summary` |
+| `--license` | Prints Beckwell's license and the third-party notices to stdout and exits (does not start or contact the app). The Windows release build is a GUI-subsystem program and shows nothing in a console, so redirect it there: `beckwell.exe --license > licenses.txt` |
 
-- `DIRECTORY` を指定すると、そのディレクトリを cwd にした新しいタブを開きます (`-t` は要りません)。ローカルの相対パスは CLI を実行したディレクトリから解決するため、`beckwell .` は `beckwell "${PWD}"` と同じです。`-t` が無ければ、標準入力のメッセージと組み合わせられます (`git diff | beckwell .`)。ローカルのチャット・ターミナル両方で使えます。リモートの接続先にはフォルダ引数を指定できません。接続先の `workingDirectory` を設定してください
-- `-p` も `-t` も無い時、標準入力がパイプかファイルなら、その内容をメッセージにします。端末からの入力は読みません
-- `--target` / `--mode` / `--agent` / `--title` / `--summary` / `--notify` は、新しいタブを開く時だけ使います (`-p` / `-t` / `DIRECTORY` / 標準入力のどれも無ければ、警告を出して無視します)
-- `--title` と `--summary` は 1 行にまとめ (改行は空白になります)、名前は 100 文字、要約は 500 文字で切ります。空白だけの値は指定なしとして扱います。チャット・ターミナルのどちらのタブにも付けられます
-- 指定した名前は、タブをダブルクリックして変える・外すことができます。指定した要約を画面から変える・外す手段はありません。要約は、要約バー (`tabSummary` が有効で `display: bar` の時) か、タブにマウスを乗せた時の説明に出ます。チャットタブでは、過去のセッションの一覧にも名前と要約が出ます
-- 接続先が `targets` に無い時や、その接続先で使えないエージェントを指定した時は、エラーを表示して終了します
-- アプリが起動していなければ、起動時のタブの代わりに指定したタブを開きます
-- メッセージ・名前・要約は、合わせて 1MB 程度までです
+- Giving `DIRECTORY` opens a new tab with that directory as cwd (`-t` is not needed). Local relative paths are resolved from the directory where the CLI was run, so `beckwell .` is the same as `beckwell "${PWD}"`. Without `-t`, it can be combined with a message from standard input (`git diff | beckwell .`). Works for both local chats and terminals. A folder argument cannot be given for a remote target; set the target's `workingDirectory` instead
+- When neither `-p` nor `-t` is given and standard input is a pipe or a file, its contents become the message. Input from a terminal is not read
+- `--target` / `--mode` / `--agent` / `--title` / `--summary` / `--notify` are used only when opening a new tab (if none of `-p` / `-t` / `DIRECTORY` / standard input is given, they are ignored with a warning)
+- `--title` and `--summary` are joined into one line (newlines become spaces), and the name is cut at 100 characters and the summary at 500. A value of only whitespace is treated as not given. They can be set on both chat and terminal tabs
+- A given name can be changed or removed by double-clicking the tab. There is no way to change or remove a given summary from the screen. The summary appears in the summary bar (when `tabSummary` is enabled with `display: bar`) or in the tooltip when hovering over the tab. For chat tabs, the name and summary also appear in the list of past sessions
+- If the target is not in `targets`, or the agent given cannot be used on that target, it shows an error and exits
+- If the app is not running, it opens the given tab instead of the startup tab
+- The message, name and summary together can be up to about 1MB
 
-- `--notify` の通知は、Beckwell が前面にいても出ます。`--title` が無ければ題は `Beckwell`、`--summary` が無ければ本文はエージェントと接続先とディレクトリです。メッセージの中身は通知に出しません。macOS では、最初の 1 回に OS が通知の許可を尋ねます。許可するまで通知は出ず、コマンドの終了コードにも表れません (システム設定 → 通知 → Beckwell で変えられます。集中モードの間もバナーは出ません)
+- The `--notify` notification appears even when Beckwell is in front. Without `--title` the title is `Beckwell`, and without `--summary` the body is the agent, target and directory. The message contents are not shown in the notification. On macOS, the OS asks for notification permission the first time. Until it is allowed, no notification appears, and the command's exit code does not show this either (change it in System Settings → Notifications → Beckwell; banners do not appear during a Focus mode either)
 
-#### cron から作業を始めさせる
+#### Starting work from cron
 
-`--submit` を付けると、タブを開いて最初のメッセージを送るところまで自動で行います。権限の確認や質問が届いたタブには `!` が付くので、画面で答えます。
+With `--submit`, it opens the tab and sends the first message automatically. A tab that receives a permission request or a question gets a `!`, so answer it on screen.
 
 ```
 0 9 * * 1-5 /usr/local/bin/beckwell --submit --notify --agent claude --title "Daily report" /Users/me/workspace/my-project < /Users/me/prompts/daily.md
 ```
 
-- `--title` / `--summary` を付けておくと、何のために開かれたタブかが、タブバーの名前と要約で分かります
-- `--notify` を付けると、Beckwell が要求を受け取ったことを OS の通知で知らせます。知らせるのはその時だけで、エージェントを起動できたか、作業の終わり、権限の確認は知らせません。バナーは数秒で消えるので、席を外すことが多いなら、システム設定で Beckwell の通知を消えずに残るスタイルに変えてください
-- アプリを更新した後は、起動し直してください。古い版が動いたままだと、新しいオプションを付けた要求は、終了コード 0 のまま捨てられます
-- cron の PATH には `/usr/local/bin` が無いので、フルパスで書きます。crontab の中の `%` は改行として扱われるので、長いプロンプトはファイルから渡してください
-- アプリを画面に出すので、Mac にログインしている必要があります。実行のたびに新しいタブを開き、ウィンドウが前面に出ます
-- メッセージが空の時は、タブを開かずに終了コード 2 で終わります。成功 (終了コード 0) はアプリに渡したことだけを表し、エージェントの作業の結果は分かりません
-- エージェントを起動できなかった時は、メッセージが入力欄の上の列に残ります。Start の後に Resume を押すと送信します
+- With `--title` / `--summary`, the name and summary in the tab bar tell you what the tab was opened for
+- With `--notify`, an OS notification tells you that Beckwell received the request. It notifies only then; it does not tell you whether the agent could start, when the work finishes, or about permission requests. Banners disappear after a few seconds, so if you are often away from the desk, change Beckwell's notifications in System Settings to a style that stays until dismissed
+- After updating the app, relaunch it. If the old version is still running, requests with new options are discarded while the exit code is still 0
+- cron's PATH does not include `/usr/local/bin`, so write the full path. `%` in a crontab is treated as a newline, so pass long prompts from a file
+- It puts the app on screen, so you need to be logged in to the Mac. Each run opens a new tab and brings the window to the front
+- When the message is empty, it exits with exit code 2 without opening a tab. Success (exit code 0) only means it was handed to the app; it says nothing about the result of the agent's work
+- When the agent could not be started, the message stays in the queue above the input box. Press Resume after Start to send it
 
-#### エージェント用のスキル
+#### Skill for agents
 
-このコマンドラインの使い方を AI エージェントに教えるスキル (`skills/beckwell/SKILL.md`) を同梱しています。エージェントが、作業を別のタブに任せる時や、利用者に見せるタブを開く時に使います。
+A skill that teaches AI agents how to use this command line (`skills/beckwell/SKILL.md`) is included. Agents use it to hand work off to another tab, or to open a tab to show the user.
 
 ```bash
-npx skills add ytyng/beckwell --skill beckwell      # ./<agent>/skills へ (このプロジェクト)
-npx skills add ytyng/beckwell --skill beckwell -g   # ~/<agent>/skills へ (全プロジェクト)
+npx skills add ytyng/beckwell --skill beckwell      # into ./<agent>/skills (this project)
+npx skills add ytyng/beckwell --skill beckwell -g   # into ~/<agent>/skills (all projects)
 ```
 
-### 落ちた時
+### Quitting (macOS)
 
-落ちた理由を、macOS では `~/Library/Logs/Beckwell/`、Windows では `%LOCALAPPDATA%\beckwell\logs\` に残す。不具合を報告する時は、クラッシュレポートと一緒に送ってほしい。
+Command+Q asks before quitting ("Quit Beckwell?" as a sheet on the window), because every tab closes with the app
+(chat agents and terminal sessions stop; persistent SSH sessions keep running on the server). Press Quit (the
+default button, so Return works too) or Command+Q again to quit. Choosing Quit Beckwell in the app menu
+with the mouse, the Dock's Quit, logging out and shutting down quit without asking.
 
-- `panic.log`: Rust の panic のメッセージとバックトレース
-- `exceptions.log` (macOS だけ): AppKit がイベントの処理中に投げた Objective-C の例外。アプリは落ちずに続くが、記録は残る
+### When it crashes
 
-## 設定
+Why it crashed is recorded in `~/Library/Logs/Beckwell/` on macOS and `%LOCALAPPDATA%\beckwell\logs\` on Windows. When reporting a bug, please send these along with the crash report.
 
-以下の場所に設定ファイルを配置できます:
+- `panic.log`: the message and backtrace of a Rust panic
+- `exceptions.log` (macOS only): Objective-C exceptions thrown by AppKit while handling events. The app keeps running without crashing, but a record is kept
+
+## Configuration
+
+You can put a configuration file at:
 
 ```
 ${HOME}/.config/beckwell/config.yaml
 ```
 
-### Settings 画面
+### Settings screen
 
-アプリのメニューの **Settings…** (Cmd+,) で、このファイルをフォームで編集できます。接続先 (`targets`) の追加・編集、起動時のタブ、区画の分割 (`panes`。保存するとすぐ反映)、タブ名と要約 (`tabSummary`)、`config_override_command` を扱います。
+**Settings…** (Cmd+,) in the app menu edits this file with a form. It covers adding and editing targets (`targets`), the startup tab, split panes (`panes`; applied as soon as it is saved), tab names and summaries (`tabSummary`), and `config_override_command`.
 
-- API キー (`tabSummary.apiKey`) は画面に出ません。「1Password から取得 (推奨)」を選ぶと、1Password に保存する YAML と `config_override_command` に書く `op read "op://<vault>/<item>/<field>"` の例をコピーできます。「直接入力」は config.yaml に平文で書きます
-- `config_override_command` が与える値は「Overridden by 1Password」と出て編集できず、config.yaml に書き戻されることもありません。**Test** はコマンドを実行して、上書きする値の数だけを出します
-- 保存はファイルを書き直すので、コメントは消えます (コメントがあれば保存の前に一度確認し、最初の上書きの前のファイルを `config.yaml.bak` に残します)。コメントを残したい時は **Open config file** でエディタで開いてください
-- 保存の前に設定全体を検証し、接続先の書き間違い等があれば保存しません
+- The API key (`tabSummary.apiKey`) is not shown on screen. Choosing "Get it from 1Password (recommended) — see below" lets you copy an example of the YAML to store in 1Password and the `op read "op://<vault>/<item>/<field>"` to write in `config_override_command`. "Enter it here (stored as plain text in config.yaml)" writes it to config.yaml in plain text
+- Values provided by `config_override_command` show "Overridden by 1Password", cannot be edited, and are never written back to config.yaml. **Test** runs the command and shows only the number of values it overrides
+- Saving rewrites the file, so comments are lost (if there are comments, it asks once before saving, and keeps the file from before the first overwrite as `config.yaml.bak`). To keep comments, open the file in an editor with **Open config file**
+- The whole configuration is validated before saving, and it is not saved if there is a mistake such as a mistyped target
 
-### 秘密を config.yaml に書かない (config_override_command)
+### Keeping secrets out of config.yaml (config_override_command)
 
 ```yaml
 config_override_command: op read "op://development/beckwell/config-yaml"
 ```
 
-コマンドの標準出力 (YAML) を config.yaml に重ねて読みます (取得した側が優先。マッピングは中まで混ぜ、それ以外は丸ごと置き換え)。シェルを介さないので、パイプ・リダイレクト・変数展開は使えません。60 秒でタイムアウトします。結果は config.yaml が変わるまで覚えておくので、1Password の認証は最初の 1 回だけです。取得に失敗した時は config.yaml だけで動きます。
+The command's standard output (YAML) is layered over config.yaml (the fetched side wins; mappings are merged all the way in, anything else is replaced as a whole). It does not go through a shell, so pipes, redirects and variable expansion cannot be used. It times out after 60 seconds. The result is remembered until config.yaml changes, so 1Password authentication happens only the first time. When fetching fails, it runs with config.yaml alone.
 
-### 設定例
+### Example configuration
 
 ```yaml
-# ローカルのシェルのターミナルタブを開いた時に自動実行するコマンド
+# Command run automatically when a local shell terminal tab is opened
 startupCommand: echo "Hello, Beckwell!"
 
-# ローカルのチャットタブで claude を起動するディレクトリ
+# Directory where local chat tabs start claude
 workingDirectory: ~/workspace/my-project
 
-# 終了時に開いていたタブを次の起動で開き直す (省略時は true)
+# Reopen the tabs that were open at quit on the next launch (default true)
 restoreTabs: true
 
-# 起動時に開くタブ (省略時はローカルの Claude のチャット。開き直すタブが無い時だけ)
+# Tab opened at startup (default: a local Claude chat; only when there are no tabs to reopen)
 startupTab:
-  target: local    # 省略時は local
+  target: local    # default local
   mode: chat       # chat / terminal
-  agent: claude    # claude / codex / shell (shell は terminal のみ)
+  agent: claude    # claude / codex / shell (shell is terminal only)
 
-# ローカル以外の接続先
+# Targets other than local
 targets:
-  # SSH のサーバー
+  # An SSH server
   - name: my-server
-    ssh: user@my-server.example.com   # ssh に渡す接続先 (~/.ssh/config の Host でもよい)
-    workingDirectory: ~/workspace     # 任意
-    skipPermissions: true             # 任意。権限確認を飛ばして起動する
-    forwardAgent: true                # 任意。ssh のエージェントフォワーディング (既定は無効)
-    avatar: ~/Pictures/my-server.png  # 任意。タブと会話の先頭に出すアイコン (http(s) の URL も可)
-    opBridge:                         # 任意。op-bridge の逆トンネル (接続先から Mac の 1Password を読む)
-      remoteHome: /home/user          # 接続先のホームディレクトリ (絶対パス)
-      host: my-server                 # 任意。Mac 側のソケット名。省略時は name
+    ssh: user@my-server.example.com   # Destination passed to ssh (a Host in ~/.ssh/config works too)
+    workingDirectory: ~/workspace     # Optional
+    skipPermissions: true             # Optional. Start without permission prompts
+    forwardAgent: true                # Optional. ssh agent forwarding (disabled by default)
+    avatar: ~/Pictures/my-server.png  # Optional. Icon shown in the tab and at the top of the conversation (an http(s) URL works too)
+    opBridge:                         # Optional. op-bridge reverse tunnel (read the Mac's 1Password from the target)
+      remoteHome: /home/user          # Home directory on the target (absolute path)
+      host: my-server                 # Optional. Socket name on the Mac side. Defaults to name
 
-  # Kubernetes の deployment (pod は kubectl が選ぶ)
+  # A Kubernetes deployment (kubectl picks the pod)
   - name: my-pod
     kubernetes:
-      kubeconfig: ~/.kube/config-my-cluster   # 任意
-      context: my-context                     # 任意
-      namespace: my-namespace                 # 任意
+      kubeconfig: ~/.kube/config-my-cluster   # Optional
+      context: my-context                     # Optional
+      namespace: my-namespace                 # Optional
       deployment: my-deployment
-      container: main                         # 任意
-    workingDirectory: /workspace              # 任意
-    agents: [claude]                          # 任意。codex が入っていない接続先では claude だけにする
+      container: main                         # Optional
+    workingDirectory: /workspace              # Optional
+    agents: [claude]                          # Optional. Only claude on a target without codex
 
-# タブ名と要約の自動生成 (既定は無効)
+# Automatic tab names and summaries (disabled by default)
 tabSummary:
   enabled: true
   provider: claude-code   # claude-code / codex / fm / openai / anthropic
-  display: tooltip        # tooltip (タブにマウスを乗せた時) / bar (タブバーの下の欄。3 行まで)
-  model: ""               # 空なら provider ごとの既定
-  command: ""             # claude-code / codex / fm で起動するコマンド。空なら claude / codex / fm
-  apiKey: ""              # openai / anthropic の API キー。空なら OPENAI_API_KEY / ANTHROPIC_API_KEY
-  intervalSeconds: 120    # 同じタブを作り直す最短の間隔 (15 秒以上)
+  display: tooltip        # tooltip (when hovering over the tab) / bar (strip below the tab bar, up to 3 lines)
+  model: ""               # Empty means the per-provider default
+  command: ""             # Command started for claude-code / codex / fm. Empty means claude / codex / fm
+  apiKey: ""              # API key for openai / anthropic. Empty means OPENAI_API_KEY / ANTHROPIC_API_KEY
+  intervalSeconds: 120    # Minimum interval between regenerations for the same tab (15 seconds or more)
 ```
 
-### 利用可能な設定項目
+### Available settings
 
-- `startupCommand`: ローカルのシェルのターミナルタブを開いた時に、自動的にシェルで実行されるコマンド (オプション)
-- `workingDirectory`: ローカルのチャットタブの `cwd` 欄が空の時に使う作業ディレクトリ (オプション)。未指定ならホームディレクトリ
-- `restoreTabs`: 終了時に開いていたタブを次の起動で開き直す (オプション。既定は `true`)。状態は `tabs.json` (設定ファイルと同じディレクトリ) に置きます。`false` にすると書きもしません。「タブの復元」の節
-- `startupTab`: 起動時に開くタブ (オプション)。開き直すタブが無い時 (初回の起動、タブを全部閉じて終了した時、`restoreTabs: false`) に開きます。`targets` に無い接続先を書いた時は `local` で開きます
-- `targets`: ローカル以外の接続先の一覧 (オプション)
-  - `name`: 新規タブの画面に出る名前。`local` は使えません
-  - `ssh` か `kubernetes` のどちらか一方を書きます
-  - `workingDirectory`: その接続先での作業ディレクトリ (オプション)。未指定なら、接続した時のディレクトリ
-  - `agents`: その接続先で使えるエージェント (オプション)。`claude` / `codex` / `opencode` のうち使えるものを並べます。未指定なら全て。ここに無いものは、新規タブの画面で選べません (Terminal の Shell は、この設定にかかわらず選べます)
-  - `skipPermissions`: `true` にすると、その接続先ではエージェントが権限確認なしで動きます (オプション。既定は `false`)。Claude は `--dangerously-skip-permissions`、Codex は承認なし・サンドボックスなし (Terminal は `--dangerously-bypass-approvals-and-sandbox`、Chat は `approval_policy=never` と `sandbox_mode=danger-full-access`) で起動します。新規タブの画面では、Agent のボタンに `Yolo` の印が付きます。Chat の Claude では、利用者への質問 (AskUserQuestion) は引き続き画面に出ます。Claude Code は root では `--dangerously-skip-permissions` を拒否するので、root で動くコンテナでは環境変数 `IS_SANDBOX=1` を設定してください
-  - `forwardAgent`: `true` にすると、ssh にエージェントフォワーディング (`-A`) をさせます (オプション。`ssh` の接続先だけ)。既定は `false` で、`-a` を渡して無効にします (`~/.ssh/config` の `ForwardAgent yes` も効きません)
-  - `opBridge`: [op-bridge](https://github.com/ytyng/1password-bridge) の逆トンネルを張ります (オプション。`ssh` の接続先だけ)。ターミナルタブとチャットタブのエージェントの ssh に `-o ControlPath=none -R <remoteHome>/.op-bridge/beckwell-<一意な名前>.sock:~/.op-bridge/<host>.sock` を足し、接続先の `op read` / `op run` が Mac の 1Password に読み取りを頼めるようにします。Mac で `op-bridge daemon` が動いていない (`~/.op-bridge/<host>.sock` が無い) 時は足しません。`remoteHome` は接続先のホームディレクトリの絶対パス (`:` `\` 空白は使えません)、`host` は Mac 側のソケット名と承認ダイアログに出る名前 (省略時は `name`)。接続先では先に `op-bridge setup-remote` を実行して `~/.op-bridge` を作っておきます
-  - `avatar`: その接続先のアバター (オプション)。`http://` / `https://` の URL か、手元の画像ファイルのパス (絶対パスか `~/`。png / jpg / gif / webp、2MB まで)。指定すると、タブでは接続先の名前の代わりにアバターを出し (名前はマウスを乗せると出ます)、チャットタブでは会話の先頭にも出します。読み込めない時は名前の表示に戻ります。URL の画像は、タブを開くたびにその URL から読み込みます
+- `startupCommand`: a command run automatically in the shell when a local shell terminal tab is opened (optional)
+- `workingDirectory`: the working directory used when a local chat tab's `cwd` field is empty (optional). If not given, the home directory
+- `restoreTabs`: reopen the tabs that were open at quit on the next launch (optional; default `true`). The state is kept in `tabs.json` (the same directory as the configuration file). With `false`, it is not even written. See "Tab restore"
+- `startupTab`: the tab opened at startup (optional). Opened when there are no tabs to reopen (first launch, quitting after closing all tabs, `restoreTabs: false`). A target that is not in `targets` opens as `local`
+- `targets`: the list of targets other than local (optional)
+  - `name`: the name shown on the new tab screen. `local` cannot be used
+  - Write exactly one of `ssh` or `kubernetes`
+  - `workingDirectory`: the working directory on that target (optional). If not given, the directory you land in when connecting
+  - `agents`: the agents available on that target (optional). List the ones available among `claude` / `codex` / `opencode`. If not given, all. Those not listed cannot be chosen on the new tab screen (Terminal's Shell can be chosen regardless of this setting)
+  - `skipPermissions`: with `true`, agents run on that target without permission prompts (optional; default `false`). Claude starts with `--dangerously-skip-permissions`, and Codex with no approvals and no sandbox (Terminal uses `--dangerously-bypass-approvals-and-sandbox`, Chat uses `approval_policy=never` and `sandbox_mode=danger-full-access`). On the new tab screen, the Agent buttons get a `Yolo` mark. For Claude in Chat, questions to the user (AskUserQuestion) still appear on screen. Claude Code refuses `--dangerously-skip-permissions` as root, so in a container that runs as root, set the environment variable `IS_SANDBOX=1`
+  - `forwardAgent`: with `true`, ssh does agent forwarding (`-A`) (optional; `ssh` targets only). Default `false`, which passes `-a` to disable it (`ForwardAgent yes` in `~/.ssh/config` has no effect either)
+  - `opBridge`: sets up an [op-bridge](https://github.com/ytyng/1password-bridge) reverse tunnel (optional; `ssh` targets only). Adds `-o ControlPath=none -R <remoteHome>/.op-bridge/beckwell-<unique name>.sock:~/.op-bridge/<host>.sock` to the ssh of terminal tabs and of chat tab agents, so that `op read` / `op run` on the target can ask the Mac's 1Password for reads. Not added when `op-bridge daemon` is not running on the Mac (no `~/.op-bridge/<host>.sock`). `remoteHome` is the absolute path of the home directory on the target (`:`, `\` and spaces cannot be used), and `host` is the socket name on the Mac side and the name shown in the approval dialog (defaults to `name`). On the target, run `op-bridge setup-remote` first to create `~/.op-bridge`
+  - `avatar`: the target's avatar (optional). An `http://` / `https://` URL, or the path of a local image file (an absolute path or `~/`; png / jpg / gif / webp, up to 2MB). When given, the tab shows the avatar instead of the target's name (the name appears on hover), and chat tabs also show it at the top of the conversation. If it cannot be loaded, the name is shown instead. A URL image is loaded from that URL each time a tab is opened
 
-- `tabSummary`: タブ名と要約の自動生成 (オプション。既定は無効)。下の「タブ名と要約」を参照
-- `panes`: 区画の分割 (オプション)。「区画の分割」の節
-  - `columnBreakpoints`: 幅がこれを超えるたびに列を 1 つ足す (既定 `[1100]`)。0 より大きい整数を昇順で 3 つまで。`[]` なら左右には分けません
-  - `rowBreakpoints`: 高さがこれを超えるたびに行を 1 つ足す (既定 `[]`)。決まりは `columnBreakpoints` と同じ
+- `tabSummary`: automatic tab names and summaries (optional; disabled by default). See "Tab names and summaries" below
+- `panes`: split panes (optional). See "Split panes"
+  - `columnBreakpoints`: add a column each time the width goes past one of these (default `[1100]`). Up to 3 ascending whole numbers greater than 0. `[]` never splits side by side
+  - `rowBreakpoints`: add a row each time the height goes past one of these (default `[]`). The same rules as `columnBreakpoints`
 
-### タブ名と要約
+### Tab names and summaries
 
-`tabSummary.enabled: true` にすると、中身の変わったタブの最近の部分を LLM に渡し、タブ名と要約を付けます。画面の中身を外へ送る機能なので、既定は無効です。
+With `tabSummary.enabled: true`, the recent part of a tab whose contents changed is passed to an LLM, which gives the tab a name and a summary. This feature sends screen contents out, so it is disabled by default.
 
-| `provider` | 使うもの | 既定のモデル |
+| `provider` | What it uses | Default model |
 |---|---|---|
-| `claude-code` | Claude Code の CLI (`claude -p`)。Claude のサブスクリプションで動きます | `haiku` |
-| `codex` | Codex の CLI (`codex exec`)。ChatGPT のサブスクリプションで動きます | CLI の既定 |
-| `fm` | `fm respond` (macOS のオンデバイスの Foundation Models)。Mac の外へは送りません | — |
-| `openai` | OpenAI の API (`apiKey` か環境変数 `OPENAI_API_KEY`) | `gpt-6-luna` |
-| `anthropic` | Anthropic の API (`apiKey` か環境変数 `ANTHROPIC_API_KEY`) | `claude-haiku-5-5` |
+| `claude-code` | The Claude Code CLI (`claude -p`). Runs on your Claude subscription | `haiku` |
+| `codex` | The Codex CLI (`codex exec`). Runs on your ChatGPT subscription | The CLI's default |
+| `fm` | `fm respond` (macOS on-device Foundation Models). Nothing leaves the Mac | — |
+| `openai` | The OpenAI API (`apiKey` or the environment variable `OPENAI_API_KEY`) | `gpt-6-luna` |
+| `anthropic` | The Anthropic API (`apiKey` or the environment variable `ANTHROPIC_API_KEY`) | `claude-haiku-5-5` |
 
-- **送るもの**: ターミナルタブは画面 (通常のバッファ) の末尾 120 行、チャットタブは会話 (利用者とエージェントの文、使ったツールの名前) の末尾 8,000 文字 (`fm` は 2,000 文字)、それと他のタブの名前。vim などの全画面のアプリの表示と、思考は送りません
-- **いつ送るか**: 中身が変わってから 5 秒動きが無くなった時。同じタブは `intervalSeconds` (既定 120 秒) に 1 回まで、全体で同時に 1 つ。前回と同じ中身は送りません
-- **CLI はツールを使えない状態で起動します**: タブの中身には指示のような文も混ざりうるので、`claude` は `--tools ""` で MCP と設定ファイルも読まずに、`codex` はコマンドの実行・画像の読み込み・ブラウザ・アプリ連携・サブエージェントを切り `~/.codex/config.toml` も読まずに、空の一時ディレクトリで起動します。CLI は常に手元で、チャットタブのエージェントと同じく対話ログインシェル経由で起動します (リモートの接続先のタブでも、要約は手元の CLI が作ります)
-- **要約用の Claude Code / Codex はサンドボックスを必須にします**: Claude Code は有効化に加え、利用できない場合の続行とサンドボックス外での再実行を禁止します。Codex は `read-only` と `approval_policy=never` を指定します。Claude Code に管理者配布設定 (managed settings) がある場合は、起動引数よりその設定が優先されます。
-- 失敗した時 (CLI が無い、ログインしていない、API キーが無い等) は、名前はそのままで、要約の場所に理由が出ます
-- 利用者が付けた名前 (タブのダブルクリック、コマンドラインの `--title`) と、コマンドラインの `--summary` で指定した要約があるタブでは、そちらを出します。LLM への送信は続きます (自動の名前と要約は裏で更新され、名前を外すと自動の名前に戻ります)。要約を指定したタブでは、失敗した理由は出ません
-- 設定はアプリの起動時に読みます (有効 / 無効と表示の場所)。`provider` などは生成のたびに読み直します
-- チャットタブの名前と要約は、セッション ID ごとに設定ファイルと同じディレクトリの `session-summaries.json` (自分だけが読める権限。新しい 1000 件) に残り、過去のセッションの一覧に出ます。続きから始めた会話は、開いた時に並べた会話から作り直します。ターミナルタブの `claude` / `codex` のセッションには付きません。要約を作った後にターミナルで続けた会話は、要約に入りません
-- 表示の場所は、チャットタブのヘッダー右端の `⋮` メニューの Show summary bar で、起動している間だけ切り替えられます (config.yaml は書き換えません)。バーを隠している間は、要約はタブにマウスを乗せた時の説明に出ます
+- **What is sent**: for terminal tabs, the last 120 lines of the screen (the normal buffer); for chat tabs, the last 8,000 characters of the conversation (the text of the user and the agent, and the names of the tools used) (2,000 characters for `fm`); plus the names of the other tabs. The display of full-screen apps such as vim, and thinking, are not sent
+- **When it is sent**: when there has been no activity for 5 seconds after the contents changed. At most once per `intervalSeconds` (default 120 seconds) for the same tab, and one at a time overall. The same contents as last time are not sent
+- **The CLI is started unable to use tools**: tab contents can contain text that looks like instructions, so `claude` is started with `--tools ""` and without reading MCP or settings files, and `codex` with command execution, image loading, the browser, app integrations and subagents turned off and without reading `~/.codex/config.toml`, in an empty temporary directory. The CLI always runs locally, started through an interactive login shell like the chat tab agents (even for tabs on remote targets, the summary is made by the local CLI)
+- **Claude Code / Codex for summaries require the sandbox**: for Claude Code, besides enabling it, continuing when it is unavailable and re-running outside the sandbox are forbidden. For Codex, `read-only` and `approval_policy=never` are given. If Claude Code has administrator-distributed settings (managed settings), those take precedence over the launch arguments.
+- When it fails (no CLI, not logged in, no API key, etc.), the name stays as it is and the reason appears where the summary goes
+- In a tab with a name given by the user (double-clicking the tab, `--title` on the command line) or a summary given with `--summary` on the command line, those are shown. Sending to the LLM continues (the automatic name and summary keep updating behind the scenes, and removing the name brings back the automatic one). In a tab with a given summary, the failure reason is not shown
+- The settings are read when the app starts (enabled / disabled and where to show it). `provider` and the like are read again for each generation
+- Chat tab names and summaries are kept per session ID in `session-summaries.json` in the same directory as the configuration file (readable only by you; the newest 1000), and appear in the list of past sessions. A continued conversation is summarized again from the conversation laid out when it is opened. `claude` / `codex` sessions in terminal tabs do not get one. Conversation continued in a terminal after the summary was made is not included in the summary
+- Where it is shown can be switched, only while the app is running, with Show summary bar in the `⋮` menu at the right end of the chat tab header (config.yaml is not rewritten). While the bar is hidden, the summary appears in the tooltip when hovering over the tab
 
-設定ファイルに誤りがある時は、新規タブの画面に理由が表示され、接続先は `local` だけになります。設定ファイルは新規タブの画面を開くたびに読み直します。
+When the configuration file has an error, the new tab screen shows the reason and the only target is `local`. The configuration file is read again each time the new tab screen opens.
 
-SSH の接続先は、パスワードを尋ねられずに接続できる必要があります (鍵認証、または ssh-agent)。
+SSH targets must be reachable without being asked for a password (key authentication or ssh-agent).
 
-## ライセンス
+## License
 
-MIT License。[LICENSE](LICENSE) を参照。
+MIT License. See [LICENSE](LICENSE).
 
-同梱しているフォント (`static/fonts/RobotoMonoNerdFontMono-*.ttf`, [Nerd Fonts](https://github.com/ryanoasis/nerd-fonts) の RobotoMono) は Apache License 2.0。[static/fonts/LICENSE.txt](static/fonts/LICENSE.txt) を参照。
+The bundled font (`static/fonts/RobotoMonoNerdFontMono-*.ttf`, RobotoMono from [Nerd Fonts](https://github.com/ryanoasis/nerd-fonts)) is under the Apache License 2.0. See [static/fonts/LICENSE.txt](static/fonts/LICENSE.txt).
 
-## 参考プロジェクト
+## Third-party licenses
 
-- [secondary-terminal](https://github.com/ytyng/secondary-terminal) - VSCode 拡張のターミナル実装
-- [textpad](https://github.com/ytyng/textpad) - ACE エディタを使用したテキストエディタアプリ
+The licenses of the third-party libraries and assets bundled into the app (npm packages in the web view, Rust crates, the WebView2 loader on Windows, what the Windows NSIS installer embeds, and the RobotoMono Nerd Font with its glyph sets) are in [THIRD-PARTY-NOTICES.txt](THIRD-PARTY-NOTICES.txt). In the app, open **Beckwell → Third-Party Licenses** (directly below About Beckwell; the same menu on Windows); it shows Beckwell's own MIT license first, then the notices. `beckwell --license` prints the same text (on Windows, redirect it to a file: the release build is a GUI-subsystem program, so a console shows nothing).
 
-### ローカルビルドの公証
+The file is generated; do not edit it by hand. After adding or upgrading a dependency (npm or Cargo), updating the `vendor/beckwell-ai-chat` submodule, or changing a bundled asset, regenerate it and commit the result:
 
-`pnpm local-deploy` は Keychain の `cyberneura-notary` プロファイルを使用し、Developer ID 署名・Hardened Runtime・タイムスタンプ・Apple 公証・staple を検証してからインストールする。`NOTARY_PROFILE` で別プロファイルを指定できる。認証・公証に失敗した場合は既存の `/Applications/Beckwell.app` を置き換えない。起動中のセッションは終了しないため、使用中のアプリは都合のよい時に再起動する。
+```bash
+pnpm install
+pnpm notices   # needs cargo-about (the version pinned in scripts/generate-third-party-notices.sh)
+```
 
-プロファイル未登録の Mac では `xcrun notarytool store-credentials cyberneura-notary --team-id 2YN5TLNQ9J` を実行し、公証用 Apple ID と App 用パスワードを対話入力する。認証情報は 1Password の `development/github-secrets-apple-signing/env` を参照し、ソースやログへ書かない。
+The PR CI runs `scripts/generate-third-party-notices.sh --check` and fails if the committed file is out of date.
+
+## Reference projects
+
+- [secondary-terminal](https://github.com/ytyng/secondary-terminal) - a terminal implementation as a VSCode extension
+- [textpad](https://github.com/ytyng/textpad) - a text editor app that uses the ACE editor
+
+### Notarizing local builds
+
+`pnpm local-deploy` uses the `cyberneura-notary` profile in the Keychain, and installs only after verifying the Developer ID signature, Hardened Runtime, timestamp, Apple notarization and staple. `NOTARY_PROFILE` selects a different profile. If authentication or notarization fails, the existing `/Applications/Beckwell.app` is not replaced. Running sessions are not ended, so restart the app in use when convenient.
+
+On a Mac where the profile is not registered, run `xcrun notarytool store-credentials cyberneura-notary --team-id 2YN5TLNQ9J` and enter the Apple ID for notarization and the app-specific password interactively. For the credentials, refer to `development/github-secrets-apple-signing/env` in 1Password, and do not write them into source or logs.

@@ -48,7 +48,7 @@ describe('settings form', () => {
   it('keeps target keys it does not edit and drops empty ones', () => {
     const t = targetFromConfig(sample.targets[0]);
     expect(targetToConfig(t)).toEqual({ name: 'amedeo', ssh: 'u@h', forwardAgent: true, opBridge: { remoteHome: '/home/u' } });
-    // kubernetes に切り替えると ssh だけのキーは書かない
+    // After switching to kubernetes, keys that are only for ssh are not written
     expect(targetToConfig({ ...t, kind: 'kubernetes', deployment: 'x' })).toEqual({ name: 'amedeo', kubernetes: { deployment: 'x' } });
     expect(targetToConfig(targetFromConfig(sample.targets[1]))).toEqual(sample.targets[1]);
   });
@@ -108,7 +108,7 @@ describe('settings form', () => {
   it('treats a parent key as covering its children', () => {
     expect(isOverridden(['tabSummary'], 'tabSummary.apiKey')).toBe(true);
     expect(isOverridden(['tabSummary.apiKey'], 'tabSummary.model')).toBe(false);
-    // 子が上書きされている値は、丸ごと書き換えられない
+    // A value with an overridden child cannot be rewritten as a whole
     expect(isOverridden(['startupTab.agent'], 'startupTab')).toBe(true);
     expect(isOverridden(['startupTab.agent'], 'startupTabX')).toBe(false);
   });

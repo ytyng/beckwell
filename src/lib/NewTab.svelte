@@ -19,11 +19,11 @@
   } from '$lib/tab-spec';
 
   type Props = {
-    // フォーカス中の区画のタブ (キー操作を受ける)
+    // The tab of the focused pane (it receives the keys)
     active: boolean;
-    // 見えているか (区画に分けている時は、前面でないタブも見える)。省略時は active
+    // Whether it is shown (while split, tabs other than the focused one are shown too). Defaults to active
     visible?: boolean;
-    // 区画の位置と大きさ (left / top / width / height の CSS)。省略時はタブの領域いっぱい
+    // The pane's position and size (CSS left / top / width / height). Defaults to filling the tab area
     rect?: string;
     onOpen: (spec: TabSpec) => void;
   };
@@ -35,8 +35,8 @@
 
   let targets = $state<TargetInfo[]>([{ name: LOCAL_TARGET, kind: 'local', agents: CHAT_AGENTS, skipPermissions: false }]);
   let configError = $state<string | null>(null);
-  // 接続先の一覧を読み終えるまでは操作を受け付けない。読み込み中の一覧にはローカルしか無く、
-  // 前回の選択がリモートでも、すぐ Enter を押すとローカルで開いてしまう
+  // Do not accept input until the target list has finished loading. The list being loaded only has local,
+  // so even if the last choice was remote, pressing Enter right away would open it locally
   let loaded = $state(false);
   let spec = $state<TabSpec>(loadLastTabSpec());
   let focusedRow = $state<Row>('target');
@@ -44,7 +44,7 @@
 
   let currentTarget = $derived(targets.find((t) => t.name === spec.target));
   let agents = $derived(agentChoices(spec.mode, currentTarget));
-  // 権限確認を飛ばす接続先では、起動するエージェントのボタンに Yolo の印を出す
+  // On targets that skip permission prompts, show the Yolo mark on the buttons of the agents to launch
   let yolo = $derived(currentTarget?.skipPermissions ?? false);
   let canPersist = $derived(persistentAvailable(spec.mode, spec.agent, currentTarget));
 
@@ -61,7 +61,7 @@
     return row === 'session' ? (spec.persistent ? 'persistent' : 'normal') : spec[row];
   }
 
-  // その行で選べる値 (選べないものは飛ばす)
+  // The values selectable in that row (unselectable ones are skipped)
   function valuesOf(row: Row): string[] {
     if (row === 'target') return targets.map((t) => t.name);
     if (row === 'mode') return MODES;
@@ -107,23 +107,23 @@
     event.preventDefault();
   }
 
-  // 区画に分けている時は、Tab キーでこの画面の中へ入って前面になることがある。その時は中のフォーカスを動かさない
+  // While split, the Tab key can enter this screen and bring it to the front; leave the focus inside alone then
   $effect(() => {
     if (active && !root?.contains(document.activeElement)) root?.focus();
   });
 
-  /** 前面のまま、タブバーのタブを押し直した時 (active は変わらないので上の $effect は走らない) */
+  /** When the tab in the tab bar is pressed again while it is in front (active does not change, so the $effect above does not run) */
   export function focus() {
     root?.focus();
   }
 
-  /** node がこの画面の中身か (区画に分けている時、フォーカスを受けた要素がどの区画のものかを決める) */
+  /** Whether node is part of this screen (while split, decides which pane an element that got the focus belongs to) */
   export function containsNode(node: Node): boolean {
     return root?.contains(node) ?? false;
   }
 
   onMount(async () => {
-    // 開くたびに読み直すので、config.yaml を直した後はアプリを再起動しなくても反映される
+    // It is reloaded on every open, so after config.yaml is fixed the change takes effect without restarting the app
     try {
       const list = await invoke<{ targets: TargetInfo[]; error: string | null }>('get_targets');
       targets = list.targets;
@@ -162,7 +162,7 @@
   bind:this={root}
   onkeydown={handleKeydown}
 >
-  <!-- m-auto で中央に置く (区画が小さい時は、はみ出した分をスクロールで見られる。items-center だと上が切れる) -->
+  <!-- Centered with m-auto (when the pane is small, the overflow can be scrolled into view; items-center would cut off the top) -->
   <div class="m-auto flex flex-col gap-4 w-[560px] max-w-full px-6 py-4">
     {#each ROWS as row}
       <div class="flex items-center gap-3">

@@ -52,7 +52,7 @@ describe('filterSessions', () => {
     // Arrange / Act
     const matches = filterSessions(SESSIONS, 'dead');
 
-    // Assert: 1 つ目は ID の先頭、4 つ目は題。ID の途中に "1234" や "0000" があっても拾わない
+    // Assert: the first is the start of an ID, the fourth is a title. "1234" or "0000" in the middle of an ID is not picked up
     expect(matches.map((match) => [match.session.id.slice(0, 8), match.byId])).toEqual([
       ['dead1234', true],
       ['0a1b9999', false],

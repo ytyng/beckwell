@@ -4,7 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import Page from '../routes/+page.svelte';
 import ChatTab from './ChatTab.svelte';
 
-// エージェントの出力からタブバーの丸までを、Tauri の IPC と ACE をモックして通す
+// Run from the agent's output through to the tab bar dot, mocking Tauri's IPC and ACE
 
 const ipc = vi.hoisted(() => ({
   listeners: new Map<string, Set<(event: { payload: unknown }) => void>>(),
@@ -130,7 +130,7 @@ const askPermission = () => line({ type: 'control_request', request_id: 'p', req
 const exit = () => emit('agent_exit', { id: 1, code: 1 });
 const find = (selector: string) => target.querySelector(selector);
 
-/** チャットタブだけを出し、最後に知らせた状態を返す関数を返す */
+/** Show only a chat tab, and return a function that returns the last reported state */
 function mountChat(extra: Record<string, unknown> = {}) {
   let state: string | undefined;
   const props = {
@@ -187,7 +187,7 @@ describe('tab reorder', () => {
     bar.getBoundingClientRect = () => box(0, 400);
     first.getBoundingClientRect = () => box(0, 100);
     second.getBoundingClientRect = () => box(100, 100);
-    // タブの中身 (チャットタブと新規タブの画面) の DOM は、並べ替えても動かさない (動くと WebKit がフォーカスとスクロール位置を捨てる)
+    // The DOM of tab contents (chat tab and new tab screen) does not move when reordering (if it moves, WebKit drops the focus and scroll position)
     const contentOrder = () => Array.from(find('[data-annotate="tab-content"]')!.children);
     const contentBefore = contentOrder();
     bar.setPointerCapture = () => {};
@@ -328,7 +328,7 @@ describe('tab bar focus', () => {
 });
 
 describe('split panes', () => {
-  // タブの領域の大きさを決めて、ResizeObserver の呼び出しを起こす (jsdom は配置をしない)
+  // Sets the tab area size and fires the ResizeObserver callbacks (jsdom does no layout)
   function resizeArea(width: number, height: number) {
     Object.defineProperty(find('[data-annotate="tab-area"]'), 'clientWidth', { configurable: true, value: width });
     const area = find('[data-annotate="tab-content"]') as HTMLElement;
@@ -339,7 +339,7 @@ describe('split panes', () => {
   }
   const panes = () =>
     Array.from(find('[data-annotate="tab-content"]')!.querySelectorAll<HTMLElement>(':scope > .z-10')).filter((element) => element.style.visibility === 'visible');
-  // 分割している時のグループの大きさ (タブバーの並びを、グループの先頭の印で区切る)。分割していなければ []
+  // Group sizes while split (the tab bar order cut at the group-start marks). [] when not split
   const groups = () => {
     const sizes: number[] = [];
     for (const tab of target.querySelectorAll('[data-tab-id].tab-grouped')) {
@@ -409,7 +409,7 @@ describe('split panes', () => {
     expect(find('[data-annotate="empty-pane"]')).toBeNull();
   });
 
-  // jsdom の navigator.platform は Mac ではないので、Windows の Alt+矢印になる
+  // jsdom's navigator.platform is not a Mac, so this is the Windows Alt+arrow
   it('moves the focus to the next pane with Alt+arrow (Cmd+Option on macOS) only while split', async () => {
     // Arrange
     await openTwo();
@@ -459,7 +459,7 @@ describe('split panes', () => {
     const screens = () => Array.from(target.querySelectorAll<HTMLElement>('div[role="group"][aria-label="New tab"]'));
     const launcher = screens().find((element) => element.style.visibility === 'visible')!;
 
-    // Act (一覧を読み終えるまで Enter は効かないので、開くまで押し直す)
+    // Act (Enter does nothing until the target list has loaded, so press it until the tab opens)
     await vi.waitFor(() => {
       launcher.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
       flushSync();
@@ -477,7 +477,7 @@ describe('split panes', () => {
   }
   const tabsInBar = () => Array.from(target.querySelectorAll<HTMLElement>('[data-tab-id]'));
   const isActiveTab = (tab: HTMLElement) => tab.style.backgroundColor !== '';
-  // 右の空の区画にフォーカスする (3 つ目のタブだけのグループが見えている時)
+  // Focuses the empty pane on the right (while the group with only the third tab is visible)
   function focusEmptyPane() {
     find('[data-annotate="tab-content"]')!.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, button: 0, clientX: 1200, clientY: 100 }));
     flushSync();
@@ -498,7 +498,7 @@ describe('split panes', () => {
     tabsInBar()[2].querySelector('button')!.click();
     resizeArea(1600, 900);
 
-    // Assert (1 区画の間は 1 つずつのグループ。2 区画に戻ると並びの順に 2 つずつ)
+    // Assert (one tab per group with a single pane; back at two panes, two at a time in bar order)
     expect(afterZero).toEqual([2, 1]);
     expect(single).toBe(0);
     expect(groups()).toEqual([2, 2]);
@@ -542,7 +542,7 @@ describe('split panes', () => {
     pointer('pointerup', window, 20, 0);
     flushSync();
 
-    // Assert (満杯のグループの先頭へ入れたので、溢れたタブが右隣に新しいグループを作る)
+    // Assert (it went to the front of a full group, so the overflow starts a new group to its right)
     const moved = tabsInBar()[0];
     expect(groups()).toEqual([2, 1]);
     expect(moved.dataset.tabId).toBe(third.dataset.tabId);
@@ -554,7 +554,7 @@ describe('split panes', () => {
     // Arrange
     await openTwo();
     const [chat] = tabsInBar();
-    // 落とした位置の要素は左のチャットタブの中にある (位置は右の区画だが、はみ出した要素の上に落とした)
+    // The element at the drop position is inside the left chat tab (the position is in the right pane, but it was dropped on an element sticking out)
     const inside = find('[data-annotate="tab-content"]')!.querySelector('.z-10')!;
     document.elementFromPoint = () => inside;
     expect(isActiveTab(chat)).toBe(false);
@@ -572,7 +572,7 @@ describe('split panes', () => {
   });
 
   it('keeps the focused pane when a file is dropped on the shared input area, wherever it sits', async () => {
-    // Arrange: 区画が入力エリアより低いと、入力エリアは別の区画の位置に重なる (ここでは左の区画の位置として落とす)
+    // Arrange: when a pane is lower than the input area, the input area overlaps another pane's position (dropped here at the left pane's position)
     await openTwo();
     const [chat, launcher] = tabsInBar();
     const editorArea = find('[data-annotate="tab-content"]')!.querySelector<HTMLElement>(':scope > .border-t:not([data-input-area-of])')!;
@@ -588,7 +588,7 @@ describe('split panes', () => {
   });
 
   it('focuses the pane of the element that is pressed, even where it sticks out into another pane', async () => {
-    // Arrange: 左のチャットタブの要素を、右の区画の位置で押す。共有の入力エリアは左の区画の位置で押す
+    // Arrange: press the left chat tab's element at the right pane's position, and the shared input area at the left pane's position
     await openTwo();
     const [chat, launcher] = tabsInBar();
     const content = find('[data-annotate="tab-content"]')!;
@@ -711,7 +711,7 @@ describe('split panes', () => {
     await openTwo();
     const [chat] = tabsInBar();
     const field = document.createElement('input');
-    // 中心は右の区画 (新規タブの画面) にあるが、要素は左のチャットタブの中にある
+    // Its center is in the right pane (the new tab screen), but the element is inside the left chat tab
     field.getBoundingClientRect = () => ({ left: 700, top: 100, right: 1500, bottom: 120, width: 800, height: 20, x: 700, y: 100, toJSON: () => ({}) }) as DOMRect;
     find('[data-annotate="tab-content"]')!.querySelector('.z-10')!.append(field);
     expect(isActiveTab(chat)).toBe(false);
@@ -741,7 +741,7 @@ describe('split panes', () => {
     const pointer = (type: string, at: EventTarget, x: number, buttons = 1) =>
       at.dispatchEvent(new PointerEvent(type, { bubbles: true, button: 0, buttons, isPrimary: true, pointerId: 1, clientX: x, clientY: 10 }));
 
-    // Act (別のグループの中で並べ替える。押した時に WebKit はフォーカスを body へ落とす)
+    // Act (reorder within another group; WebKit drops the focus to the body on the press)
     pointer('pointerdown', first.querySelector('button')!, 50);
     (document.activeElement as HTMLElement).blur();
     pointer('pointermove', window, 190);
@@ -769,7 +769,7 @@ describe('split panes', () => {
     const pointer = (type: string, at: EventTarget, x: number, buttons = 1) =>
       at.dispatchEvent(new PointerEvent(type, { bubbles: true, button: 0, buttons, isPrimary: true, pointerId: 1, clientX: x, clientY: 10 }));
 
-    // Act (1 つ目のタブを 3 つ目の後ろ = 見えているグループの空いた区画へ)
+    // Act (the first tab after the third = into the visible group's empty pane)
     pointer('pointerdown', first.querySelector('button')!, 50);
     pointer('pointermove', window, 290);
     pointer('pointerup', window, 290, 0);
@@ -842,7 +842,7 @@ describe('tab reorder saving', () => {
     await vi.waitFor(() => expect(find('[data-tab-id]')).toBeTruthy());
     emit('menu_action', 'new_tab');
     await vi.waitFor(() => expect(target.querySelectorAll('[data-tab-id]').length).toBe(2));
-    // 開いた時に予約された保存 (1 秒後) を済ませてから並べ替える
+    // Let the save scheduled on open (1 second later) finish before reordering
     await new Promise((resolve) => setTimeout(resolve, 1_200));
     const savedBefore = ipc.saved.length;
     const [first, second] = Array.from(target.querySelectorAll<HTMLElement>('[data-tab-id]'));
