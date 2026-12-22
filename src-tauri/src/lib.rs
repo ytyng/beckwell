@@ -19,6 +19,7 @@ mod config_override;
 mod crash_log;
 mod notices;
 mod notify;
+mod panes;
 mod persistent_session;
 #[cfg(target_os = "macos")]
 mod quit;
@@ -103,6 +104,9 @@ struct Config {
     // Reopen the tabs from the last exit on the next start (tab_state.rs). Enabled when omitted
     #[serde(rename = "restoreTabs")]
     restore_tabs: Option<bool>,
+    // Split the tab area into panes by window size (panes.rs)
+    #[serde(default)]
+    panes: panes::PanesConfig,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -1005,13 +1009,15 @@ struct StartupSettings {
     tab: Option<StartupTab>,
     // Whether to reopen the tabs from the last exit
     restore_tabs: bool,
+    // Split panes. The defaults when the settings cannot be read
+    panes: panes::PanesConfig,
 }
 
 // Settings the frontend reads at startup. Defaults when the settings cannot be read
 #[tauri::command]
 async fn get_startup_settings() -> StartupSettings {
     let config = load_config().unwrap_or_default();
-    StartupSettings { tab: config.startup_tab, restore_tabs: config.restore_tabs.unwrap_or(true) }
+    StartupSettings { tab: config.startup_tab, restore_tabs: config.restore_tabs.unwrap_or(true), panes: config.panes }
 }
 
 // The parts of the automatic tab name and summary settings the frontend uses (enabled, how
@@ -1220,5 +1226,15 @@ mod tests {
         let _ = child.wait();
         let _ = std::fs::remove_dir(&directory);
         assert_eq!(cwd.map(std::path::PathBuf::from), Some(directory));
+    }
+
+    #[test]
+    fn settings_validation_reads_panes_and_refuses_bad_breakpoints() {
+        let doc = |yaml: &str| serde_yaml::from_str::<serde_yaml::Mapping>(yaml).unwrap();
+        assert!(super::validate_config_doc(&doc("panes:\n  columnBreakpoints: [1100, 1800]\n  rowBreakpoints: []")).is_ok());
+        assert!(super::validate_config_doc(&doc("panes:\n  columnBreakpoints: [1800, 1100]")).is_err());
+        assert!(super::validate_config_doc(&doc("panes:\n  rowBreakpoints: [0]")).is_err());
+        let config = super::parse_config_doc(doc("startupCommand: ls"), std::path::Path::new("config.yaml")).unwrap();
+        assert_eq!(config.panes, super::panes::PanesConfig::default());
     }
 }

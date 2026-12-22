@@ -9,7 +9,7 @@
   import { placeTooltip } from './tab-tooltip-position';
 
   type Props = {
-    /** The element of the tab the tooltip points at. Its parent is the tab bar's scroll area (the visible range is measured from it) */
+    /** The element of the tab the tooltip points at. It is inside the tab bar ([data-annotate="tab-bar"]), which the visible range is measured from */
     anchor: HTMLElement;
     /** The tab's name (may contain line breaks) */
     title: string;
@@ -42,7 +42,7 @@
     const rect = anchor.getBoundingClientRect();
     // The tab bar scrolls horizontally, so a tab only partly visible at an edge is pointed at the middle of its visible part
     // (if the hidden part is included, the tip ends up under the + button next to it)
-    const clip = anchor.parentElement?.getBoundingClientRect();
+    const clip = (anchor.closest('[data-annotate="tab-bar"]') ?? anchor.parentElement)?.getBoundingClientRect();
     const visibleLeft = clip ? Math.max(rect.left, clip.left) : rect.left;
     const visibleRight = clip ? Math.min(rect.right, clip.right) : rect.right;
     const placement = placeTooltip(visibleLeft, Math.max(0, visibleRight - visibleLeft), el.offsetWidth, document.documentElement.clientWidth);

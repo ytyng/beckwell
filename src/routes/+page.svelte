@@ -17,7 +17,26 @@
   import CloseTabConfirm from '$lib/CloseTabConfirm.svelte';
   import TabTooltip from '$lib/TabTooltip.svelte';
   import { tabDrag } from '$lib/tab-drag';
-  import { moveTab } from '$lib/tab-order';
+  import {
+    addToGroups,
+    capacityOf,
+    clampToGrid,
+    DEFAULT_PANE_BREAKPOINTS,
+    gridFor,
+    groupsOf,
+    moveInGroups,
+    neighbor,
+    regroup,
+    slotAt,
+    slotAtPoint,
+    slotRect,
+    slotsForGroup,
+    slotsOf,
+    type Direction,
+    type Grid,
+    type PaneBreakpoints,
+    type Slot,
+  } from '$lib/pane-layout';
   import { CHAT_AGENTS, DEFAULT_TAB_SPEC, isChatAgent, LOCAL_TARGET, normalizeTabSpec, type Agent, type TabSpec, type TargetInfo } from '$lib/tab-spec';
   import { normalizeUserSummary, normalizeUserTitle, tabClasses, tabDotClasses, tabHoverTitle, tabIndicatorLabel, tabLabel, tabNameOverride, tabNumberClasses, tabSummaryOverride, tabSummaryTitle, tabTitle, USER_TITLE_MAX_LENGTH, WAITING_BADGE } from '$lib/tab-bar';
   import { CONTENT_LINES, TabSummarizer, type TabSummaryConfig } from '$lib/tab-summary';
@@ -42,7 +61,7 @@
   // draftId is the ID of the chat tab's draft record (chat/drafts.ts).
   // attach is the ID of the persistent session a reopened chat tab connects to first. terminalAgent is what the terminal tab started (used when reopening)
   // submitMessage is text sent automatically after opening (--submit). Not written to tabs.json, so it is not sent twice when reopened
-  type TabInfo = { id: number; title: string; kind: TabKind; target: string; agent: ChatAgent; presetMessage?: string; submitMessage?: string; cwd?: string; agentState?: AgentState; resume?: string; attach?: string; notes?: TransferNote[]; model?: string; persistent?: boolean; side?: SideInfo; autoTitle?: string; userTitle?: string; summary?: string; userSummary?: string; terminalAgent?: Agent; draftId?: string };
+  type TabInfo = { id: number; title: string; kind: TabKind; target: string; agent: ChatAgent; presetMessage?: string; submitMessage?: string; cwd?: string; agentState?: AgentState; resume?: string; attach?: string; notes?: TransferNote[]; model?: string; persistent?: boolean; side?: SideInfo; autoTitle?: string; userTitle?: string; summary?: string; userSummary?: string; terminalAgent?: Agent; draftId?: string; group?: number };
   // A tab the command line asked to open (Rust's cli::TabRequest)
   type CliTabRequest = TabSpec & { message: string | null; submit: boolean; cwd: string | null; title: string | null; summary: string | null };
   // startPromise: sending close_shell before start_shell finishes registering does nothing and leaves an orphan PTY, so closing waits for it
@@ -54,6 +73,8 @@
   let terminalHost: HTMLDivElement;
   // The left column that holds the tab contents (the width without the sub-terminal)
   let mainElement: HTMLDivElement;
+  // The tab content column plus the side terminal column on the right (the width that decides the pane count)
+  let tabArea: HTMLDivElement;
   let editorElement: HTMLDivElement;
   let ace: any;
   let editor: any;
@@ -61,10 +82,151 @@
   let idleEditorSession: any;
 
   let tabs = $state<TabInfo[]>([]);
+  // The tab of the focused pane. null while an empty pane has the focus, and when there are no tabs
+  let activeTabId = $state<number | null>(null);
   // The order in which tab contents (chat tabs, the new-tab screen, sub-terminals) are placed. ID order, not tab bar order.
   // When reordering moves elements around in the DOM, WebKit drops the input box focus and the conversation scroll position.
   // A new tab's ID is always the largest, so adding one does not move existing elements
   const contentTabs = $derived([...tabs].sort((a, b) => a.id - b.id));
+
+  // ---- Split panes (pane-layout.ts) ----
+  // The size of the tab area decides the grid (columns x rows).
+  // Tabs stay in tab bar order and carry a group number (TabInfo.group). The visible group's tabs fill the panes from the top left
+  let paneBreakpoints = $state<PaneBreakpoints>(DEFAULT_PANE_BREAKPOINTS);
+  let grid = $state<Grid>({ cols: 1, rows: 1 });
+  // The group and slot while an empty pane has the focus (activeTabId is null)
+  let emptyPane = $state<{ group: number; slot: Slot } | null>(null);
+  const paneCapacity = $derived(capacityOf(grid));
+  const split = $derived(paneCapacity > 1);
+  const tabGroups = $derived(groupsOf(tabs.map((t) => ({ id: t.id, group: t.group ?? 0 }))));
+  const visibleGroup = $derived.by(() => {
+    if (activeTabId !== null) return tabs.find((t) => t.id === activeTabId)?.group ?? null;
+    return emptyPane?.group ?? tabGroups[0]?.key ?? null;
+  });
+  const paneSlots = $derived(slotsForGroup(tabGroups.find((g) => g.key === visibleGroup)?.ids ?? [], grid));
+  const slotOfTab = $derived(new Map([...paneSlots].map(([slot, id]) => [id, slot])));
+  const focusedSlot = $derived(activeTabId !== null ? (slotOfTab.get(activeTabId) ?? slotAt(0, 0)) : clampToGrid(emptyPane?.slot ?? slotAt(0, 0), grid));
+
+  // The height kept at the bottom of a terminal pane for the input area
+  const TERMINAL_INPUT_HEIGHT = 100;
+
+  /** The tab bar's group frame classes while split (group start / end, the visible group, a tab shown in a pane) */
+  function tabGroupClasses(id: number): string {
+    if (!split) return '';
+    const group = tabGroups.find((g) => g.ids.includes(id));
+    if (!group) return '';
+    const classes = ['tab-grouped'];
+    if (group.ids[0] === id) classes.push('tab-group-first');
+    if (group.ids.at(-1) === id) classes.push('tab-group-last');
+    if (group.key === visibleGroup) classes.push('tab-group-visible');
+    // Do not override the text color (red) of a tab waiting for an answer
+    if (id !== activeTabId && slotOfTab.has(id) && tabs.find((t) => t.id === id)?.agentState !== 'needs-answer') classes.push('tab-in-pane');
+    return classes.join(' ');
+  }
+
+  /** A pane's rect (CSS left / top / width / height) */
+  function slotCss(slot: Slot): string {
+    const rect = slotRect(slot, grid);
+    return `left: ${rect.left}%; top: ${rect.top}%; width: ${rect.width}%; height: ${rect.height}%;`;
+  }
+
+  /** The rect of the pane holding the tab; undefined for a tab not in a pane. The overflow is not clipped (so the ⋮ menu and the like
+   *  can extend outside the pane). Pressing a part that sticks out still goes to the pressed element's tab (paneOfEvent) */
+  function paneRect(id: number): string | undefined {
+    const slot = slotOfTab.get(id);
+    if (slot === undefined) return undefined;
+    // While split, the focused pane's contents sit above the other panes and the empty panes (z-20), so that a ⋮ menu
+    // or the like sticking out is not covered by panes later in the DOM. Below the pane frames (z-30)
+    return split && id === activeTabId ? `${slotCss(slot)} z-index: 25;` : slotCss(slot);
+  }
+
+  /** Where the input area sits at the bottom of a terminal pane */
+  // When the pane is lower than the input area, start at the pane's top (sticking out upward covers the summary bar or the row above).
+  // With a single pane it sticks out downward as before splitting; while split it shrinks to the pane height (the row below would lose its clicks)
+  function inputAreaRect(slot: Slot): string {
+    const rect = slotRect(slot, grid);
+    const height = split ? `min(${TERMINAL_INPUT_HEIGHT}px, ${rect.height}%)` : `${TERMINAL_INPUT_HEIGHT}px`;
+    return `left: ${rect.left}%; top: max(${rect.top}%, calc(${rect.top + rect.height}% - ${TERMINAL_INPUT_HEIGHT}px)); width: ${rect.width}%; height: ${height};`;
+  }
+
+  /** The pane's top right corner (the button that opens the side terminal) */
+  function cornerRect(slot: Slot): string {
+    const rect = slotRect(slot, grid);
+    return `top: calc(${rect.top}% + 8px); right: calc(${100 - rect.left - rect.width}% + 20px);`;
+  }
+
+  // Terminal visibility and position: only terminals placed in a pane are shown, in the upper part of the pane.
+  // Terminals not in a pane are hidden at the size of one pane (every pane has the same size, so bringing one to the front
+  // does not change cols / rows; at 1 x 1 this is the full size, as before splitting)
+  function placeTerminals() {
+    for (const tab of tabs) {
+      if (tab.kind !== 'terminal') continue;
+      const terminal = terminalResources.get(tab.id)?.terminal;
+      if (!terminal) continue;
+      const slot = slotOfTab.get(tab.id);
+      terminal.setActive(slot !== undefined);
+      const rect = slotRect(slot ?? slotAt(0, 0), grid);
+      terminal.place({ left: `${rect.left}%`, top: `${rect.top}%`, width: `${rect.width}%`, height: `calc(${rect.height}% - ${TERMINAL_INPUT_HEIGHT}px)` });
+    }
+  }
+  $effect(placeTerminals);
+
+  // While split, when the focus moves to another pane's element (by the Tab key, for example), focus that pane
+  // (so keystrokes never reach a tab other than the outlined one). The shared input area is always in the focused pane.
+  // The pane is decided by the tab whose contents contain the element (by position, elements sticking out of their pane are misjudged).
+  // Moving to the pane makes activateTab focus the terminal input area, so give the focus back to the element the Tab key entered (xterm and the like)
+  function onPaneFocusIn(event: FocusEvent) {
+    const element = event.target;
+    if (!split || !(element instanceof HTMLElement)) return;
+    const id = tabOfNode(element);
+    const slot = id === undefined ? undefined : slotOfTab.get(id);
+    if (slot === undefined || slot === focusedSlot) return;
+    focusPane(slot);
+    if (document.activeElement !== element && element.isConnected) element.focus({ preventScroll: true });
+  }
+
+  /** The pane of the tab containing node (including a terminal's empty input area) */
+  function paneOfNode(node: Element | null): Slot | undefined {
+    if (!node) return undefined;
+    const placeholder = node.closest<HTMLElement>('[data-input-area-of]');
+    const id = placeholder ? Number(placeholder.dataset.inputAreaOf) : tabOfNode(node);
+    return id === undefined ? undefined : slotOfTab.get(id);
+  }
+
+  /** The tab whose contents (chat tab, new tab screen, terminal) contain node. undefined for the shared input area and empty panes */
+  function tabOfNode(node: Node): number | undefined {
+    for (const tab of tabs) {
+      if (tab.kind === 'chat' && chatTabs[tab.id]?.containsNode(node)) return tab.id;
+      if (tab.kind === 'launcher' && newTabs[tab.id]?.containsNode(node)) return tab.id;
+      if (tab.kind === 'terminal' && terminalResources.get(tab.id)?.terminal.element.contains(node)) return tab.id;
+    }
+    return undefined;
+  }
+
+  // When a tab lands in the focused pane while no tab is in front (a drag or a grid shape change put a tab where an empty pane
+  // had the focus), bring that tab to the front, so the frame and the front tab never disagree
+  $effect(() => {
+    if (activeTabId !== null || !emptyPane) return;
+    const id = paneSlots.get(focusedSlot);
+    if (id !== undefined) untrack(() => activateTabQuietly(id));
+  });
+
+  // While split, focus the pressed pane. While xterm reports the mouse to the app, the textarea may not take the focus,
+  // so this listens to pointerdown rather than focusin
+  function onPanePointerDown(event: PointerEvent) {
+    if (!split || event.button !== 0) return;
+    // Switch right on the press (waiting for the release would let keystrokes typed into the pressed pane's input meanwhile reach a pane without the frame)
+    const slot = paneOfEvent(event.target instanceof Element ? event.target : null, event.clientX, event.clientY);
+    if (slot !== null && slot !== focusedSlot) focusPane(slot);
+  }
+
+  // The pane of an element (and a position): the focused pane for the shared input area, otherwise the pane of the tab containing the element, otherwise by position
+  // (so pressing or dropping on an element sticking out of its pane, or on an input area overlapping the row above in a low pane, goes to the visible element's tab)
+  function paneOfEvent(element: Element | null, x: number, y: number): Slot | null {
+    // Outside the tab content column (ACE's completion popup under the body, for example), the shared input area and the like are the focused pane
+    if (element && (!mainElement.contains(element) || editorElement.contains(element) || element.closest('[data-focused-pane-overlay]'))) return focusedSlot;
+    return paneOfNode(element) ?? slotAtClientPoint(x, y);
+  }
   /// The Settings screen (Settings… in the app menu, Cmd+,. CYBERNEURA-DEV-1302)
   let showSettings = $state(false);
   let showAbout = $state(false);
@@ -77,7 +239,6 @@
   // A src that failed to load goes into brokenAvatars, and that tab falls back to showing the name
   let avatars = $state<Record<string, string | null>>({});
   let brokenAvatars = $state<Record<string, true>>({});
-  let activeTabId = $state<number | null>(null);
   const activeTab = $derived(tabs.find((t) => t.id === activeTabId));
   const activeSummary = $derived(tabSummaryOverride(activeTab?.userSummary, activeTab?.summary));
   // Do not let tabs be created until ACE, the event subscriptions and reset_shells / agent_reset are done
@@ -153,11 +314,20 @@
     return src && !brokenAvatars[src] ? src : undefined;
   }
 
+  // A replacement (Open on the new tab screen, Move…) keeps the position and the group. A new tab joins the end of the visible group
+  // if it has room, otherwise starts a new group at the right end
   function addTab(tab: TabInfo, replaceId?: number) {
     if (tab.kind !== 'launcher') void loadAvatar(tab.target);
     const index = replaceId === undefined ? -1 : tabs.findIndex((t) => t.id === replaceId);
-    if (index === -1) tabs.push(tab);
-    else tabs.splice(index, 1, tab);
+    if (index === -1) {
+      const entries = addToGroups(tabs.map((t) => ({ id: t.id, group: t.group ?? 0 })), tab.id, visibleGroup, paneCapacity);
+      const at = entries.findIndex((entry) => entry.id === tab.id);
+      tab.group = entries[at].group;
+      tabs.splice(at, 0, tab);
+    } else {
+      tab.group = tabs[index].group;
+      tabs.splice(index, 1, tab);
+    }
     if (replaceId !== undefined) summarizer?.untrack(replaceId);
     // The replaced tab's (the original tab of Move…) sub-terminal is destroyed, so restore the window it widened
     if (replaceId !== undefined) void restoreWidening(replaceId);
@@ -256,6 +426,9 @@
     // IDs only increase, so a closed tab's number is not reused and display names do not repeat
     // cwd is used when opening the sub-terminal (when the shell's current directory cannot be read)
     addTab({ id, title: target === LOCAL_TARGET ? `Tab ${id}` : target, kind: 'terminal', target, agent: 'claude', cwd, terminalAgent: agent }, replaceId);
+    // Size it to the pane without waiting for the $effect. When tabs are opened in a row (reopening, for example), the next tab comes to the front before the effect,
+    // and this one would be fitted at the full size without ever being placed, changing cols / rows the first time it comes to the front
+    placeTerminals();
     summarizer?.track(id, () => terminal.recentText(CONTENT_LINES));
     void openTerminal(id, terminal, startPromise);
     return id;
@@ -466,6 +639,7 @@
   function hideTabTooltip() {
     hoveredTab = null;
   }
+
   // If a drag starts while a name is being edited, confirm it (Chromium sometimes does not move the focus to the pressed button and does not blur,
   // and when the tab being edited moves in the DOM through reordering, WebKit loses the focus without firing blur)
   function startTabDrag() {
@@ -481,7 +655,26 @@
     tabDragging = false;
     const focused = document.activeElement;
     const lost = focused === null || focused === document.body || (focused instanceof HTMLElement && focused.closest('[data-tab-id]') !== null);
-    if (lost && activeTabId !== null && !closeConfirm && !showSettings && !showAbout && !showLicenses) focusTabInput(activeTabId);
+    if (lost && !closeConfirm && !showSettings && !showAbout && !showLicenses) focusFocusedPane();
+  }
+
+  // Moves the DOM focus to the focused pane (the front tab's input, or the pane element if it is empty)
+  function focusFocusedPane() {
+    if (activeTabId !== null) focusTabInput(activeTabId);
+    else if (emptyPane) document.querySelector<HTMLElement>(`[data-empty-pane="${focusedSlot}"]`)?.focus();
+  }
+
+  // Switches the front tab without a user action (when the pane count or shape changes, for example). If Settings or another dialog is shown,
+  // the input behind must not take its focus (ChatTab focuses on the next flush after coming to the front, so give it back after that)
+  function activateTabQuietly(id: number) {
+    const modal = showSettings || showAbout || showLicenses || closeConfirm !== null;
+    const focused = document.activeElement;
+    activateTab(id);
+    if (!modal || !(focused instanceof HTMLElement)) return;
+    focused.focus({ preventScroll: true });
+    void tick().then(() => {
+      if (focused.isConnected) focused.focus({ preventScroll: true });
+    });
   }
 
   function startRenameTab(id: number) {
@@ -720,19 +913,96 @@
     // When moving to another tab (Cmd+1–9, Cmd+Shift+] and so on), confirm the name edit. So that the focus taken by the new tab's input box
     // is not taken as the app moving it on its own and sent back to the name input box
     if (renamingTabId !== null && renamingTabId !== id) finishRenameTab(true);
-    if (activeTabId !== null && activeTabId !== id) {
-      terminalResources.get(activeTabId)?.terminal.setActive(false);
-    }
     activeTabId = id;
+    if (id !== null) emptyPane = null;
 
+    // The terminals' visibility and position are decided by the $effect that watches the pane assignment.
     // A chat tab has its own input box and focuses it itself when it comes to the front
     const next = id === null ? undefined : terminalResources.get(id);
     if (next) {
-      next.terminal.setActive(true);
       editor.setSession(next.editorSession);
       editor.focus();
     } else {
       editor.setSession(idleEditorSession);
+    }
+  }
+
+  // Focuses a pane (on a press, Cmd+Option+arrows, a file drop). An empty pane gets the focus on the pane element itself
+  // (if it stayed in the previous tab's input, keystrokes would reach a tab other than the outlined one)
+  function focusPane(slot: Slot) {
+    const id = paneSlots.get(slot);
+    if (id !== undefined) {
+      if (id !== activeTabId) activateTab(id);
+      return;
+    }
+    if (visibleGroup === null) return;
+    const group = visibleGroup;
+    activateTab(null);
+    emptyPane = { group, slot };
+    void tick().then(() => document.querySelector<HTMLElement>(`[data-empty-pane="${slot}"]`)?.focus());
+  }
+
+  // Pressing an empty pane: add a new tab screen to the visible group (it goes into the next pane from the top left)
+  function openInEmptyPane() {
+    createLauncherTab();
+  }
+
+  // Applies the split panes saved in Settings without a restart. Reloading runs config_override_command,
+  // so only when panes changed
+  async function reloadPaneSettings(keys: string[]) {
+    if (!keys.some((key) => key.startsWith('panes.'))) return;
+    const settings = await invoke<{ panes?: PaneBreakpoints }>('get_startup_settings').catch(() => null);
+    if (!settings || destroyed) return;
+    paneBreakpoints = settings.panes ?? DEFAULT_PANE_BREAKPOINTS;
+    relayoutPanes();
+  }
+
+  function movePaneFocus(direction: Direction) {
+    const next = neighbor(focusedSlot, grid, direction);
+    if (next !== null) focusPane(next);
+  }
+
+  // The pane under a point on the screen (CSS px). null outside the tab area
+  function slotAtClientPoint(x: number, y: number): Slot | null {
+    const rect = mainElement.getBoundingClientRect();
+    if (x < rect.left || y < rect.top || x >= rect.right || y >= rect.bottom || rect.width === 0 || rect.height === 0) return null;
+    return slotAtPoint((x - rect.left) / rect.width, (y - rect.top) / rect.height, grid);
+  }
+
+  // When the tab area size changes. If the pane count changes, the groups are rebuilt in tab bar order
+  // (the focused tab stays; the visible group becomes that tab's group).
+  // The width includes the side terminal column (its width changes with whether the front tab has a side terminal; without it,
+  // moving the focus across panes would change the pane count and the groups every time)
+  function relayoutPanes() {
+    const width = tabArea.clientWidth;
+    const height = mainElement.clientHeight;
+    // Do not recompute while hidden (size 0); it would regroup all the tabs
+    if (width === 0 || height === 0) return;
+    const next = gridFor(width, height, paneBreakpoints);
+    if (next.cols === grid.cols && next.rows === grid.rows) return;
+    const capacityChanged = capacityOf(next) !== paneCapacity;
+    // While an empty pane has the focus, its group's first tab is the anchor
+    const anchor = activeTabId === null ? tabGroups.find((g) => g.key === visibleGroup)?.ids[0] : undefined;
+    grid = next;
+    if (capacityChanged) {
+      const entries = regroup(tabs.map((t) => t.id), paneCapacity);
+      tabs.forEach((tab, index) => (tab.group = entries[index].group));
+      if (activeTabId === null && tabs.length > 0) activateTabQuietly(anchor ?? tabs[0].id);
+      return;
+    }
+    // When only the shape changes, the empty pane's focus is clamped to the grid edge; if a tab is there, bring it to the front
+    if (activeTabId === null && emptyPane) {
+      const slot = clampToGrid(emptyPane.slot, grid);
+      const id = paneSlots.get(slot);
+      if (id !== undefined) activateTabQuietly(id);
+      else if (slot !== emptyPane.slot) {
+        // The old empty pane element is removed and the focus falls to the body, so move it to the new element
+        emptyPane = { group: emptyPane.group, slot };
+        void tick().then(() => {
+          // Do not take it from Settings or another dialog
+          if (document.activeElement === null || document.activeElement === document.body) document.querySelector<HTMLElement>(`[data-empty-pane="${slot}"]`)?.focus();
+        });
+      }
     }
   }
 
@@ -802,6 +1072,9 @@
     const index = tabs.findIndex((t) => t.id === id);
     if (index === -1) return;
     sessionTitleSaved.delete(id);
+    const closedGroup = tabs[index].group ?? 0;
+    const closedGroupIndex = tabGroups.findIndex((g) => g.key === closedGroup);
+    const closedPosition = tabGroups[closedGroupIndex]?.ids.indexOf(id) ?? 0;
 
     tabs.splice(index, 1);
     summarizer?.untrack(id);
@@ -811,9 +1084,8 @@
     delete chatTabs[id];
     delete newTabs[id];
 
-    if (activeTabId === id) {
-      const neighbor = tabs[Math.min(index, tabs.length - 1)];
-      activateTab(neighbor ? neighbor.id : null);
+    if (activeTabId === id || (activeTabId === null && emptyPane && !tabs.some((t) => t.group === emptyPane!.group))) {
+      activateTab(neighborAfterClose(id, closedGroup, closedGroupIndex, closedPosition));
     }
 
     resources?.terminal.dispose();
@@ -821,11 +1093,30 @@
     syncOpenDrafts();
   }
 
-  // Dragging in the tab bar. Reorders do not happen in rapid succession, so save right away without throttling
+  // The tab to bring to the front instead of a closed one: preferably from the rest of the same group (the same position after shifting, or the last),
+  // and if the group became empty, the tab at the same position in the neighboring group (right, otherwise left)
+  function neighborAfterClose(closedId: number, group: number, groupIndex: number, position: number): number | null {
+    const groups = groupsOf(tabs.filter((t) => t.id !== closedId).map((t) => ({ id: t.id, group: t.group ?? 0 })));
+    const same = groups.find((g) => g.key === group);
+    const next = same ?? groups[Math.min(groupIndex, groups.length - 1)];
+    if (!next) return null;
+    return next.ids[Math.min(position, next.ids.length - 1)];
+  }
+
+  // Dragging in the tab bar. A tab can move into another group, and an overflow starts a new group to its right. The visible group
+  // is the focused tab's group (if that tab moves to another group, that group is shown).
+  // Reorders do not happen in rapid succession, so save right away without throttling
   function reorderTab(sourceId: number, targetId: number, before: boolean) {
-    const moved = moveTab(tabs, sourceId, targetId, before);
+    const moved = moveInGroups(tabs.map((t) => ({ id: t.id, group: t.group ?? 0 })), sourceId, targetId, before, paneCapacity);
     if (!moved) return;
-    tabs = moved;
+    const byId = new Map(tabs.map((t) => [t.id, t]));
+    tabs = moved.map((entry) => {
+      const tab = byId.get(entry.id)!;
+      tab.group = entry.group;
+      return tab;
+    });
+    // If the last tab of the group whose empty pane had the focus moved, follow that tab (the group is gone)
+    if (activeTabId === null && emptyPane && !tabs.some((t) => t.group === emptyPane!.group)) activateTab(sourceId);
     void saver.flush();
   }
 
@@ -859,8 +1150,9 @@
         // When there is no tab to close, hide the app, the same as closing the window
         // Cmd+W while the confirmation is shown does not close (so a held key's auto-repeat does not skip past the confirmation)
         if (closeConfirm) break;
+        // Do nothing while an empty pane has the focus (activeTabId is null, but there are tabs)
         if (activeTabId !== null) requestCloseTab(activeTabId);
-        else invoke('hide_app');
+        else if (tabs.length === 0) invoke('hide_app');
         break;
       case 'next_tab':
         activateRelativeTab(1);
@@ -892,9 +1184,21 @@
     }
   }
 
+  const ARROW_DIRECTIONS: Record<string, Direction | undefined> = { ArrowLeft: 'left', ArrowRight: 'right', ArrowUp: 'up', ArrowDown: 'down' };
+
   // Cmd+1–8 for the Nth tab, Cmd+9 for the last tab (same as browsers)
   // Registered as capture so it is caught before reaching xterm or ACE
   function handleTabShortcut(event: KeyboardEvent) {
+    // Moving between panes (Cmd+Option+arrows, Alt+arrows on Windows). Taken only while split (with a single pane, they go to ACE's
+    // "add a cursor above / below" and to the shell)
+    const paneKey = isMac ? event.metaKey && event.altKey && !event.ctrlKey : event.altKey && !event.metaKey && !event.ctrlKey;
+    const direction = ARROW_DIRECTIONS[event.key];
+    if (split && paneKey && !event.shiftKey && direction && !showSettings && !showAbout && !showLicenses && !closeConfirm) {
+      event.preventDefault();
+      event.stopPropagation();
+      movePaneFocus(direction);
+      return;
+    }
     if (!(event.metaKey || event.ctrlKey) || event.shiftKey || event.altKey) return;
     if (!/^[1-9]$/.test(event.key)) return;
 
@@ -1013,8 +1317,14 @@
     agentGeneration = agentReset.generation;
     // The startupTab setting, and whether to reopen the tabs from the last exit. Targets not in the settings, and combinations that cannot be opened
     // such as Shell in chat, are moved to ones that can be opened (when reopening, tabs that cannot be opened are dropped)
-    const settings = await invoke<{ tab: TabSpec | null; restoreTabs: boolean }>('get_startup_settings').catch(() => ({ tab: null, restoreTabs: true }));
+    const settings = await invoke<{ tab: TabSpec | null; restoreTabs: boolean; panes?: PaneBreakpoints }>('get_startup_settings').catch(() => ({ tab: null, restoreTabs: true, panes: undefined }));
     restoreEnabled = settings.restoreTabs;
+    paneBreakpoints = settings.panes ?? DEFAULT_PANE_BREAKPOINTS;
+    relayoutPanes();
+    const paneObserver = new ResizeObserver(() => relayoutPanes());
+    paneObserver.observe(tabArea);
+    paneObserver.observe(mainElement);
+    unlisteners.push(() => paneObserver.disconnect());
     const targetList = await invoke<{ targets: TargetInfo[]; error: string | null }>('get_targets').catch((e) => ({ targets: LOCAL_ONLY, error: String(e) }));
     const savedState = restoreEnabled ? parseSavedState(await invoke<string | null>('tab_state_load').catch((e) => (console.warn('tab state:', e), null))) : null;
     // When the settings cannot be read, we cannot tell whether a target was removed or just could not be read, so open the tabs as they are without dropping any
@@ -1062,6 +1372,17 @@
     // Set up the file drop event listener
     await subscribe(
       getCurrentWindow().onDragDropEvent((event) => {
+        // Focus the pane at the drop position before inserting (so nothing goes to another pane's target). The pane is decided by the tab
+        // containing the element there (a drop on an element sticking out of its pane goes to the visible element's tab). The focus does not
+        // move during the drag (over): changing the front tab makes the side terminal column come and go, moving the pane borders away from the drop.
+        // Tauri types the position as PhysicalPosition, but on macOS wry passes points unscaled. Only Windows (WebView2) divides
+        if (event.payload.type === 'drop' && split) {
+          const scale = isMac ? 1 : window.devicePixelRatio || 1;
+          const x = event.payload.position.x / scale;
+          const y = event.payload.position.y / scale;
+          const slot = paneOfEvent(document.elementFromPoint(x, y), x, y);
+          if (slot !== null && slot !== focusedSlot) focusPane(slot);
+        }
         if (event.payload.type === 'drop') {
           // Get the array of dropped file paths
           const paths = event.payload.paths;
@@ -1134,13 +1455,16 @@
 
 <div class="flex flex-col h-screen w-screen">
   <div class="flex items-stretch h-8 shrink-0 bg-[#141414] border-b border-[#333] text-xs select-none">
-    <div class="flex flex-1 min-w-0 overflow-x-auto" use:tabDrag={{ onMove: reorderTab, onStart: startTabDrag, onEnd: endTabDrag }}>
+    <div class="flex flex-1 min-w-0 overflow-x-auto" data-annotate="tab-bar" use:tabDrag={{ onMove: reorderTab, onStart: startTabDrag, onEnd: endTabDrag }}>
+      <!-- Tabs stay in a single keyed each (wrapping them in per-group elements would recreate the tab elements on a regroup:
+           a name being edited loses its selection, and Chromium sends a mouseenter to the tab under the pointer).
+           While split, the group frames are drawn with per-tab classes (tabGroupClasses) -->
       {#each tabs as tab, index (tab.id)}
         {@const avatar = avatarOf(tab)}
         <!-- The pointer entering and leaving is only for showing the tooltip (TabTooltip); the buttons inside handle the actions -->
         <!-- svelte-ignore a11y_no_static_element_interactions -->
         <div
-          class="group relative touch-none flex items-center min-w-0 max-w-[200px] border-r border-[#333] cursor-default {tabClasses(tab.id === activeTabId, tab.agentState === 'needs-answer')}"
+          class="group relative touch-none flex items-center min-w-0 max-w-[200px] border-r border-[#333] cursor-default {tabClasses(tab.id === activeTabId, tab.agentState === 'needs-answer')} {tabGroupClasses(tab.id)}"
           data-tab-id={tab.id}
           style={tab.id === activeTabId ? `background-color: ${TERMINAL_BG_COLOR};` : ''}
           title={tab.id === activeTabId ? tabSummaryTitle(tabHoverText(tab, avatar !== undefined), summaryBarShown ? undefined : tabSummaryOverride(tab.userSummary, tab.summary)) : undefined}
@@ -1254,29 +1578,47 @@
   <!-- The terminal and the input area always stay in place at the same size, and the chat tab and new-tab screen are laid over them.
        Showing and hiding the input area depending on the kind of the front tab would change the cols / rows of the terminal behind.
        The overlaid side needs a z-index because ACE's gutter (z-index: 4) shows through on top -->
-  <div class="flex flex-1 min-h-0">
-    <div class="relative flex flex-col flex-1 min-w-0" bind:this={mainElement} data-annotate="tab-content">
-      <div class="relative flex-1 overflow-hidden" style="background-color: {TERMINAL_BG_COLOR};" bind:this={terminalHost}></div>
-      <div class="h-[100px] shrink-0 border-t border-[#444]" bind:this={editorElement}></div>
+  <div class="flex flex-1 min-h-0" bind:this={tabArea} data-annotate="tab-area">
+    <!-- While split, focus the pressed pane (in the capture phase, before the chat tab and the like inside) -->
+    <!-- svelte-ignore a11y_no_static_element_interactions -->
+    <div class="relative flex-1 min-w-0" bind:this={mainElement} data-annotate="tab-content" onpointerdowncapture={onPanePointerDown} onfocusin={onPaneFocusIn}>
+      <!-- Terminals sit in the upper part of their pane, always keeping TERMINAL_INPUT_HEIGHT at the bottom for the input area
+           (if the pane height changed with the focus, cols / rows would change). The shared input area lies over the focused terminal pane -->
+      <div class="absolute inset-0 overflow-hidden" style="background-color: {TERMINAL_BG_COLOR};" bind:this={terminalHost}></div>
+      {#each contentTabs as tab (tab.id)}
+        <!-- Also placed in the focused terminal's pane (the shared input area lies over it), so the element stays when a press switches the front tab
+             and its mousedown default can be prevented -->
+        {#if tab.kind === 'terminal' && slotOfTab.has(tab.id)}
+          <!-- A press switches the pane, and the shared input area moves here and takes the focus; the press's default must not take that focus away -->
+          <!-- svelte-ignore a11y_no_static_element_interactions -->
+          <div class="absolute border-t border-[#444] bg-[#1b1b1b]" style={inputAreaRect(slotOfTab.get(tab.id)!)} data-input-area-of={tab.id} onmousedown={(event) => event.preventDefault()}></div>
+        {/if}
+      {/each}
+      <!-- Never hidden (editor.focus() in activateTab fails when hidden). A chat tab or an empty pane covers it when in front -->
+      <div class="absolute border-t border-[#444]" style={inputAreaRect(focusedSlot)} bind:this={editorElement}></div>
       {#if activeTab?.kind === 'terminal' && !activeTab.side}
         {@const tabId = activeTab.id}
-        <!-- Terminal tabs have no header, so the button to open the sub-terminal is laid over the top right (semi-transparent so it is not in the way) -->
+        <!-- Terminal tabs have no header, so the button to open the side terminal is laid over the pane's top right (semi-transparent so it is not in the way) -->
         <button
           type="button"
-          class="absolute top-2 right-5 z-10 flex items-center justify-center w-8 h-7 rounded bg-[#333] text-[#eee] opacity-40 hover:opacity-100 transition-opacity"
+          style={cornerRect(focusedSlot)}
+          class="absolute z-10 flex items-center justify-center w-8 h-7 rounded bg-[#333] text-[#eee] opacity-40 hover:opacity-100 transition-opacity"
           title="Open a terminal beside this one"
           aria-label="Open a terminal"
           onclick={() => openSideTerminal(tabId)}
           data-annotate="open-side-terminal"
+          data-focused-pane-overlay
         ><TerminalIcon /></button>
       {/if}
       {#each contentTabs as tab (tab.id)}
         {#if tab.kind === 'launcher'}
-          <NewTab bind:this={newTabs[tab.id]} active={tab.id === activeTabId} onOpen={(spec) => openTab(spec, tab.id, takeDraftFor(spec))} />
+          <NewTab bind:this={newTabs[tab.id]} active={tab.id === activeTabId} visible={slotOfTab.has(tab.id)} rect={paneRect(tab.id)} onOpen={(spec) => openTab(spec, tab.id, takeDraftFor(spec))} />
         {:else if tab.kind === 'chat'}
           <ChatTab
             bind:this={chatTabs[tab.id]}
             active={tab.id === activeTabId}
+            visible={slotOfTab.has(tab.id)}
+            rect={paneRect(tab.id)}
             target={tab.target}
             avatar={avatarOf(tab)}
             agent={tab.agent}
@@ -1308,6 +1650,31 @@
           />
         {/if}
       {/each}
+      {#if split && tabs.length > 0}
+        {#each slotsOf(grid) as slot (slot)}
+          {#if !paneSlots.has(slot)}
+            <!-- An empty pane. Pressing it adds a new tab screen to the visible group (tabs of other groups are not brought in) -->
+            <div
+              class="absolute z-20 flex items-center justify-center bg-[#1b1b1b] text-xs text-[#666] outline-none cursor-pointer"
+              style={slotCss(slot)}
+              role="button"
+              tabindex="-1"
+              aria-label="Open a new tab in this pane"
+              data-empty-pane={slot}
+              data-annotate="empty-pane"
+              onclick={openInEmptyPane}
+              onkeydown={(event) => {
+                if (event.key === 'Enter' || event.key === ' ') {
+                  event.preventDefault();
+                  openInEmptyPane();
+                }
+              }}
+            >Click to open a new tab</div>
+          {/if}
+          <!-- The pane frame. Highlights the focused pane; presses go through to the pane below -->
+          <div class="absolute z-30 pointer-events-none {slot === focusedSlot ? 'pane-frame-focused' : 'pane-frame'}" style={slotCss(slot)}></div>
+        {/each}
+      {/if}
       {#if ready && tabs.length === 0}
         <!-- When there are no tabs at all, show the same thing as the new-tab screen (nothing in the tab bar).
              A tab opened here is appended at the end -->
@@ -1353,7 +1720,7 @@
 </div>
 
 {#if showSettings}
-  <SettingsModal onClose={() => (showSettings = false)} suspended={showAbout || showLicenses} />
+  <SettingsModal onClose={() => (showSettings = false)} onSaved={reloadPaneSettings} suspended={showAbout || showLicenses} />
 {/if}
 
 {#if showAbout}

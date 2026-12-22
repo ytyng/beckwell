@@ -3,6 +3,7 @@ import {
   buildChanges,
   initialValues,
   isOverridden,
+  parseBreakpoints,
   targetFromConfig,
   targetToConfig,
   validate,
@@ -110,5 +111,52 @@ describe('settings form', () => {
     // A value with an overridden child cannot be rewritten as a whole
     expect(isOverridden(['startupTab.agent'], 'startupTab')).toBe(true);
     expect(isOverridden(['startupTab.agent'], 'startupTabX')).toBe(false);
+  });
+});
+
+describe('pane breakpoints', () => {
+  it('parses commas or spaces, and an empty field as never splitting', () => {
+    // Act / Assert
+    expect(parseBreakpoints('1100, 1800 2400')).toEqual({ ok: true, value: [1100, 1800, 2400] });
+    expect(parseBreakpoints('  ')).toEqual({ ok: true, value: [] });
+  });
+
+  it('rejects what the Rust side (panes.rs) rejects', () => {
+    // Act / Assert
+    expect(parseBreakpoints('0').ok).toBe(false);
+    expect(parseBreakpoints('1.5').ok).toBe(false);
+    expect(parseBreakpoints('abc').ok).toBe(false);
+    expect(parseBreakpoints('1 2 3 4').ok).toBe(false);
+    expect(parseBreakpoints('1200, 1100').ok).toBe(false);
+    expect(parseBreakpoints('1100, 1100').ok).toBe(false);
+  });
+
+  it('shows the default when the file has no panes, and writes only what changed (an emptied field as an empty list)', () => {
+    // Arrange
+    const initial = initialValues(view({}));
+    const values = { ...initial, paneColumns: '', paneRows: '800' };
+
+    // Act
+    const changes = buildChanges(values, initial, []);
+
+    // Assert
+    expect(initial.paneColumns).toBe('1100');
+    expect(initial.paneRows).toBe('');
+    expect(buildChanges(initial, initial, [])).toEqual([]);
+    expect(changes).toEqual([
+      { key: 'panes.columnBreakpoints', op: 'set', value: [] },
+      { key: 'panes.rowBreakpoints', op: 'set', value: [800] },
+    ]);
+  });
+
+  it('reports a bad value and leaves it out of the changes', () => {
+    // Arrange
+    const initial = initialValues(view({ panes: { columnBreakpoints: [1200] } }));
+    const values = { ...initial, paneColumns: '1300, 1200' };
+
+    // Act / Assert
+    expect(initial.paneColumns).toBe('1200');
+    expect(validate(values, initial, [])['panes.columnBreakpoints']).toMatch(/ascending/);
+    expect(buildChanges(values, initial, [])).toEqual([]);
   });
 });

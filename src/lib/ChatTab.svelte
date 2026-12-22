@@ -30,7 +30,12 @@
   import type { BackgroundTask, ChatHost, ChatProtocol, Item, ModelChoice, NoteLevel, PermissionDecision, PermissionItem, QuestionItem, RemoteControlState, SessionInfo, SessionSummary, SlashCommand } from '$ai-chat/types.ts';
 
   type Props = {
+    // The tab of the focused pane (it receives keys, search, Esc and the input focus)
     active: boolean;
+    // Whether it is shown (while split into panes, tabs other than the focused one are shown too). Defaults to active
+    visible?: boolean;
+    // The pane's position and size (CSS left / top / width / height). Defaults to filling the tab area
+    rect?: string;
     // Name of the connection target (a target in config.yaml, or local)
     target: string;
     // Agent to launch in this tab
@@ -77,7 +82,7 @@
     // Tab names and summaries remembered per session. Shown in the list of sessions to resume
     sessionSummaries?: SavedSessionSummaries;
   };
-  let { active, target, avatar, agent, presetMessage, initialSubmit, initialCwd, initialResume, initialAttach, initialNotes, initialModel, persistent = false, generation, allocateProcessId, onTitleChange, onAgentStateChange, onMoveSession, terminalOpen = false, onToggleTerminal, onActivity, onStateChange, summaryBar = false, summaryAvailable = false, onToggleSummaryBar, sessionSummaries }: Props = $props();
+  let { active, visible, rect, target, avatar, agent, presetMessage, initialSubmit, initialCwd, initialResume, initialAttach, initialNotes, initialModel, persistent = false, generation, allocateProcessId, onTitleChange, onAgentStateChange, onMoveSession, terminalOpen = false, onToggleTerminal, onActivity, onStateChange, summaryBar = false, summaryAvailable = false, onToggleSummaryBar, sessionSummaries }: Props = $props();
   const remote = target !== LOCAL_TARGET;
   const agentLabel = AGENT_LABELS[agent];
   // Replaced by the list the agent reports once it launches (Claude)
@@ -979,8 +984,9 @@
     editor?.setReadOnly(readOnly);
   });
 
+  // While split, the Tab key can enter this tab (the cwd field and the like) and bring it to the front; leave the focus inside alone then
   $effect(() => {
-    if (active) editor?.focus();
+    if (active && !rootElement?.contains(document.activeElement)) editor?.focus();
   });
 
   // Answering a permission prompt brings the working indicator back to the end of the conversation. In a long conversation it goes off screen, so scroll it into view
@@ -1093,6 +1099,11 @@
   // Return focus to the input box after the confirmation before closing the tab (CloseTabConfirm) is cancelled
   export function focusInput() {
     editor?.focus();
+  }
+
+  /** Whether node is part of this tab's contents (while split, decides which pane an element that got the focus belongs to) */
+  export function containsNode(node: Node): boolean {
+    return rootElement?.contains(node) ?? false;
   }
 
   // When something that goes into the snapshot changes, have the page schedule a save
@@ -1415,7 +1426,8 @@
 <div
   bind:this={rootElement}
   class="absolute inset-0 z-10 flex flex-col bg-[#231003] text-[#d4d4d4] text-sm"
-  style:visibility={active ? 'visible' : 'hidden'}
+  style={rect}
+  style:visibility={(visible ?? active) ? 'visible' : 'hidden'}
 >
   <header class="flex items-center gap-2 px-3 h-10 shrink-0 bg-[#141414] border-b border-[#333] text-xs">
     <div class="flex items-center gap-1 min-w-0 flex-1">

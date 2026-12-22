@@ -187,6 +187,20 @@ Closing the last tab does not quit the app; it shows a screen with no tabs. Quit
 
 Tabs can be dragged to before or after another tab (dropping on the left half of a tab puts it before, the right half after). Press Esc while dragging to cancel. The numbers (⌘1–9) and the order in which tabs are reopened at the next launch follow this order.
 
+### Split panes
+
+When the tab area of the window (its width includes a side terminal opened to the right of a tab) gets larger than the values in the `panes` setting, the tabs are laid out in panes. Each value the width goes past adds a column, and each value the height goes past adds a row (up to 3 values each, so up to 4 x 4). By default, a width over 1100 gives two columns side by side, and rows are not split.
+
+- While split, the tab bar draws the tabs in groups. A group holds up to one tab per pane. Clicking a tab shows its group and focuses that pane. The frame of the visible group and the frame of the focused pane are blue
+- A group's tabs fill the panes from left to right, starting at the top row. Unused panes stay empty (tabs of other groups are not brought in). Clicking an empty pane opens a new tab screen in that group
+- Drag a tab before or after another tab to reorder it or move it to another group. If a group exceeds the pane count, its last tab starts a new group immediately to its right
+- When the number of panes changes, the tabs are regrouped in tab bar order, and the focused tab stays visible
+- A tab opened with ⌘T and the like joins the visible group if it has room, or starts a new group at the right end of the tab bar
+- Closing a tab shifts the rest of its group toward the top left. Closing the last tab of the visible group moves to a neighboring group
+- ⌘⌥ + arrow keys (Alt + arrow keys on Windows) move between panes (only while split; with a single pane the keys go to the input field or the shell as before)
+- A terminal tab's pane keeps room for the input area at the bottom. The input area appears in the focused terminal pane
+- Dropping a file focuses the pane where it is dropped, then the file goes into that tab (the focus does not move while dragging)
+
 ### Unsent messages
 
 Text written in a chat tab's input box but not sent yet is kept as follows.
@@ -385,7 +399,7 @@ ${HOME}/.config/beckwell/config.yaml
 
 ### Settings screen
 
-**Settings…** (Cmd+,) in the app menu edits this file with a form. It covers adding and editing targets (`targets`), the startup tab, tab names and summaries (`tabSummary`), and `config_override_command`.
+**Settings…** (Cmd+,) in the app menu edits this file with a form. It covers adding and editing targets (`targets`), the startup tab, split panes (`panes`; applied as soon as it is saved), tab names and summaries (`tabSummary`), and `config_override_command`.
 
 - The API key (`tabSummary.apiKey`) is not shown on screen. Choosing "Get it from 1Password (recommended) — see below" lets you copy an example of the YAML to store in 1Password and the `op read "op://<vault>/<item>/<field>"` to write in `config_override_command`. "Enter it here (stored as plain text in config.yaml)" writes it to config.yaml in plain text
 - Values provided by `config_override_command` show "Overridden by 1Password", cannot be edited, and are never written back to config.yaml. **Test** runs the command and shows only the number of values it overrides
@@ -470,6 +484,9 @@ tabSummary:
   - `avatar`: the target's avatar (optional). An `http://` / `https://` URL, or the path of a local image file (an absolute path or `~/`; png / jpg / gif / webp, up to 2MB). When given, the tab shows the avatar instead of the target's name (the name appears on hover), and chat tabs also show it at the top of the conversation. If it cannot be loaded, the name is shown instead. A URL image is loaded from that URL each time a tab is opened
 
 - `tabSummary`: automatic tab names and summaries (optional; disabled by default). See "Tab names and summaries" below
+- `panes`: split panes (optional). See "Split panes"
+  - `columnBreakpoints`: add a column each time the width goes past one of these (default `[1100]`). Up to 3 ascending whole numbers greater than 0. `[]` never splits side by side
+  - `rowBreakpoints`: add a row each time the height goes past one of these (default `[]`). The same rules as `columnBreakpoints`
 
 ### Tab names and summaries
 

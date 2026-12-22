@@ -293,6 +293,11 @@ export class TerminalSession {
     this.element.style.visibility = active ? 'visible' : 'hidden';
   }
 
+  /** Position and size within the pane (CSS values). The element is never reparented (that would drop the textarea's focus and an IME composition) */
+  place(rect: { left: string; top: string; width: string; height: string }) {
+    Object.assign(this.element.style, rect);
+  }
+
   // Write output received from Rust (adaptive rendering)
   write(payload: string) {
     const terminal = this.terminal;

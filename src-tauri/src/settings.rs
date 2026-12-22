@@ -34,7 +34,7 @@ use crate::config_override::CONFIG_OVERRIDE_COMMAND_KEY;
 static CONFIG_WRITE_LOCK: Mutex<()> = Mutex::new(());
 
 /// Keys that can be changed from the Settings screen (dot-separated).
-pub const EDITABLE_KEYS: [&str; 13] = [
+pub const EDITABLE_KEYS: [&str; 15] = [
     "startupCommand",
     "workingDirectory",
     "restoreTabs",
@@ -47,6 +47,8 @@ pub const EDITABLE_KEYS: [&str; 13] = [
     "tabSummary.command",
     "tabSummary.apiKey",
     "tabSummary.intervalSeconds",
+    "panes.columnBreakpoints",
+    "panes.rowBreakpoints",
     CONFIG_OVERRIDE_COMMAND_KEY,
 ];
 
@@ -56,13 +58,14 @@ pub const SECRET_KEYS: [&str; 1] = ["tabSummary.apiKey"];
 /// Keys treated as coming from the override when the local file has `config_override_command` but
 /// it is not known which keys it overrides (not loaded, loading, failed). Everything except the
 /// command is locked (making an overridden value look "changed" would just have no effect).
-pub const OVERRIDE_UNKNOWN_KEYS: [&str; 6] = [
+pub const OVERRIDE_UNKNOWN_KEYS: [&str; 7] = [
     "startupCommand",
     "workingDirectory",
     "restoreTabs",
     "startupTab",
     "targets",
     "tabSummary",
+    "panes",
 ];
 
 fn lock_config_writes() -> std::sync::MutexGuard<'static, ()> {
@@ -184,6 +187,7 @@ fn check_value(key: &str, value: &serde_json::Value) -> Result<(), String> {
         }
         "targets" if !value.is_array() => Err("targets must be a list".into()),
         "startupTab" if !value.is_object() => Err("startupTab must be a mapping".into()),
+        "panes.columnBreakpoints" | "panes.rowBreakpoints" if !value.is_array() => Err(format!("{key} must be a list")),
         _ => Ok(()),
     }
 }

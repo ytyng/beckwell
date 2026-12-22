@@ -19,10 +19,15 @@
   } from '$lib/tab-spec';
 
   type Props = {
+    // The tab of the focused pane (it receives the keys)
     active: boolean;
+    // Whether it is shown (while split, tabs other than the focused one are shown too). Defaults to active
+    visible?: boolean;
+    // The pane's position and size (CSS left / top / width / height). Defaults to filling the tab area
+    rect?: string;
     onOpen: (spec: TabSpec) => void;
   };
-  let { active, onOpen }: Props = $props();
+  let { active, visible, rect, onOpen }: Props = $props();
 
   const MODES: TabMode[] = ['chat', 'terminal'];
   const ROWS = ['target', 'mode', 'agent', 'session'] as const;
@@ -102,13 +107,19 @@
     event.preventDefault();
   }
 
+  // While split, the Tab key can enter this screen and bring it to the front; leave the focus inside alone then
   $effect(() => {
-    if (active) root?.focus();
+    if (active && !root?.contains(document.activeElement)) root?.focus();
   });
 
   /** When the tab in the tab bar is pressed again while it is in front (active does not change, so the $effect above does not run) */
   export function focus() {
     root?.focus();
+  }
+
+  /** Whether node is part of this screen (while split, decides which pane an element that got the focus belongs to) */
+  export function containsNode(node: Node): boolean {
+    return root?.contains(node) ?? false;
   }
 
   onMount(async () => {
@@ -142,15 +153,17 @@
 
 <!-- svelte-ignore a11y_no_noninteractive_tabindex, a11y_no_noninteractive_element_interactions -->
 <div
-  class="absolute inset-0 z-10 flex items-center justify-center bg-[#231003] text-[#d4d4d4] text-sm outline-none"
-  style:visibility={active ? 'visible' : 'hidden'}
+  class="absolute inset-0 z-10 flex overflow-auto bg-[#231003] text-[#d4d4d4] text-sm outline-none"
+  style={rect}
+  style:visibility={(visible ?? active) ? 'visible' : 'hidden'}
   tabindex="0"
   role="group"
   aria-label="New tab"
   bind:this={root}
   onkeydown={handleKeydown}
 >
-  <div class="flex flex-col gap-4 w-[560px] max-w-full px-6">
+  <!-- Centered with m-auto (when the pane is small, the overflow can be scrolled into view; items-center would cut off the top) -->
+  <div class="m-auto flex flex-col gap-4 w-[560px] max-w-full px-6 py-4">
     {#each ROWS as row}
       <div class="flex items-center gap-3">
         <div class="shrink-0 w-16 text-xs {focusedRow === row ? 'text-[#e0b36a]' : 'text-[#888]'}">
