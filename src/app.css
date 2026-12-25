@@ -210,6 +210,12 @@
   position: relative;
 }
 
+/* Soft wrap: the line breaks and indentation of the text are kept, and only lines wider than the conversation are folded */
+.code-block > pre {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
 .markdown .code-block {
   margin: 0.6em 0;
 }
