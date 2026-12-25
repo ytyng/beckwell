@@ -15,7 +15,8 @@ const USAGE: &str = "\
 Usage: beckwell [options] [DIRECTORY]
 
 Without options, brings the window to the front.
-DIRECTORY opens a new tab in that local working directory (relative to the caller).
+DIRECTORY opens a new tab in that working directory: relative to the caller for the local
+target, an absolute path on the target for the others.
 
 Options:
   -p, --preset-message <TEXT>  Open a new tab with TEXT in the message input
@@ -26,6 +27,10 @@ Options:
       --mode <chat|terminal>   Screen of the new tab (default: chat)
       --agent <claude|codex|opencode|shell>
                                What the new tab starts (default: claude)
+      --resume <SESSION_ID>    Continue a past session of the agent (chat only; claude or
+                               codex). DIRECTORY must be the one the session was started in
+      --ask-permissions        Ask before the agent changes anything, also on a target
+                               with skipPermissions (chat only; claude or codex)
       --title <TEXT>           Name of the new tab (kept until you rename the tab)
       --summary <TEXT>         Summary of the new tab (kept; the generated summary
                                does not replace it)
@@ -36,8 +41,8 @@ Options:
 
 If standard input is a pipe or a file and neither --preset-message nor
 --new-tab is given, its contents are used as the preset message (also with DIRECTORY).
---target / --mode / --agent / --title / --summary / --notify are ignored unless a new
-tab is opened.";
+--target / --mode / --agent / --ask-permissions / --title / --summary / --notify are
+ignored unless a new tab is opened.";
 
 #[derive(Debug, Default, PartialEq)]
 pub struct Options {
@@ -51,13 +56,15 @@ pub struct Options {
     pub target: Option<String>,
     pub mode: Option<TabMode>,
     pub agent: Option<Agent>,
+    pub resume: Option<String>,
+    pub ask_permissions: bool,
     pub title: Option<String>,
     pub summary: Option<String>,
 }
 
 impl Options {
     fn opens_tab(&self) -> bool {
-        self.new_tab || self.message.is_some() || self.cwd.is_some()
+        self.new_tab || self.message.is_some() || self.cwd.is_some() || self.resume.is_some()
     }
 
     fn reads_stdin(&self) -> bool {
@@ -65,7 +72,7 @@ impl Options {
     }
 
     fn has_tab_spec(&self) -> bool {
-        self.target.is_some() || self.mode.is_some() || self.agent.is_some() || self.title.is_some() || self.summary.is_some() || self.notify
+        self.target.is_some() || self.mode.is_some() || self.agent.is_some() || self.ask_permissions || self.title.is_some() || self.summary.is_some() || self.notify
     }
 }
 
@@ -83,6 +90,10 @@ pub struct TabRequest {
     #[serde(skip)]
     pub notify: bool,
     pub cwd: Option<String>,
+    // ID of the past session to continue
+    pub resume: Option<String>,
+    // Ask for permissions even if the target has skipPermissions
+    pub ask_permissions: bool,
     pub title: Option<String>,
     pub summary: Option<String>,
 }
@@ -104,7 +115,7 @@ pub fn parse_args<I: IntoIterator<Item = String>>(args: I) -> Result<Options, St
             _ => (arg.clone(), None),
         };
         // Don't read --submit=false as "send"
-        if inline_value.is_some() && matches!(name.as_str(), "--help" | "--license" | "--new-tab" | "--submit" | "--notify") {
+        if inline_value.is_some() && matches!(name.as_str(), "--help" | "--license" | "--new-tab" | "--submit" | "--notify" | "--ask-permissions") {
             return Err(format!("{} does not take a value", name));
         }
         match name.as_str() {
@@ -113,13 +124,15 @@ pub fn parse_args<I: IntoIterator<Item = String>>(args: I) -> Result<Options, St
             "-t" | "--new-tab" => options.new_tab = true,
             "-s" | "--submit" => options.submit = true,
             "--notify" => options.notify = true,
-            "-p" | "--preset-message" | "--target" | "--mode" | "--agent" | "--cwd" | "--title" | "--summary" => {
+            "--ask-permissions" => options.ask_permissions = true,
+            "-p" | "--preset-message" | "--target" | "--mode" | "--agent" | "--cwd" | "--resume" | "--title" | "--summary" => {
                 let value = match inline_value {
                     Some(value) => value,
                     None => args.next().ok_or_else(|| format!("{} requires a value", name))?,
                 };
                 match name.as_str() {
                     "--cwd" => options.cwd = Some(value),
+                    "--resume" => options.resume = Some(value),
                     "--target" => options.target = Some(value),
                     "--mode" => options.mode = Some(parse_mode(&value)?),
                     "--agent" => options.agent = Some(parse_agent(&value)?),
@@ -178,8 +191,15 @@ pub fn resolve_request(
     if options.submit && !matches!(mode, TabMode::Chat) {
         return Err("--submit can be used only with --mode chat".to_string());
     }
-    if target_name != target::LOCAL_TARGET && options.cwd.is_some() {
-        return Err("DIRECTORY is supported only for --target local; configure workingDirectory for remote targets".to_string());
+    let agent_chat = matches!(mode, TabMode::Chat) && matches!(agent, Agent::Claude | Agent::Codex);
+    if options.ask_permissions && !agent_chat {
+        return Err("--ask-permissions can be used only with --mode chat and --agent claude or codex".to_string());
+    }
+    if let Some(session_id) = &options.resume {
+        if !agent_chat {
+            return Err("--resume can be used only with --mode chat and --agent claude or codex".to_string());
+        }
+        crate::claude_sessions::check_session_id(session_id)?;
     }
     if target_name != target::LOCAL_TARGET {
         let found = targets()?
@@ -192,6 +212,13 @@ pub fn resolve_request(
         .cwd
         .as_ref()
         .map(|cwd| {
+            // Only the target knows its directories. A relative path has nothing to be relative to
+            if target_name != target::LOCAL_TARGET {
+                if !cwd.starts_with('/') || cwd.chars().any(char::is_control) {
+                    return Err(format!("DIRECTORY must be an absolute path on the target {}: {}", target_name, cwd));
+                }
+                return Ok(cwd.clone());
+            }
             let path = PathBuf::from(target::expand_home(cwd));
             let path = path.canonicalize().map(target::plain_path).map_err(|e| format!("Invalid working directory {}: {}", cwd, e))?;
             if !path.is_dir() {
@@ -208,6 +235,8 @@ pub fn resolve_request(
         submit: options.submit,
         notify: options.notify,
         cwd,
+        resume: options.resume.clone(),
+        ask_permissions: options.ask_permissions,
         title: non_blank(&options.title),
         summary: non_blank(&options.summary),
     }))
@@ -338,7 +367,7 @@ fn client_main() -> Result<(), String> {
         }
     }
     if !options.opens_tab() && options.has_tab_spec() {
-        eprintln!("beckwell: --target / --mode / --agent / --title / --summary / --notify are ignored without --preset-message, --new-tab or DIRECTORY");
+        eprintln!("beckwell: --target / --mode / --agent / --ask-permissions / --title / --summary / --notify are ignored without --preset-message, --new-tab, --resume or DIRECTORY");
     }
 
     let request = resolve_request(&options, configured_targets)?;
@@ -379,6 +408,12 @@ fn request_args(request: &TabRequest) -> Vec<String> {
     }
     if request.notify {
         args.push("--notify".to_string());
+    }
+    if request.ask_permissions {
+        args.push("--ask-permissions".to_string());
+    }
+    if let Some(session_id) = &request.resume {
+        args.push(format!("--resume={}", session_id));
     }
     if let Some(cwd) = &request.cwd {
         args.push(format!("--cwd={}", cwd));
@@ -565,6 +600,8 @@ mod tests {
                 target: Some("york".to_string()),
                 mode: Some(TabMode::Terminal),
                 agent: Some(Agent::Codex),
+                resume: None,
+                ask_permissions: false,
                 title: None,
                 summary: None,
             }
@@ -648,6 +685,8 @@ mod tests {
                 submit: false,
                 notify: false,
                 cwd: None,
+                resume: None,
+                ask_permissions: false,
                 title: None,
                 summary: None,
             })
@@ -685,6 +724,8 @@ mod tests {
             submit: false,
             notify: true,
             cwd: None,
+            resume: None,
+            ask_permissions: false,
             title: Some("--mode=chat = daily".to_string()),
             summary: Some("-t\nline 2".to_string()),
         };
@@ -695,6 +736,41 @@ mod tests {
 
         // Assert
         assert_eq!(resolved, Some(request));
+    }
+
+    #[test]
+    fn resume_opens_a_tab_that_continues_a_session_on_the_target() {
+        // Arrange
+        let targets = || Ok(vec![york(vec![Agent::Claude])]);
+        let options = parse_args(args(&["--resume", "4a230786-b4f3", "--ask-permissions", "--target", "york", "/home/me/no such dir here"])).unwrap();
+
+        // Act: the started app re-reads the arguments the client built
+        let request = resolve_request(&options, targets).unwrap().unwrap();
+        let received = resolve_request(&parse_args(request_args(&request)).unwrap(), targets).unwrap().unwrap();
+
+        // Assert: the directory is not looked up on this machine
+        assert_eq!(received, request);
+        assert_eq!(received.resume.as_deref(), Some("4a230786-b4f3"));
+        assert_eq!(received.cwd.as_deref(), Some("/home/me/no such dir here"));
+        assert!(received.ask_permissions);
+        assert!(!received.submit);
+    }
+
+    #[test]
+    fn resume_and_ask_permissions_are_rejected_where_they_would_do_nothing() {
+        let resolve = |values: &[&str]| {
+            resolve_request(&parse_args(args(values)).unwrap(), || Ok(vec![york(vec![Agent::Claude, Agent::OpenCode])]))
+        };
+
+        assert!(resolve(&["--resume", "abc"]).is_ok());
+        assert!(resolve(&["--resume", "--dangerously-skip-permissions"]).is_err());
+        assert!(resolve(&["--resume", "../abc"]).is_err());
+        assert!(resolve(&["--resume", "abc", "--mode", "terminal"]).is_err());
+        assert!(resolve(&["--resume", "abc", "--agent", "opencode"]).is_err());
+        assert!(resolve(&["-t", "--ask-permissions", "--mode", "terminal"]).is_err());
+        assert!(resolve(&["-t", "--ask-permissions", "--agent", "opencode"]).is_err());
+        assert!(resolve(&["-t", "--target", "york", "relative/dir"]).is_err());
+        assert!(parse_args(args(&["--ask-permissions=no"])).is_err());
     }
 
     #[test]

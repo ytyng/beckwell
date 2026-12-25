@@ -79,6 +79,8 @@ mod tests {
             submit: true,
             notify: true,
             cwd: Some("/work/app".to_string()),
+            resume: None,
+            ask_permissions: false,
             title: None,
             summary: None,
         }
