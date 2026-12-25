@@ -186,6 +186,16 @@ impl Agent {
         Some(std::iter::once(command).chain(args.iter().copied()).collect::<Vec<_>>().join(" "))
     }
 
+    // For a tab that must ask even if the target's own settings skip permissions (defaultMode in
+    // ~/.claude/settings.json, approval_policy in ~/.codex/config.toml). OpenCode has no such option
+    pub fn chat_ask_permissions_args(self) -> &'static [&'static str] {
+        match self {
+            Agent::Claude => &["--permission-mode", "default"],
+            Agent::Codex => &["-c", "approval_policy=\"on-request\"", "-c", "sandbox_mode=\"read-only\""],
+            Agent::OpenCode | Agent::Shell => &[],
+        }
+    }
+
     // Arguments added to the start command when skipping permission prompts in a chat tab
     pub fn chat_skip_permissions_args(self) -> &'static [&'static str] {
         match self {

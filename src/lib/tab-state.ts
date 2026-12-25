@@ -31,6 +31,8 @@ export type SavedChatTab = {
   cwd?: string;
   resume?: string;
   persistent?: boolean;
+  // Ask for permissions even on a target with skipPermissions
+  askPermissions?: boolean;
   attach?: string;
   model?: string;
   draft?: string;
@@ -92,6 +94,7 @@ function parseTab(value: unknown): SavedTab | null {
       cwd: optionalString(tab.cwd),
       resume: optionalString(tab.resume),
       persistent: tab.persistent === true ? true : undefined,
+      askPermissions: tab.askPermissions === true ? true : undefined,
       attach: optionalString(tab.attach),
       model: optionalString(tab.model),
       draft: optionalString(tab.draft),
