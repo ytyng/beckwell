@@ -328,6 +328,7 @@ beckwell --submit -p "Update the dependencies" ~/workspace/my-project  # Send it
 beckwell --submit ~/workspace/my-project < prompt.md                  # Send the contents of standard input
 beckwell -t --title "Daily report" --summary "Write the daily report" ~/workspace/my-project  # Set the tab's name and summary
 beckwell -t --target amedeo --agent codex  # Open a new tab with an empty input box
+beckwell --target amedeo --resume <SESSION_ID> /home/me/my-project    # Continue a session on a target
 beckwell -p "ls -la" --mode terminal --agent shell
 ```
 
@@ -339,14 +340,16 @@ beckwell -p "ls -la" --mode terminal --agent shell
 | `--target <NAME>` | Target (default `local`) |
 | `--mode <chat\|terminal>` | Screen (default `chat`) |
 | `--agent <claude\|codex\|opencode\|shell>` | What to start (default `claude`) |
+| `--resume <SESSION_ID>` | Continue a past session of Claude Code or Codex. Chat screen only. `DIRECTORY` must be the directory the session was started in |
+| `--ask-permissions` | Ask before tools run, even on a target with `skipPermissions: true`. For chat tabs of Claude and Codex. The tab keeps it over Restart, Move… and reopening |
 | `--title <TEXT>` | The tab's name. Treated the same as a name given by double-clicking the tab, and not replaced by the automatic name |
 | `--summary <TEXT>` | The tab's summary. Not replaced by the automatic summary (`tabSummary`), and stays until the tab is closed |
 | `--notify` | Show an OS notification when opening the tab. The title is `--title`, the body `--summary` |
 | `--license` | Prints Beckwell's license and the third-party notices to stdout and exits (does not start or contact the app). The Windows release build is a GUI-subsystem program and shows nothing in a console, so redirect it there: `beckwell.exe --license > licenses.txt` |
 
-- Giving `DIRECTORY` opens a new tab with that directory as cwd (`-t` is not needed). Local relative paths are resolved from the directory where the CLI was run, so `beckwell .` is the same as `beckwell "${PWD}"`. Without `-t`, it can be combined with a message from standard input (`git diff | beckwell .`). Works for both local chats and terminals. A folder argument cannot be given for a remote target; set the target's `workingDirectory` instead
+- Giving `DIRECTORY` opens a new tab with that directory as cwd (`-t` is not needed). Local relative paths are resolved from the directory where the CLI was run, so `beckwell .` is the same as `beckwell "${PWD}"`. Without `-t`, it can be combined with a message from standard input (`git diff | beckwell .`). Works for both local chats and terminals. For a remote target, `DIRECTORY` is an absolute path on the target (it is not looked up on this machine); without it, the target's `workingDirectory` is used
 - When neither `-p` nor `-t` is given and standard input is a pipe or a file, its contents become the message. Input from a terminal is not read
-- `--target` / `--mode` / `--agent` / `--title` / `--summary` / `--notify` are used only when opening a new tab (if none of `-p` / `-t` / `DIRECTORY` / standard input is given, they are ignored with a warning)
+- `--target` / `--mode` / `--agent` / `--ask-permissions` / `--title` / `--summary` / `--notify` are used only when opening a new tab (if none of `-p` / `-t` / `--resume` / `DIRECTORY` / standard input is given, they are ignored with a warning)
 - `--title` and `--summary` are joined into one line (newlines become spaces), and the name is cut at 100 characters and the summary at 500. A value of only whitespace is treated as not given. They can be set on both chat and terminal tabs
 - A given name can be changed or removed by double-clicking the tab. There is no way to change or remove a given summary from the screen. The summary appears in the summary bar (when `tabSummary` is enabled with `display: bar`) or in the tooltip when hovering over the tab. For chat tabs, the name and summary also appear in the list of past sessions
 - If the target is not in `targets`, or the agent given cannot be used on that target, it shows an error and exits

@@ -61,9 +61,9 @@
   // draftId is the ID of the chat tab's draft record (chat/drafts.ts).
   // attach is the ID of the persistent session a reopened chat tab connects to first. terminalAgent is what the terminal tab started (used when reopening)
   // submitMessage is text sent automatically after opening (--submit). Not written to tabs.json, so it is not sent twice when reopened
-  type TabInfo = { id: number; title: string; kind: TabKind; target: string; agent: ChatAgent; presetMessage?: string; submitMessage?: string; cwd?: string; agentState?: AgentState; resume?: string; attach?: string; notes?: TransferNote[]; model?: string; persistent?: boolean; side?: SideInfo; autoTitle?: string; userTitle?: string; summary?: string; userSummary?: string; terminalAgent?: Agent; draftId?: string; group?: number };
+  type TabInfo = { id: number; title: string; kind: TabKind; target: string; agent: ChatAgent; presetMessage?: string; submitMessage?: string; cwd?: string; agentState?: AgentState; resume?: string; attach?: string; notes?: TransferNote[]; model?: string; persistent?: boolean; askPermissions?: boolean; side?: SideInfo; autoTitle?: string; userTitle?: string; summary?: string; userSummary?: string; terminalAgent?: Agent; draftId?: string; group?: number };
   // A tab the command line asked to open (Rust's cli::TabRequest)
-  type CliTabRequest = TabSpec & { message: string | null; submit: boolean; cwd: string | null; title: string | null; summary: string | null };
+  type CliTabRequest = TabSpec & { message: string | null; submit: boolean; cwd: string | null; resume: string | null; ask_permissions: boolean; title: string | null; summary: string | null };
   // startPromise: sending close_shell before start_shell finishes registering does nothing and leaves an orphan PTY, so closing waits for it
   type TerminalResources = { terminal: TerminalSession; editorSession: any; startPromise: Promise<void> };
 
@@ -406,6 +406,7 @@
     const info = tabs.find((t) => t.id === id);
     if (info && userTitle) info.userTitle = userTitle;
     if (info && userSummary) info.userSummary = userSummary;
+    if (info && from.askPermissions) info.askPermissions = true;
   }
 
   function createTerminalTab(target: string = LOCAL_TARGET, agent: Agent = 'shell', replaceId?: number, presetMessage = '', cwd?: string): number | undefined {
@@ -584,10 +585,16 @@
 
   function openCliRequest(request: CliTabRequest) {
     const message = request.message ?? undefined;
-    const id = openTab(request, undefined, request.submit ? undefined : message, request.cwd ?? undefined);
+    const draft = request.submit ? undefined : message;
+    const cwd = request.cwd ?? undefined;
+    // Rust lets --resume through only for chat tabs
+    const id = request.resume && isChatAgent(request.agent)
+      ? createChatTab(request.target, request.agent, undefined, draft, cwd, request.resume)
+      : openTab(request, undefined, draft, cwd);
     const info = tabs.find((t) => t.id === id);
     if (!info) return;
     if (request.submit) info.submitMessage = message;
+    if (request.ask_permissions) info.askPermissions = true;
     info.userTitle = normalizeUserTitle(request.title ?? '');
     info.userSummary = normalizeUserSummary(request.summary ?? '');
   }
@@ -848,6 +855,7 @@
       cwd: snapshot ? snapshot.cwd || undefined : tab.cwd,
       resume: snapshot ? snapshot.resume ?? undefined : tab.resume,
       persistent: tab.persistent || undefined,
+      askPermissions: tab.askPermissions || undefined,
       attach: snapshot ? snapshot.attach ?? undefined : tab.attach,
       model: snapshot ? snapshot.model || undefined : tab.model,
       draft: snapshot ? snapshot.draft || undefined : tab.presetMessage,
@@ -895,6 +903,7 @@
           info.userTitle = tab.userTitle;
           info.summary = tab.summary;
           info.userSummary = tab.userSummary;
+          if (tab.kind === 'chat') info.askPermissions = tab.askPermissions;
         }
         return { id, side: tab.side };
       });
@@ -1630,6 +1639,7 @@
             initialNotes={tab.notes}
             initialModel={tab.model}
             persistent={tab.persistent ?? false}
+            askPermissions={tab.askPermissions ?? false}
             generation={agentGeneration}
             allocateProcessId={() => nextAgentProcessId++}
             onTitleChange={(title) => setTabTitle(tab.id, title)}

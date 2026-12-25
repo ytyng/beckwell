@@ -200,8 +200,27 @@ pub fn resolve_cwd(target: &Target, cwd: Option<String>) -> Result<Option<String
     Ok(Some(cwd))
 }
 
+#[derive(Clone, Copy)]
+enum Permissions {
+    AgentDefault,
+    Skip,
+    Ask,
+}
+
+impl Permissions {
+    // The tab's request to ask wins over the target's skipPermissions
+    fn of(target: &Target, ask: bool) -> Self {
+        match (ask, target.skip_permissions) {
+            (true, _) => Self::Ask,
+            (false, true) => Self::Skip,
+            (false, false) => Self::AgentDefault,
+        }
+    }
+}
+
 // Starts an agent. target is the target's name (local when omitted). resume is the ID of a session
-// to continue (only Claude uses it; for Codex the frontend sends thread/resume). If persistent is
+// to continue (only Claude uses it; for Codex the frontend sends thread/resume). ask_permissions
+// turns off the target's skipPermissions for this tab. If persistent is
 // set, starts an agent that runs detached on the target, or attaches to one that is running
 // (persistent_session.rs)
 #[tauri::command]
@@ -213,6 +232,7 @@ pub async fn agent_start(
     cwd: Option<String>,
     model: Option<String>,
     resume: Option<String>,
+    ask_permissions: Option<bool>,
     persistent: Option<crate::persistent_session::PersistentRequest>,
     app_handle: AppHandle,
 ) -> Result<AgentStarted, String> {
@@ -221,7 +241,7 @@ pub async fn agent_start(
     target.check_agent(agent)?;
     let mut cwd = resolve_cwd(&target, cwd)?;
 
-    let mut argv = agent_argv(agent, target.is_local(), target.skip_permissions, model, resume)?;
+    let mut argv = agent_argv(agent, target.is_local(), Permissions::of(&target, ask_permissions.unwrap_or(false)), model, resume)?;
     if let Some(persistent) = &persistent {
         if agent != Agent::Claude {
             return Err("Persistent sessions are only available for Claude".into());
@@ -340,7 +360,7 @@ pub async fn agent_start(
 fn agent_argv(
     agent: Agent,
     local: bool,
-    skip_permissions: bool,
+    permissions: Permissions,
     model: Option<String>,
     resume: Option<String>,
 ) -> Result<Vec<String>, String> {
@@ -372,9 +392,12 @@ fn agent_argv(
     if agent == Agent::Claude && local {
         argv.push("--chrome".into());
     }
-    if skip_permissions {
-        argv.extend(agent.chat_skip_permissions_args().iter().map(|a| a.to_string()));
-    }
+    let permission_args = match permissions {
+        Permissions::Skip => agent.chat_skip_permissions_args(),
+        Permissions::Ask => agent.chat_ask_permissions_args(),
+        Permissions::AgentDefault => &[],
+    };
+    argv.extend(permission_args.iter().map(|a| a.to_string()));
     if let (Agent::Claude, Some(model)) = (agent, model) {
         check_argument(&model)?;
         argv.push("--model".into());
@@ -440,10 +463,10 @@ mod tests {
     #[test]
     fn agent_argv_adds_skip_permissions_arguments_of_each_agent() {
         // Arrange / Act
-        let claude = agent_argv(Agent::Claude, false, true, Some("opus".into()), None).unwrap();
-        let codex = agent_argv(Agent::Codex, false, true, None, None).unwrap();
-        let plain_claude = agent_argv(Agent::Claude, false, false, None, None).unwrap();
-        let plain_codex = agent_argv(Agent::Codex, false, false, None, None).unwrap();
+        let claude = agent_argv(Agent::Claude, false, Permissions::Skip, Some("opus".into()), None).unwrap();
+        let codex = agent_argv(Agent::Codex, false, Permissions::Skip, None, None).unwrap();
+        let plain_claude = agent_argv(Agent::Claude, false, Permissions::AgentDefault, None, None).unwrap();
+        let plain_codex = agent_argv(Agent::Codex, false, Permissions::AgentDefault, None, None).unwrap();
 
         // Assert: a flag for Claude, an app-server config override for Codex. --model comes after
         // it
@@ -455,13 +478,29 @@ mod tests {
         );
         assert!(!plain_claude.iter().any(|a| a.contains("dangerously")));
         assert_eq!(plain_codex, ["codex", "app-server"]);
-        assert!(agent_argv(Agent::Shell, false, true, None, None).is_err());
+        assert!(agent_argv(Agent::Shell, false, Permissions::Skip, None, None).is_err());
+    }
+
+    #[test]
+    fn a_tab_that_asks_overrides_a_target_that_skips_permissions() {
+        // Arrange
+        let target = Target { skip_permissions: true, ..Target::local(None) };
+
+        // Act
+        let claude = agent_argv(Agent::Claude, false, Permissions::of(&target, true), None, Some("abc".into())).unwrap();
+        let codex = agent_argv(Agent::Codex, false, Permissions::of(&target, true), None, None).unwrap();
+
+        // Assert
+        assert!(!claude.iter().any(|a| a.contains("dangerously")));
+        assert_eq!(&claude[claude.len() - 4..], ["--permission-mode", "default", "--resume", "abc"]);
+        assert_eq!(codex, ["codex", "app-server", "-c", "approval_policy=\"on-request\"", "-c", "sandbox_mode=\"workspace-write\""]);
+        assert!(matches!(Permissions::of(&target, false), Permissions::Skip));
     }
 
     #[test]
     fn agent_argv_starts_opencode_in_acp_mode() {
         // Arrange / Act
-        let opencode = agent_argv(Agent::OpenCode, true, true, Some("openai/gpt-5".into()), Some("ses_1".into())).unwrap();
+        let opencode = agent_argv(Agent::OpenCode, true, Permissions::Skip, Some("openai/gpt-5".into()), Some("ses_1".into())).unwrap();
 
         // Assert: OpenCode chooses the model and the session to continue with ACP requests, so they
         // are not added to the arguments
@@ -471,17 +510,17 @@ mod tests {
     #[test]
     fn agent_argv_rejects_values_read_as_options() {
         // Arrange / Act / Assert
-        assert!(agent_argv(Agent::Claude, false, false, Some("--api-key=x".into()), None).is_err());
-        assert!(agent_argv(Agent::Claude, false, false, Some("-x".into()), None).is_err());
-        assert!(agent_argv(Agent::Claude, false, false, None, Some("--fork".into())).is_err());
+        assert!(agent_argv(Agent::Claude, false, Permissions::AgentDefault, Some("--api-key=x".into()), None).is_err());
+        assert!(agent_argv(Agent::Claude, false, Permissions::AgentDefault, Some("-x".into()), None).is_err());
+        assert!(agent_argv(Agent::Claude, false, Permissions::AgentDefault, None, Some("--fork".into())).is_err());
     }
 
     #[test]
     fn agent_argv_enables_claude_in_chrome_only_for_local_claude() {
         // Arrange / Act
-        let local_claude = agent_argv(Agent::Claude, true, false, None, None).unwrap();
-        let remote_claude = agent_argv(Agent::Claude, false, false, None, None).unwrap();
-        let local_codex = agent_argv(Agent::Codex, true, false, None, None).unwrap();
+        let local_claude = agent_argv(Agent::Claude, true, Permissions::AgentDefault, None, None).unwrap();
+        let remote_claude = agent_argv(Agent::Claude, false, Permissions::AgentDefault, None, None).unwrap();
+        let local_codex = agent_argv(Agent::Codex, true, Permissions::AgentDefault, None, None).unwrap();
 
         // Assert
         assert!(local_claude.contains(&"--chrome".to_string()));

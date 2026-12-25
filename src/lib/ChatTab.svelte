@@ -70,6 +70,8 @@
     // Persistent session (only Claude on an ssh target). Runs the agent detached on the target,
     // and keeps it running even when the tab is closed or the connection drops. On reattach, it replays the output so far and then continues
     persistent?: boolean;
+    // Ask for permissions even if the target skips them (a session handed over by another program)
+    askPermissions?: boolean;
     // Called when the conversation grows or a response ends (schedules generation of the tab name and summary; tab-summary.ts)
     onActivity?: () => void;
     // Called when the state saved for reopening (snapshot) changes (tab-state.ts)
@@ -82,7 +84,7 @@
     // Tab names and summaries remembered per session. Shown in the list of sessions to resume
     sessionSummaries?: SavedSessionSummaries;
   };
-  let { active, visible, rect, target, avatar, agent, presetMessage, initialSubmit, initialCwd, initialResume, initialAttach, initialNotes, initialModel, persistent = false, generation, allocateProcessId, onTitleChange, onAgentStateChange, onMoveSession, terminalOpen = false, onToggleTerminal, onActivity, onStateChange, summaryBar = false, summaryAvailable = false, onToggleSummaryBar, sessionSummaries }: Props = $props();
+  let { active, visible, rect, target, avatar, agent, presetMessage, initialSubmit, initialCwd, initialResume, initialAttach, initialNotes, initialModel, persistent = false, askPermissions = false, generation, allocateProcessId, onTitleChange, onAgentStateChange, onMoveSession, terminalOpen = false, onToggleTerminal, onActivity, onStateChange, summaryBar = false, summaryAvailable = false, onToggleSummaryBar, sessionSummaries }: Props = $props();
   const remote = target !== LOCAL_TARGET;
   const agentLabel = AGENT_LABELS[agent];
   // Replaced by the list the agent reports once it launches (Claude)
@@ -473,6 +475,7 @@
         cwd,
         model: model || null,
         resume,
+        askPermissions,
         persistent: nextPersistentId ? { id: nextPersistentId, attach: attach !== null } : null,
       });
       if (destroyed) {
@@ -489,10 +492,11 @@
       if (processCwd !== cwdInput) sandbox = null;
       processCwd = cwdInput;
       setTitle(started.cwd);
+      const asking = askPermissions ? ' (asks for permissions)' : '';
       const where = started.cwd ? ` in ${started.cwd}` : '';
       // Remotely, what has launched at this point is only the local ssh / kubectl (connection failures arrive after this)
       if (attach) note(`connecting to the persistent session ${attach.slice(0, 8)} on ${target}`);
-      else note(remote ? `connecting to ${target}: ${agent}${where}${persistent ? ' (persistent)' : ''}` : `${agent} started${where}`);
+      else note(remote ? `connecting to ${target}: ${agent}${where}${persistent ? ' (persistent)' : ''}${asking}` : `${agent} started${where}${asking}`);
       if (exitedId !== id) {
         running = true;
         startedProtocol.start({ cwd: started.cwd });
