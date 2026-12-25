@@ -191,7 +191,7 @@ impl Agent {
     pub fn chat_ask_permissions_args(self) -> &'static [&'static str] {
         match self {
             Agent::Claude => &["--permission-mode", "default"],
-            Agent::Codex => &["-c", "approval_policy=\"on-request\"", "-c", "sandbox_mode=\"workspace-write\""],
+            Agent::Codex => &["-c", "approval_policy=\"on-request\"", "-c", "sandbox_mode=\"read-only\""],
             Agent::OpenCode | Agent::Shell => &[],
         }
     }

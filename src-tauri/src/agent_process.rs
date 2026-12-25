@@ -493,7 +493,7 @@ mod tests {
         // Assert
         assert!(!claude.iter().any(|a| a.contains("dangerously")));
         assert_eq!(&claude[claude.len() - 4..], ["--permission-mode", "default", "--resume", "abc"]);
-        assert_eq!(codex, ["codex", "app-server", "-c", "approval_policy=\"on-request\"", "-c", "sandbox_mode=\"workspace-write\""]);
+        assert_eq!(codex, ["codex", "app-server", "-c", "approval_policy=\"on-request\"", "-c", "sandbox_mode=\"read-only\""]);
         assert!(matches!(Permissions::of(&target, false), Permissions::Skip));
     }
 

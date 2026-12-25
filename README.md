@@ -341,7 +341,7 @@ beckwell -p "ls -la" --mode terminal --agent shell
 | `--mode <chat\|terminal>` | Screen (default `chat`) |
 | `--agent <claude\|codex\|opencode\|shell>` | What to start (default `claude`) |
 | `--resume <SESSION_ID>` | Continue a past session of Claude Code or Codex. Chat screen only. `DIRECTORY` must be the directory the session was started in |
-| `--ask-permissions` | Ask before tools run, even on a target with `skipPermissions: true`. For chat tabs of Claude and Codex. The tab keeps it over Restart, Move… and reopening |
+| `--ask-permissions` | Ask before the agent changes anything, even on a target with `skipPermissions: true`. For chat tabs of Claude and Codex. The tab keeps it over Restart, Move… and reopening |
 | `--title <TEXT>` | The tab's name. Treated the same as a name given by double-clicking the tab, and not replaced by the automatic name |
 | `--summary <TEXT>` | The tab's summary. Not replaced by the automatic summary (`tabSummary`), and stays until the tab is closed |
 | `--notify` | Show an OS notification when opening the tab. The title is `--title`, the body `--summary` |

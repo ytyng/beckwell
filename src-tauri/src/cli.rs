@@ -29,8 +29,8 @@ Options:
                                What the new tab starts (default: claude)
       --resume <SESSION_ID>    Continue a past session of the agent (chat only; claude or
                                codex). DIRECTORY must be the one the session was started in
-      --ask-permissions        Ask before tools run, also on a target with skipPermissions
-                               (chat only; claude or codex)
+      --ask-permissions        Ask before the agent changes anything, also on a target
+                               with skipPermissions (chat only; claude or codex)
       --title <TEXT>           Name of the new tab (kept until you rename the tab)
       --summary <TEXT>         Summary of the new tab (kept; the generated summary
                                does not replace it)
