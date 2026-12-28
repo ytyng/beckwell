@@ -72,6 +72,8 @@
     persistent?: boolean;
     // Ask for permissions even if the target skips them (a session handed over by another program)
     askPermissions?: boolean;
+    // Show all of the initialResume session's conversation from the beginning (the --from-top command-line option)
+    initialFromTop?: boolean;
     // Called when the conversation grows or a response ends (schedules generation of the tab name and summary; tab-summary.ts)
     onActivity?: () => void;
     // Called when the state saved for reopening (snapshot) changes (tab-state.ts)
@@ -84,7 +86,7 @@
     // Tab names and summaries remembered per session. Shown in the list of sessions to resume
     sessionSummaries?: SavedSessionSummaries;
   };
-  let { active, visible, rect, target, avatar, agent, presetMessage, initialSubmit, initialCwd, initialResume, initialAttach, initialNotes, initialModel, persistent = false, askPermissions = false, generation, allocateProcessId, onTitleChange, onAgentStateChange, onMoveSession, terminalOpen = false, onToggleTerminal, onActivity, onStateChange, summaryBar = false, summaryAvailable = false, onToggleSummaryBar, sessionSummaries }: Props = $props();
+  let { active, visible, rect, target, avatar, agent, presetMessage, initialSubmit, initialCwd, initialResume, initialAttach, initialNotes, initialModel, persistent = false, askPermissions = false, initialFromTop = false, generation, allocateProcessId, onTitleChange, onAgentStateChange, onMoveSession, terminalOpen = false, onToggleTerminal, onActivity, onStateChange, summaryBar = false, summaryAvailable = false, onToggleSummaryBar, sessionSummaries }: Props = $props();
   const remote = target !== LOCAL_TARGET;
   const agentLabel = AGENT_LABELS[agent];
   // Replaced by the list the agent reports once it launches (Claude)
@@ -242,6 +244,10 @@
   // Whether the end of the conversation is being read. Stops when the user scrolls up and resumes on returning to the bottom (scroll.ts).
   // We want to decide based on the position before items are added, so record it on every scroll (measured after adding, it looks as far from the end as was added)
   let followBottom = true;
+  // initialFromTop holds until the conversation passed when opening has been laid out. Opening it again later is like any other session
+  let openFromTop = untrack(() => initialFromTop);
+  // Where to stay once the past conversation being opened has been laid out. null: follow the end
+  let openingAt: 'start' | 'lastMessage' | null = null;
   let lastScroll: ScrollMetrics = { scrollTop: 0, scrollHeight: 0, clientHeight: 0 };
   function readScroll(): ScrollMetrics {
     const { scrollTop, scrollHeight, clientHeight } = logElement;
@@ -249,7 +255,8 @@
   }
   function handleLogScroll() {
     const metrics = readScroll();
-    followBottom = shouldFollowBottom(followBottom, lastScroll, metrics);
+    // While a past conversation is being opened, the emptied log looks as if the user had returned to the bottom
+    if (openingAt === null) followBottom = shouldFollowBottom(followBottom, lastScroll, metrics);
     lastScroll = metrics;
   }
 
@@ -268,6 +275,30 @@
     // scroll events arrive batched per screen update, so if the user scrolls up right after we scroll here,
     // the event carries only the position after their scroll. Remember where we scrolled to and detect the decrease from there
     lastScroll = readScroll();
+  }
+
+  // Once the past conversation has been laid out: go to its beginning, or put the first line of the last message (the agent's or the
+  // user's) near the top, so a long reply can be read from its beginning. When what follows is shorter than the screen, this is the end
+  async function placeOpened(id: number, at: 'start' | 'lastMessage') {
+    await tick();
+    // Something was sent in the meantime (--submit): stay with that
+    if (id !== processId || followBottom || !logElement) return;
+    const message = [...logElement.querySelectorAll('[data-message]')].pop();
+    if (at === 'start') {
+      logElement.scrollTop = 0;
+    } else if (message) {
+      const margin = parseFloat(getComputedStyle(logElement).fontSize);
+      logElement.scrollTop += message.getBoundingClientRect().top - logElement.getBoundingClientRect().top - margin;
+    }
+    // No scroll event arrives when the conversation fits on the screen
+    handleLogScroll();
+  }
+
+  // The launch failed before the conversation could be laid out
+  function abandonOpening() {
+    if (openingAt === null) return;
+    openingAt = null;
+    followBottom = true;
   }
 
   function setTitle(cwd: string | null) {
@@ -310,6 +341,7 @@
       setReady: (value) => {
         if (!current()) return;
         ready = value;
+        if (value) openFromTop = false;
         if (value && processResume === null) loadPastSessions(id);
         if (value && persistent) loadRunningSessions(id);
         if (value && restartNote) {
@@ -319,6 +351,10 @@
         if (value && pendingNotes.length > 0) {
           pendingNotes.forEach((n) => note(n.text, n.level));
           pendingNotes = [];
+        }
+        if (value && openingAt) {
+          placeOpened(id, openingAt);
+          openingAt = null;
         }
       },
       setSession: (value) => current() && (session = value),
@@ -401,8 +437,9 @@
   // attach is the ID of the persistent session to attach to (persistent-session tabs only).
   // When switching to a different one from the current persistent session, the current one is ended if nobody has used it, and left on the target if it has been used
   // (it can be reattached from the list). Only with end (the Restart button) is the one this tab is attached to ended even if it has been used.
-  // After a disconnect another tab may have taken it over, so even with end it is kept if in use
-  async function startSession(resume: string | null = null, attach: string | null = null, end = false) {
+  // After a disconnect another tab may have taken it over, so even with end it is kept if in use.
+  // relaunch means the user is in the middle of this session (not opening it), so the screen stays at the end
+  async function startSession(resume: string | null = null, attach: string | null = null, end = false, relaunch = false) {
     if (starting || moving) return;
     starting = true;
     // After relaunching, do not silently start sending the queued instructions
@@ -438,7 +475,9 @@
       const id = processId;
       launching = true;
       items = [];
-      followBottom = true;
+      const fromTop = openFromTop && resume !== null && resume === initialResume;
+      openingAt = resume === null || relaunch ? null : fromTop ? 'start' : 'lastMessage';
+      followBottom = openingAt === null;
       session = null;
       busy = false;
       ready = false;
@@ -460,7 +499,8 @@
       protocol = createProtocol(agent, createHost(id), {
         resume,
         // Pass the same cwd as the agent launch, so it reads the records of the same directory
-        readClaudeSessions: (sessionId) => invoke<string>('claude_sessions', { target, cwd, sessionId }),
+        readClaudeSessions: (sessionId) => invoke<string>('claude_sessions', { target, cwd, sessionId, full: fromTop }),
+        fullHistory: fromTop,
         persistent,
         model: model || null,
       });
@@ -503,6 +543,7 @@
         if (active) editor?.focus();
       }
     } catch (e) {
+      abandonOpening();
       note(String(e), 'error');
     } finally {
       starting = false;
@@ -557,7 +598,7 @@
     if (starting) return;
     restartNote = text;
     cwdInput = processCwd;
-    await startSession(session?.sessionId || processResume);
+    await startSession(session?.sessionId || processResume, null, false, true);
   }
 
   // Screen for moving the session to another target (or another directory). Claude only (the record is read and written in Claude Code's format)
@@ -717,7 +758,7 @@
       sandboxRead++;
       sandbox = enabled;
       cwdInput = processCwd;
-      await startSession(session?.sessionId || processResume);
+      await startSession(session?.sessionId || processResume, null, false, true);
       // Also when startSession returns without relaunching (e.g. mid-launch), do not send instructions queued for the process before the toggle
       holdQueue();
     } catch (e) {
@@ -1360,6 +1401,7 @@
         launching = false;
         ready = false;
         busy = false;
+        abandonOpening();
         const code = event.payload.code;
         const fresh = persistentFresh;
         persistentFresh = false;
@@ -1619,13 +1661,13 @@
       {/if}
       {#each items as item, itemIndex}
         {#if item.kind === 'user'}
-          <div class="flex justify-end">
+          <div class="flex justify-end" data-message>
             <Markdown text={item.text} class="max-w-[80%] rounded-lg px-3 py-2 bg-[#3a2a12]" />
           </div>
         {:else if item.kind === 'text'}
           <!-- Button that copies the response as Markdown (CYBERNEURA-DEV-1513). Shown during streaming too (so a response left as streaming because
                the final event never arrived due to a disconnect can still be copied. Copies the text up to the moment of pressing) -->
-          <div class="reply-block">
+          <div class="reply-block" data-message>
             <Markdown text={item.text} streaming={item.streaming} class="leading-relaxed {item.streaming ? 'opacity-80' : ''}" onRender={() => scrollToBottom()} />
             <CopyMarkdownButton text={item.text} />
           </div>

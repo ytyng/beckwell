@@ -29,6 +29,8 @@ Options:
                                What the new tab starts (default: claude)
       --resume <SESSION_ID>    Continue a past session of the agent (chat only; claude or
                                codex). DIRECTORY must be the one the session was started in
+      --from-top               With --resume: load the whole conversation and show it from
+                               the beginning, not the last message (not with --submit)
       --ask-permissions        Ask before the agent changes anything, also on a target
                                with skipPermissions (chat only; claude or codex)
       --title <TEXT>           Name of the new tab (kept until you rename the tab)
@@ -57,6 +59,7 @@ pub struct Options {
     pub mode: Option<TabMode>,
     pub agent: Option<Agent>,
     pub resume: Option<String>,
+    pub from_top: bool,
     pub ask_permissions: bool,
     pub title: Option<String>,
     pub summary: Option<String>,
@@ -92,6 +95,8 @@ pub struct TabRequest {
     pub cwd: Option<String>,
     // ID of the past session to continue
     pub resume: Option<String>,
+    // Show all of that session's conversation, from the beginning
+    pub from_top: bool,
     // Ask for permissions even if the target has skipPermissions
     pub ask_permissions: bool,
     pub title: Option<String>,
@@ -115,7 +120,7 @@ pub fn parse_args<I: IntoIterator<Item = String>>(args: I) -> Result<Options, St
             _ => (arg.clone(), None),
         };
         // Don't read --submit=false as "send"
-        if inline_value.is_some() && matches!(name.as_str(), "--help" | "--license" | "--new-tab" | "--submit" | "--notify" | "--ask-permissions") {
+        if inline_value.is_some() && matches!(name.as_str(), "--help" | "--license" | "--new-tab" | "--submit" | "--notify" | "--ask-permissions" | "--from-top") {
             return Err(format!("{} does not take a value", name));
         }
         match name.as_str() {
@@ -125,6 +130,7 @@ pub fn parse_args<I: IntoIterator<Item = String>>(args: I) -> Result<Options, St
             "-s" | "--submit" => options.submit = true,
             "--notify" => options.notify = true,
             "--ask-permissions" => options.ask_permissions = true,
+            "--from-top" => options.from_top = true,
             "-p" | "--preset-message" | "--target" | "--mode" | "--agent" | "--cwd" | "--resume" | "--title" | "--summary" => {
                 let value = match inline_value {
                     Some(value) => value,
@@ -177,6 +183,13 @@ pub fn resolve_request(
     // success
     if options.submit && options.message.as_deref().unwrap_or_default().trim().is_empty() {
         return Err("--submit requires a message (--preset-message or standard input)".to_string());
+    }
+    if options.from_top && options.resume.is_none() {
+        return Err("--from-top requires --resume".to_string());
+    }
+    // Sending goes to the end of the conversation, to show the reply
+    if options.from_top && options.submit {
+        return Err("--from-top cannot be used with --submit".to_string());
     }
     if !options.opens_tab() {
         return Ok(None);
@@ -236,6 +249,7 @@ pub fn resolve_request(
         notify: options.notify,
         cwd,
         resume: options.resume.clone(),
+        from_top: options.from_top,
         ask_permissions: options.ask_permissions,
         title: non_blank(&options.title),
         summary: non_blank(&options.summary),
@@ -414,6 +428,9 @@ fn request_args(request: &TabRequest) -> Vec<String> {
     }
     if let Some(session_id) = &request.resume {
         args.push(format!("--resume={}", session_id));
+    }
+    if request.from_top {
+        args.push("--from-top".to_string());
     }
     if let Some(cwd) = &request.cwd {
         args.push(format!("--cwd={}", cwd));
@@ -602,6 +619,7 @@ mod tests {
                 agent: Some(Agent::Codex),
                 resume: None,
                 ask_permissions: false,
+                from_top: false,
                 title: None,
                 summary: None,
             }
@@ -687,6 +705,7 @@ mod tests {
                 cwd: None,
                 resume: None,
                 ask_permissions: false,
+                from_top: false,
                 title: None,
                 summary: None,
             })
@@ -726,6 +745,7 @@ mod tests {
             cwd: None,
             resume: None,
             ask_permissions: false,
+            from_top: false,
             title: Some("--mode=chat = daily".to_string()),
             summary: Some("-t\nline 2".to_string()),
         };
@@ -742,7 +762,7 @@ mod tests {
     fn resume_opens_a_tab_that_continues_a_session_on_the_target() {
         // Arrange
         let targets = || Ok(vec![york(vec![Agent::Claude])]);
-        let options = parse_args(args(&["--resume", "4a230786-b4f3", "--ask-permissions", "--target", "york", "/home/me/no such dir here"])).unwrap();
+        let options = parse_args(args(&["--resume", "4a230786-b4f3", "--from-top", "--ask-permissions", "--target", "york", "/home/me/no such dir here"])).unwrap();
 
         // Act: the started app re-reads the arguments the client built
         let request = resolve_request(&options, targets).unwrap().unwrap();
@@ -753,11 +773,12 @@ mod tests {
         assert_eq!(received.resume.as_deref(), Some("4a230786-b4f3"));
         assert_eq!(received.cwd.as_deref(), Some("/home/me/no such dir here"));
         assert!(received.ask_permissions);
+        assert!(received.from_top);
         assert!(!received.submit);
     }
 
     #[test]
-    fn resume_and_ask_permissions_are_rejected_where_they_would_do_nothing() {
+    fn resume_and_its_options_are_rejected_where_they_would_do_nothing() {
         let resolve = |values: &[&str]| {
             resolve_request(&parse_args(args(values)).unwrap(), || Ok(vec![york(vec![Agent::Claude, Agent::OpenCode])]))
         };
@@ -771,6 +792,10 @@ mod tests {
         assert!(resolve(&["-t", "--ask-permissions", "--agent", "opencode"]).is_err());
         assert!(resolve(&["-t", "--target", "york", "relative/dir"]).is_err());
         assert!(parse_args(args(&["--ask-permissions=no"])).is_err());
+        assert!(resolve(&["--resume", "abc", "--from-top", "-p", "draft"]).is_ok());
+        assert!(resolve(&["--resume", "abc", "--from-top", "-p", "sent", "--submit"]).is_err());
+        assert!(resolve(&["--from-top"]).is_err());
+        assert!(resolve(&["-t", "--from-top"]).is_err());
     }
 
     #[test]

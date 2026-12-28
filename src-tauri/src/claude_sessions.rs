@@ -8,6 +8,8 @@ use std::time::{Duration, Instant};
 
 // So that calls don't keep waiting when ssh can't connect, for example
 const READ_TIMEOUT: Duration = Duration::from_secs(20);
+// A whole record can be tens of MB, and it may come over ssh
+const FULL_READ_TIMEOUT: Duration = Duration::from_secs(60);
 
 // The number of sessions shown in the list. More than can be followed by eye, so they can be found
 // by filtering
@@ -15,8 +17,8 @@ const LIST_LIMIT: usize = 200;
 // The maximum length of the line used as a title. Keeps the list output from growing when the last
 // input was a long paste, for example
 const TITLE_LINE_LENGTH: usize = 4000;
-// The limit when reading one session. Huge lines such as pasted images are discarded, and only the
-// last HISTORY_LINES lines are passed on
+// The limits when reading one session, unless all of it is asked for. Huge lines such as pasted
+// images are discarded, and only the last HISTORY_LINES lines are passed on
 const HISTORY_LINE_LENGTH: usize = 60000;
 const HISTORY_LINES: usize = 800;
 
@@ -70,17 +72,32 @@ fn list_script() -> String {
     )
 }
 
-// Prints the conversation lines of one session (the user's and the assistant's messages)
-fn read_script(session_id: &str) -> Result<String, String> {
+// Prints the conversation lines of one session (the user's and the assistant's messages). If the
+// limits left some out, a line "@@omitted <older lines> <too long lines>" comes first
+// (parseOmitted in the chat engine). full has no limits, and uses grep because awk is slow on big
+// records (see list_script). NULs left by a crash would make the line unreadable as JSON
+fn read_script(session_id: &str, full: bool) -> Result<String, String> {
     check_session_id(session_id)?;
+    let print = if full {
+        "LC_ALL=C grep -a -E '\"type\":\"(user|assistant)\"' || [ $? -eq 1 ]\n".to_string()
+    } else {
+        format!(
+            concat!(
+                "awk -v max={} '!/\"type\":\"(user|assistant)\"/{{next}} length($0) > {}{{long++; next}} {{line[n++ % max]=$0}} ",
+                "END{{first=(n > max ? n - max : 0); if(first || long) print \"@@omitted \" first+0 \" \" long+0; ",
+                "for(i=first; i<n; i++) print line[i % max]}}'\n",
+            ),
+            HISTORY_LINES, HISTORY_LINE_LENGTH,
+        )
+    };
     Ok(format!(
         concat!(
             "{}",
             "f=\"$d/{}.jsonl\"\n",
-            "[ -f \"$f\" ] || {{ echo \"Session not found: $f\" >&2; exit 1; }}\n",
-            "awk 'length($0) <= {} && /\"type\":\"(user|assistant)\"/' \"$f\" | tail -n {}\n",
+            "[ -r \"$f\" ] || {{ echo \"Session not found: $f\" >&2; exit 1; }}\n",
+            "LC_ALL=C tr -d '\\000' <\"$f\" | {}",
         ),
-        PROJECT_DIRECTORY, session_id, HISTORY_LINE_LENGTH, HISTORY_LINES,
+        PROJECT_DIRECTORY, session_id, print,
     ))
 }
 
@@ -92,8 +109,8 @@ fn read_all(mut reader: impl Read + Send + 'static) -> std::thread::JoinHandle<V
     })
 }
 
-fn run(command: Command) -> Result<String, String> {
-    run_with(command, None, READ_TIMEOUT, "read the sessions").map(|out| String::from_utf8_lossy(&out).into_owned())
+fn run(command: Command, timeout: Duration) -> Result<String, String> {
+    run_with(command, None, timeout, "read the sessions").map(|out| String::from_utf8_lossy(&out).into_owned())
 }
 
 // If input is given, feeds it to standard input. what goes in the error message: what we were
@@ -146,22 +163,26 @@ pub(crate) fn run_with(mut command: Command, input: Option<Vec<u8>>, timeout: Du
 
 // Without session_id, the list of sessions for that working directory. With it, that session's
 // conversation. cwd is interpreted the same as in agent_start (pass the same value and it reads the
-// records of the directory the agent starts in)
+// records of the directory the agent starts in). full reads the whole conversation, without the
+// limits
 #[tauri::command]
 pub async fn claude_sessions(
     target: Option<String>,
     cwd: Option<String>,
     session_id: Option<String>,
+    full: Option<bool>,
 ) -> Result<String, String> {
     let (target, _config) = super::resolve_target(target.as_deref())?;
     let cwd = crate::agent_process::resolve_cwd(&target, cwd)?;
+    let full = full.unwrap_or(false);
+    let timeout = if full { FULL_READ_TIMEOUT } else { READ_TIMEOUT };
     let script = match session_id {
-        Some(id) => read_script(&id)?,
+        Some(id) => read_script(&id, full)?,
         None => list_script(),
     };
     let argv = ["sh".to_string(), "-c".to_string(), script];
     let command = crate::target::pipe_command(&target, cwd.as_deref(), &argv);
-    tauri::async_runtime::spawn_blocking(move || run(command))
+    tauri::async_runtime::spawn_blocking(move || run(command, timeout))
         .await
         .map_err(|e| e.to_string())?
 }
@@ -230,7 +251,7 @@ mod tests {
     fn run_script(script: &str, config: &std::path::Path, work: &std::path::Path) -> Result<String, String> {
         let mut command = Command::new("sh");
         command.arg("-c").arg(script).current_dir(work).env("CLAUDE_CONFIG_DIR", config);
-        run(command)
+        run(command, READ_TIMEOUT)
     }
 
     #[test]
@@ -306,16 +327,54 @@ mod tests {
         .unwrap();
 
         // Act
-        let output = run_script(&read_script("aaaa-1111").unwrap(), &config, &work).unwrap();
+        let output = run_script(&read_script("aaaa-1111", false).unwrap(), &config, &work).unwrap();
 
         // Assert
         assert_eq!(
             output,
             concat!(
+                "@@omitted 0 1\n",
                 "{\"parentUuid\":null,\"type\":\"user\",\"message\":{\"content\":\"hi\"}}\n",
                 "{\"parentUuid\":\"a\",\"message\":{\"content\":[]},\"type\":\"assistant\"}\n",
             )
         );
+    }
+
+    #[test]
+    fn read_script_tells_how_many_older_lines_it_left_out() {
+        // Arrange
+        let (config, work, project) = fixture("older");
+        let record = |count: usize| -> Vec<String> {
+            (0..count).map(|i| format!("{{\"type\":\"user\",\"message\":{{\"content\":\"{}\"}}}}", i)).collect()
+        };
+        let read = |lines: &[String]| {
+            std::fs::write(project.join("aaaa-1111.jsonl"), lines.join("\n") + "\n").unwrap();
+            run_script(&read_script("aaaa-1111", false).unwrap(), &config, &work).unwrap()
+        };
+        let fits = record(HISTORY_LINES);
+        let longer = record(HISTORY_LINES + 3);
+
+        // Act / Assert: the newest lines, in their order
+        assert_eq!(read(&fits), fits.join("\n") + "\n");
+        assert_eq!(read(&longer), format!("@@omitted 3 0\n{}\n", longer[3..].join("\n")));
+    }
+
+    #[test]
+    fn read_script_prints_the_whole_conversation_when_asked() {
+        // Arrange
+        let (config, work, project) = fixture("full");
+        let huge = format!("{{\"type\":\"user\",\"message\":\"{}\"}}", "x".repeat(HISTORY_LINE_LENGTH));
+        let mut lines = vec![huge];
+        lines.extend((0..HISTORY_LINES + 3).map(|i| format!("{{\"type\":\"assistant\",\"message\":\"日本語 {}\"}}", i)));
+        let conversation = lines.join("\n") + "\n";
+        std::fs::write(project.join("aaaa-1111.jsonl"), format!("{{\"type\":\"mode\"}}\n\0\0{}", conversation)).unwrap();
+        std::fs::write(project.join("bbbb-2222.jsonl"), "{\"type\":\"mode\"}\n").unwrap();
+        let read = |id: &str| run_script(&read_script(id, true).unwrap(), &config, &work);
+
+        // Act / Assert
+        assert_eq!(read("aaaa-1111").unwrap(), conversation);
+        assert_eq!(read("bbbb-2222").unwrap(), "", "a record without a conversation is not an error");
+        assert!(read("cccc-3333").unwrap_err().starts_with("Session not found"));
     }
 
     #[test]
@@ -324,7 +383,7 @@ mod tests {
         let (config, work, _project) = fixture("missing");
 
         // Act
-        let result = run_script(&read_script("aaaa-1111").unwrap(), &config, &work);
+        let result = run_script(&read_script("aaaa-1111", false).unwrap(), &config, &work);
 
         // Assert
         assert!(result.unwrap_err().starts_with("Session not found"));
@@ -335,7 +394,7 @@ mod tests {
         assert!(check_session_id("0451bf91-59ee-4176-8eb2-3fc97d838173").is_ok());
         for id in ["", "-x", "a/b", "../a", "a b", "a'b", "a$b"] {
             assert!(check_session_id(id).is_err(), "{}", id);
-            assert!(read_script(id).is_err(), "{}", id);
+            assert!(read_script(id, false).is_err(), "{}", id);
         }
     }
 }
