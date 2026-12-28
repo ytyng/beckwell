@@ -245,7 +245,7 @@ Starts Claude Code (the `claude` command in stream-json mode) or Codex (`codex a
   - `/permissions`: the list of permission rules (display only; change them in the settings file)
   - `/plan`: switches to plan mode (`Plan` appears at the top). `/plan off` goes back to the previous mode
 - Write in the input box at the bottom and send with ⌘Enter (or Send)
-- Right after opening, the list of past sessions for that working directory is shown. Choosing one shows the conversation so far and continues from there (sessions created with `claude` / `codex` in a terminal can be chosen too). Sending a message without choosing starts a new session, and the list goes away
+- Right after opening, the list of past sessions for that working directory is shown. Choosing one shows the conversation so far, from the first line of its last message, and continues from there (sessions created with `claude` / `codex` in a terminal can be chosen too). Sending a message without choosing starts a new session, and the list goes away
 - Tab names and summaries given in chat tabs while `tabSummary` is enabled are remembered per session; the list shows the tab name instead of the title, with the summary below it (see "Tab names and summaries")
 - Typing in the input field at the top of the list filters by title (including remembered tab names and summaries) or session ID (from the start; pasting a whole UUID also works). Words separated by spaces leave only the entries containing all of them. Choose with ↑ / ↓ and continue with Enter. The list shows the newest 200 (100 for Codex). When the list was opened by sending `/resume` from the input box, focus moves to the filter field so you can filter right away
 - Your messages and the agent's replies are rendered as Markdown (headings, lists, code blocks, tables, etc.). Clicking an `http(s)` link opens it in the browser, and a `mailto` link in the mail app (other links are not opened). Images are not loaded; they are shown as links
@@ -341,6 +341,7 @@ beckwell -p "ls -la" --mode terminal --agent shell
 | `--mode <chat\|terminal>` | Screen (default `chat`) |
 | `--agent <claude\|codex\|opencode\|shell>` | What to start (default `claude`) |
 | `--resume <SESSION_ID>` | Continue a past session of Claude Code or Codex. Chat screen only. `DIRECTORY` must be the directory the session was started in |
+| `--from-top` | With `--resume`: load the whole conversation and show it from the beginning, not from the last message. Not with `--submit` |
 | `--ask-permissions` | Ask before the agent changes anything, even on a target with `skipPermissions: true`. For chat tabs of Claude and Codex. The tab keeps it over Restart, Move… and reopening |
 | `--title <TEXT>` | The tab's name. Treated the same as a name given by double-clicking the tab, and not replaced by the automatic name |
 | `--summary <TEXT>` | The tab's summary. Not replaced by the automatic summary (`tabSummary`), and stays until the tab is closed |

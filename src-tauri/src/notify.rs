@@ -81,6 +81,7 @@ mod tests {
             cwd: Some("/work/app".to_string()),
             resume: None,
             ask_permissions: false,
+            from_top: false,
             title: None,
             summary: None,
         }

@@ -22,14 +22,14 @@ command -v beckwell && beckwell --help
   CLI. It creates `/usr/local/bin/beckwell`.
 - Use only the options that `--help` lists. `--submit` needs 0.55 or later, `--title`
   and `--summary` need 0.56 or later, `--notify` needs 0.57 or later, `--resume` and
-  `--ask-permissions` need 0.66 or later. An older app stops with `Unknown argument`.
+  `--ask-permissions` need 0.66 or later, `--from-top` needs 0.67 or later. An older app stops with `Unknown argument`.
 
 ## Synopsis
 
 ```
 beckwell [-p TEXT | -t] [-s] [--target NAME] [--mode chat|terminal]
          [--agent claude|codex|opencode|shell] [--title TEXT] [--summary TEXT]
-         [--resume SESSION_ID] [--ask-permissions] [--notify] [DIRECTORY]
+         [--resume SESSION_ID [--from-top]] [--ask-permissions] [--notify] [DIRECTORY]
 ```
 
 | Option | Meaning |
@@ -41,6 +41,7 @@ beckwell [-p TEXT | -t] [-s] [--target NAME] [--mode chat|terminal]
 | `--mode <chat\|terminal>` | Screen of the tab. Default `chat` |
 | `--agent <claude\|codex\|opencode\|shell>` | What the tab starts. Default `claude`. `shell` needs `--mode terminal` |
 | `--resume <SESSION_ID>` | Continue a past Claude Code or Codex session. Chat tabs only. `DIRECTORY` must be the directory the session was started in |
+| `--from-top` | With `--resume`: load the whole conversation and show it from the beginning, not from the last message. Not with `--submit` |
 | `--ask-permissions` | Ask before the agent changes anything, even on a target that skips permissions. Chat tabs of `claude` and `codex` |
 | `--title <TEXT>` | Name shown on the tab. It stays until the user renames the tab |
 | `--summary <TEXT>` | Summary of the tab (summary bar, tab tooltip, session list). It stays until the tab is closed |

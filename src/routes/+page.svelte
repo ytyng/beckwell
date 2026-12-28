@@ -61,9 +61,10 @@
   // draftId is the ID of the chat tab's draft record (chat/drafts.ts).
   // attach is the ID of the persistent session a reopened chat tab connects to first. terminalAgent is what the terminal tab started (used when reopening)
   // submitMessage is text sent automatically after opening (--submit). Not written to tabs.json, so it is not sent twice when reopened
-  type TabInfo = { id: number; title: string; kind: TabKind; target: string; agent: ChatAgent; presetMessage?: string; submitMessage?: string; cwd?: string; agentState?: AgentState; resume?: string; attach?: string; notes?: TransferNote[]; model?: string; persistent?: boolean; askPermissions?: boolean; side?: SideInfo; autoTitle?: string; userTitle?: string; summary?: string; userSummary?: string; terminalAgent?: Agent; draftId?: string; group?: number };
+  // fromTop shows the resumed conversation from the beginning (--from-top). Not written to tabs.json either: a reopened tab opens at the last message
+  type TabInfo = { id: number; title: string; kind: TabKind; target: string; agent: ChatAgent; presetMessage?: string; submitMessage?: string; cwd?: string; agentState?: AgentState; resume?: string; attach?: string; notes?: TransferNote[]; model?: string; persistent?: boolean; askPermissions?: boolean; fromTop?: boolean; side?: SideInfo; autoTitle?: string; userTitle?: string; summary?: string; userSummary?: string; terminalAgent?: Agent; draftId?: string; group?: number };
   // A tab the command line asked to open (Rust's cli::TabRequest)
-  type CliTabRequest = TabSpec & { message: string | null; submit: boolean; cwd: string | null; resume: string | null; ask_permissions: boolean; title: string | null; summary: string | null };
+  type CliTabRequest = TabSpec & { message: string | null; submit: boolean; cwd: string | null; resume: string | null; ask_permissions: boolean; from_top: boolean; title: string | null; summary: string | null };
   // startPromise: sending close_shell before start_shell finishes registering does nothing and leaves an orphan PTY, so closing waits for it
   type TerminalResources = { terminal: TerminalSession; editorSession: any; startPromise: Promise<void> };
 
@@ -595,6 +596,7 @@
     if (!info) return;
     if (request.submit) info.submitMessage = message;
     if (request.ask_permissions) info.askPermissions = true;
+    if (request.from_top) info.fromTop = true;
     info.userTitle = normalizeUserTitle(request.title ?? '');
     info.userSummary = normalizeUserSummary(request.summary ?? '');
   }
@@ -1640,6 +1642,7 @@
             initialModel={tab.model}
             persistent={tab.persistent ?? false}
             askPermissions={tab.askPermissions ?? false}
+            initialFromTop={tab.fromTop ?? false}
             generation={agentGeneration}
             allocateProcessId={() => nextAgentProcessId++}
             onTitleChange={(title) => setTabTitle(tab.id, title)}
