@@ -1,3 +1,5 @@
+import { VisibleRenderers } from '$lib/visible-renderers';
+import { attachWebgl } from '$lib/terminal-webgl';
 import type { Agent } from '$lib/tab-spec';
 import { invoke } from '@tauri-apps/api/core';
 import { openUrl } from '@tauri-apps/plugin-opener';
@@ -11,8 +13,8 @@ const FONT_FAMILY =
   '"RobotoMono Nerd Font Mono", "RobotoMono Nerd Font", "Roboto Mono", Consolas, "Courier New", monospace';
 
 type XtermModules = {
-  Terminal: typeof import('@xterm/xterm').Terminal;
   WebglAddon: typeof import('@xterm/addon-webgl').WebglAddon;
+  Terminal: typeof import('@xterm/xterm').Terminal;
   Unicode11Addon: typeof import('@xterm/addon-unicode11').Unicode11Addon;
   WebLinksAddon: typeof import('@xterm/addon-web-links').WebLinksAddon;
   SearchAddon: typeof import('@xterm/addon-search').SearchAddon;
@@ -22,9 +24,9 @@ let xtermModulesPromise: Promise<XtermModules> | null = null;
 
 async function loadXtermModules(): Promise<XtermModules> {
   xtermModulesPromise ??= (async () => {
-    const [{ Terminal }, { WebglAddon }, { Unicode11Addon }, { WebLinksAddon }, { SearchAddon }] = await Promise.all([
-      import('@xterm/xterm'),
+    const [{ WebglAddon }, { Terminal }, { Unicode11Addon }, { WebLinksAddon }, { SearchAddon }] = await Promise.all([
       import('@xterm/addon-webgl'),
+      import('@xterm/xterm'),
       import('@xterm/addon-unicode11'),
       import('@xterm/addon-web-links'),
       import('@xterm/addon-search'),
@@ -34,7 +36,7 @@ async function loadXtermModules(): Promise<XtermModules> {
     await document.fonts.ready;
     await document.fonts.load('14px "RobotoMono Nerd Font Mono"');
 
-    return { Terminal, WebglAddon, Unicode11Addon, WebLinksAddon, SearchAddon };
+    return { WebglAddon, Terminal, Unicode11Addon, WebLinksAddon, SearchAddon };
   })();
   return xtermModulesPromise;
 }
@@ -52,6 +54,12 @@ export type TerminalSessionOptions = {
   // Called when output has been drawn to the screen (used to schedule generating the tab name and summary; tab-summary.ts)
   onOutput?: () => void;
 };
+
+const visibleSessions = new Set<TerminalSession>();
+const renderers = new VisibleRenderers<TerminalSession>(
+  (session, onLost) => session.attachRenderer(onLost),
+  (session) => session.refreshRenderer(),
+);
 
 // The terminal for one tab (xterm.js + the PTY on the Rust side)
 export class TerminalSession {
@@ -82,6 +90,8 @@ export class TerminalSession {
   private inputQueue: Promise<unknown> = Promise.resolve();
   private pendingInputs = 0;
   private disposed = false;
+  private active = false;
+  private webglAddon: XtermModules['WebglAddon'] | null = null;
   // Apart from the queue limit on the Rust side (256), keep closures waiting for invoke to finish from piling up
   private static readonly MAX_PENDING_INPUTS = 512;
 
@@ -90,13 +100,13 @@ export class TerminalSession {
     this.element = document.createElement('div');
     this.element.className = 'absolute inset-0 overflow-hidden ps-2';
     this.element.style.backgroundColor = TERMINAL_BG_COLOR;
-    // With display: none, cols/rows are computed from a size of 0 and shrink to the minimum, so hide it with visibility instead
-    this.element.style.visibility = 'hidden';
+    // Hidden terminals retain their PTY size; fitting is deferred until they are shown.
+    this.element.style.display = 'none';
     host.appendChild(this.element);
   }
 
   async open(options: TerminalSessionOptions) {
-    const { Terminal, WebglAddon, Unicode11Addon, WebLinksAddon, SearchAddon } = await loadXtermModules();
+    const { WebglAddon, Terminal, Unicode11Addon, WebLinksAddon, SearchAddon } = await loadXtermModules();
     // If the tab was closed while the module was loading, do not create xterm on the detached element
     if (this.disposed) return;
 
@@ -117,6 +127,7 @@ export class TerminalSession {
       },
     });
     this.terminal = terminal;
+    this.webglAddon = WebglAddon;
 
     // Load the Unicode11 addon
     terminal.loadAddon(new Unicode11Addon());
@@ -135,14 +146,11 @@ export class TerminalSession {
     this.search = search;
     if (options.onOutput) terminal.onWriteParsed(options.onOutput);
 
-    // Load the WebGL addon (fast rendering)
-    try {
-      terminal.loadAddon(new WebglAddon());
-    } catch (e) {
-      console.warn('WebGL addon could not be loaded:', e);
-    }
-
     terminal.open(this.element);
+    if (this.active) {
+      visibleSessions.add(this);
+      renderers.sync([...visibleSessions]);
+    }
 
     if (this.preOpenOutput) {
       const buffered = this.preOpenOutput;
@@ -290,7 +298,13 @@ export class TerminalSession {
   }
 
   setActive(active: boolean) {
-    this.element.style.visibility = active ? 'visible' : 'hidden';
+    if (this.disposed || this.active === active) return;
+    this.active = active;
+    this.element.style.display = active ? '' : 'none';
+    if (active && this.terminal) visibleSessions.add(this);
+    else visibleSessions.delete(this);
+    renderers.sync([...visibleSessions]);
+    if (active) this.refreshRenderer();
   }
 
   /** Position and size within the pane (CSS values). The element is never reparented (that would drop the textarea's focus and an IME composition) */
@@ -322,11 +336,11 @@ export class TerminalSession {
 
     // Increase the delay when updates are frequent or the screen was cleared
     if (hasScreenClear || this.recentWriteCount > 5) {
-      this.adaptiveDelayMs = 50; // 50ms（20fps）
+      this.adaptiveDelayMs = 50; // 20 fps
     } else if (this.recentWriteCount > 2) {
-      this.adaptiveDelayMs = 33; // 33ms（30fps）
+      this.adaptiveDelayMs = 33; // 30 fps
     } else {
-      this.adaptiveDelayMs = 16; // 16ms（60fps）
+      this.adaptiveDelayMs = 16; // 60 fps
     }
 
     this.writeBufferData += payload;
@@ -352,9 +366,18 @@ export class TerminalSession {
     }
   }
 
+  attachRenderer(onLost: () => void): (() => void) | null {
+    return this.terminal && this.webglAddon ? attachWebgl(this.terminal, this.webglAddon, onLost) : null;
+  }
+
+  refreshRenderer() {
+    this.fitToElement();
+    if (this.active && this.terminal) this.terminal.refresh(0, this.terminal.rows - 1);
+  }
+
   private fitToElement() {
     const terminal = this.terminal;
-    if (!terminal) return;
+    if (!terminal || !this.active || this.disposed) return;
 
     const terminalRect = this.element.getBoundingClientRect();
     const availableWidth = terminalRect.width - 20;
@@ -379,8 +402,15 @@ export class TerminalSession {
     const widthAdjustment = 0.95;
     const heightAdjustment = 1.34;
 
-    const cols = Math.floor(availableWidth / (rawCharWidth * widthAdjustment));
-    const rows = Math.floor(availableHeight / (rawLineHeight * heightAdjustment));
+    // Use the current renderer's cell dimensions: WebGL and DOM round differently.
+    const core = terminal as unknown as {
+      _core?: { _renderService?: { dimensions?: { css: { cell: { width: number; height: number } } } } };
+    };
+    const cell = core._core?._renderService?.dimensions?.css.cell;
+    const charWidth = cell && cell.width > 0 ? cell.width : rawCharWidth * widthAdjustment;
+    const lineHeight = cell && cell.height > 0 ? cell.height : rawLineHeight * heightAdjustment;
+    const cols = Math.floor(availableWidth / charWidth);
+    const rows = Math.floor(availableHeight / lineHeight);
 
     const finalCols = Math.max(cols, 20);
     const finalRows = Math.max(rows, 5);
@@ -392,6 +422,9 @@ export class TerminalSession {
 
   dispose() {
     this.disposed = true;
+    visibleSessions.delete(this);
+    renderers.release(this);
+    renderers.sync([...visibleSessions]);
     if (this.scrollPollingInterval !== null) {
       clearInterval(this.scrollPollingInterval);
     }
