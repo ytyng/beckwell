@@ -253,6 +253,42 @@ describe('notifications', () => {
   });
 });
 
+describe('file edits', () => {
+  const edit = { file_path: '/work/app.ts', old_string: 'const limit = 100;', new_string: 'const limit = 500;\nconst page = 1;' };
+
+  it('shows the change in the permission request and in the tool item, with the JSON one press away', async () => {
+    mountChat();
+    await vi.waitFor(() => expect(ipc.started).toBe(1));
+    firstOutput();
+    line({ type: 'assistant', message: { content: [{ type: 'tool_use', id: 't', name: 'Edit', input: edit }] } });
+    line({ type: 'control_request', request_id: 'p', request: { subtype: 'can_use_tool', tool_name: 'Edit', input: edit } });
+
+    const diffs = target.querySelectorAll('[data-annotate="edit-diff"]');
+    expect(diffs).toHaveLength(2);
+    for (const diff of diffs) {
+      // The copy button copies the text of <pre>
+      expect(diff.querySelector('.code-block > pre')!.textContent).toBe('- const limit = 100;\n+ const limit = 500;\n+ const page = 1;\n');
+      expect(diff.textContent).toContain('/work/app.ts');
+    }
+    expect(find('summary')!.textContent).toMatch(/Edit\s*\/work\/app\.ts\s*\+2 -1/);
+
+    const buttons = Array.from(target.querySelectorAll('button')).filter((button) => button.textContent === 'JSON');
+    buttons.at(-1)!.click();
+    flushSync();
+    expect(target.querySelectorAll('[data-annotate="edit-diff"]')).toHaveLength(1);
+    expect(Array.from(target.querySelectorAll('.code-block > pre')).at(-1)!.textContent).toBe(JSON.stringify(edit, null, 2));
+  });
+
+  it('shows other tools as JSON', async () => {
+    mountChat();
+    await vi.waitFor(() => expect(ipc.started).toBe(1));
+    firstOutput();
+    askPermission();
+    expect(find('[data-annotate="edit-diff"]')).toBeNull();
+    expect(find('.code-block > pre')!.textContent).toBe('{}');
+  });
+});
+
 describe('tab reorder', () => {
   it('reorders the tab bar when a tab is dragged before another', async () => {
     // Arrange

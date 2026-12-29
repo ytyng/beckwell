@@ -23,6 +23,9 @@
   import { canDispatch, createQueued, mergeUp, takeNext, type QueuedMessage } from '$lib/chat/queue';
   import { isExternalLink, LINK_ATTRIBUTE } from '$ai-chat/markdown.ts';
   import { COPY_BUTTON_CLASS, handleCopyClick } from '$ai-chat/copy.ts';
+  import ToolInput from '$lib/chat/ToolInput.svelte';
+  import DiffCounts from '$lib/chat/DiffCounts.svelte';
+  import { editDiff, type FileDiff } from '$lib/chat/edit-diff';
   import CopyMarkdownButton from '$lib/chat/CopyMarkdownButton.svelte';
   import { clearHighlights, findMatches, paintHighlights, revealRange } from '$lib/chat/find';
   import { openUrl } from '@tauri-apps/plugin-opener';
@@ -1368,7 +1371,8 @@
     if (active && findOpen) paintFind();
   });
 
-  function summarizeInput(name: string, input: Record<string, unknown>): string {
+  function summarizeInput(name: string, input: Record<string, unknown>, diff: FileDiff[] | null): string {
+    if (diff) return diff.map((file) => file.path).join(', ');
     if (typeof input.command === 'string') return input.command;
     const firstQuestion = Array.isArray(input.questions) ? input.questions[0]?.question : undefined;
     if (typeof firstQuestion === 'string') return firstQuestion;
@@ -1707,18 +1711,19 @@
             </details>
           {/if}
         {:else if item.kind === 'tool_use'}
+          {@const diff = editDiff(item.name, item.input)}
           <details class="rounded border border-[#3a3a3a] bg-[#1a1a1a] text-xs">
             <summary class="flex items-start gap-2 px-3 py-1.5 cursor-pointer select-none">
               <span class="shrink-0 font-semibold text-[#e0b36a]">{item.name}</span>
               <!-- Wrap up to 3 lines if it does not fit on 1 line, and truncate only what goes beyond that -->
-              <span class="min-w-0 line-clamp-3 wrap-anywhere font-mono text-[#aaa]">{summarizeInput(item.name, item.input)}</span>
+              <span class="min-w-0 line-clamp-3 wrap-anywhere font-mono text-[#aaa]">{summarizeInput(item.name, item.input, diff)}</span>
+              {#if diff}<DiffCounts files={diff} />{/if}
               <span class="ms-auto shrink-0 {item.result === null ? 'text-[#777]' : item.isError ? 'text-red-400' : 'text-emerald-400'}">
                 {item.result === null ? 'running' : item.isError ? 'error' : 'done'}
               </span>
             </summary>
-            <div class="code-block">
-              <pre class="px-3 py-2 border-t border-[#333] overflow-x-auto text-[#bbb]">{JSON.stringify(item.input, null, 2)}</pre>
-              <button type="button" class={COPY_BUTTON_CLASS} title="Copy" aria-label="Copy"></button>
+            <div class="border-t border-[#333]">
+              <ToolInput input={item.input} {diff} preClass="px-3 py-2 overflow-x-auto text-[#bbb]" />
             </div>
             {#if item.result !== null}
               <div class="code-block">
@@ -1728,10 +1733,12 @@
             {/if}
           </details>
         {:else if item.kind === 'permission'}
+          {@const diff = editDiff(item.toolName, item.input)}
           <div class="rounded border px-3 py-2 text-xs {item.decision ? 'border-[#3a3a3a] bg-[#1a1a1a] text-[#888]' : 'border-amber-500 bg-[#2a1f0a]'}">
             <div class="flex items-start gap-2">
               <span class="shrink-0 font-semibold">Permission: {item.toolName}</span>
-              <span class="min-w-0 line-clamp-3 wrap-anywhere font-mono text-[#aaa]">{item.description || summarizeInput(item.toolName, item.input)}</span>
+              <span class="min-w-0 line-clamp-3 wrap-anywhere font-mono text-[#aaa]">{item.description || summarizeInput(item.toolName, item.input, diff)}</span>
+              {#if diff}<DiffCounts files={diff} />{/if}
               {#if item.decision}
                 <span class="ms-auto shrink-0 {item.decision === 'allow' ? 'text-emerald-400' : item.decision === 'deny' ? 'text-red-400' : 'text-[#888]'}">{item.decision === 'allow' ? 'allowed' : item.decision === 'deny' ? 'denied' : 'cancelled'}</span>
               {:else}
@@ -1741,9 +1748,8 @@
                 </div>
               {/if}
             </div>
-            <div class="code-block mt-2">
-              <pre class="overflow-x-auto max-h-48 text-[#bbb]">{JSON.stringify(item.input, null, 2)}</pre>
-              <button type="button" class={COPY_BUTTON_CLASS} title="Copy" aria-label="Copy"></button>
+            <div class="mt-2">
+              <ToolInput input={item.input} {diff} preClass="overflow-x-auto max-h-48 text-[#bbb]" />
             </div>
           </div>
         {:else if item.kind === 'question'}
