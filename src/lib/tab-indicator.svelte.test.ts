@@ -18,12 +18,13 @@ const ipc = vi.hoisted(() => ({
   cliRequests: [] as unknown[],
   focused: true,
   notified: [] as unknown[],
+  sent: [] as string[],
   notifications: undefined as { waiting: boolean; finished: boolean } | undefined,
   dragDrop: null as ((event: { payload: { type: string; position: { x: number; y: number }; paths?: string[] } }) => void) | null,
 }));
 
 vi.mock('@tauri-apps/api/core', () => ({
-  async invoke(cmd: string, args?: { state?: string }) {
+  async invoke(cmd: string, args?: { state?: string; line?: string }) {
     switch (cmd) {
       case 'reset_shells':
         return { nextTabId: 1, generation: 1 };
@@ -41,6 +42,9 @@ vi.mock('@tauri-apps/api/core', () => ({
         return null;
       case 'take_cli_requests':
         return ipc.cliRequests.splice(0);
+      case 'agent_write':
+        ipc.sent.push(args!.line!);
+        return null;
       case 'notify_agent':
         ipc.notified.push(args);
         return null;
@@ -122,6 +126,7 @@ afterEach(async () => {
   ipc.started = 0;
   ipc.restoreTabs = false;
   ipc.saved = [];
+  ipc.sent = [];
   ipc.aceFocus = 0;
   ipc.hidden = 0;
   ipc.panes = undefined;
@@ -286,6 +291,44 @@ describe('file edits', () => {
     askPermission();
     expect(find('[data-annotate="edit-diff"]')).toBeNull();
     expect(find('.code-block > pre')!.textContent).toBe('{}');
+  });
+});
+
+describe('permission rules', () => {
+  const npm = { type: 'addRules', rules: [{ toolName: 'Bash', ruleContent: 'npm test *' }], behavior: 'allow', destination: 'localSettings' };
+  const ask = (extra: object) =>
+    line({ type: 'control_request', request_id: 'p', request: { subtype: 'can_use_tool', tool_name: 'Bash', input: { command: 'npm test' }, ...extra } });
+  const answers = () => ipc.sent.map((sent) => JSON.parse(sent)).filter((sent) => sent.type === 'control_response').map((sent) => sent.response.response);
+
+  async function open(extra: object) {
+    mountChat();
+    await vi.waitFor(() => expect(ipc.started).toBe(1));
+    firstOutput();
+    ask(extra);
+  }
+
+  it('saves the rule Claude Code suggested only from the button that shows it', async () => {
+    await open({ permission_suggestions: [npm] });
+    const button = find('[data-annotate="allow-remember"]') as HTMLButtonElement;
+    expect(button.textContent).toBe("Allow, and don't ask again: Bash(npm test *) (this repository, .claude/settings.local.json)");
+    button.click();
+    flushSync();
+    await vi.waitFor(() => expect(answers()).toEqual([{ behavior: 'allow', updatedInput: { command: 'npm test' }, updatedPermissions: [npm] }]));
+    expect(find('[data-annotate="allow-remember"]')).toBeNull();
+  });
+
+  it('saves nothing from Allow', async () => {
+    await open({ permission_suggestions: [npm] });
+    (find('button[aria-label="Allow"]') as HTMLButtonElement).click();
+    flushSync();
+    await vi.waitFor(() => expect(answers()).toEqual([{ behavior: 'allow', updatedInput: { command: 'npm test' } }]));
+  });
+
+  it('shows no button without a suggestion, or when the administrator manages the rules', async () => {
+    await open({});
+    ask({ permission_suggestions: [npm], managed_rules_only: true });
+    expect(target.querySelectorAll('button[aria-label="Allow"]')).toHaveLength(2);
+    expect(find('[data-annotate="allow-remember"]')).toBeNull();
   });
 });
 
