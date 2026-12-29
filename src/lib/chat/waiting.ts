@@ -6,7 +6,12 @@ import type { Item } from '$ai-chat/types.ts';
 // holding things up. ChatTab uses this to hide the "working…" indicator, and the page marks the tab and changes its color
 // (so you notice a background tab waiting for Allow / Deny).
 export function isWaitingForInput(items: readonly Item[]): boolean {
-  return items.some((item) => (item.kind === 'permission' || item.kind === 'question') && !item.decision);
+  return items.some(isUnanswered);
+}
+
+/** A permission request or question item without an answer */
+export function isUnanswered(item: Item): boolean {
+  return (item.kind === 'permission' || item.kind === 'question') && !item.decision;
 }
 
 /**

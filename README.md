@@ -192,6 +192,16 @@ Closing the last tab does not quit the app; it shows a screen with no tabs. Quit
 
 Tabs can be dragged to before or after another tab (dropping on the left half of a tab puts it before, the right half after). Press Esc while dragging to cancel. The numbers (⌘1–9) and the order in which tabs are reopened at the next launch follow this order.
 
+### Notifications
+
+When a reply ends, or a permission request or a question arrives, in a chat tab you are not looking at (the Beckwell window is not in front, or the tab is not in a pane on screen), an OS notification shows the tab's name with `Finished` or `Waiting for your answer`. The conversation and the command to be permitted are not shown.
+
+- Clicking the notification opens the tab. On Windows this works while the banner is on screen, not from the notification center
+- Notifications stay in the notification center and appear on the lock screen. Only the tab's name is in them, but an automatic name (`tabSummary`) is made from the conversation
+- Nothing is shown when you stopped the reply yourself, while queued instructions are still being sent, or for what already happened before a session was resumed or reconnected
+- Turn each of them off in **Settings…**, or with `notifications` in the configuration file
+- On macOS, the OS asks for notification permission the first time. Until it is allowed, nothing appears (change it in System Settings → Notifications → Beckwell; banners do not appear during a Focus mode either)
+
 ### Split panes
 
 When the tab area of the window (its width includes a side terminal opened to the right of a tab) gets larger than the values in the `panes` setting, the tabs are laid out in panes. Each value the width goes past adds a column, and each value the height goes past adds a row (up to 3 values each, so up to 4 x 4). By default, a width over 1100 gives two columns side by side, and rows are not split.
@@ -368,7 +378,7 @@ With `--submit`, it opens the tab and sends the first message automatically. A t
 ```
 
 - With `--title` / `--summary`, the name and summary in the tab bar tell you what the tab was opened for
-- With `--notify`, an OS notification tells you that Beckwell received the request. It notifies only then; it does not tell you whether the agent could start, when the work finishes, or about permission requests. Banners disappear after a few seconds, so if you are often away from the desk, change Beckwell's notifications in System Settings to a style that stays until dismissed
+- With `--notify`, an OS notification tells you that Beckwell received the request; it does not tell you whether the agent could start. The end of the work and permission requests are notified separately, without this option, while you are not looking at the tab (see "Notifications"). Banners disappear after a few seconds, so if you are often away from the desk, change Beckwell's notifications in System Settings to a style that stays until dismissed
 - After updating the app, relaunch it. If the old version is still running, requests with new options are discarded while the exit code is still 0
 - cron's PATH does not include `/usr/local/bin`, so write the full path. `%` in a crontab is treated as a newline, so pass long prompts from a file
 - It puts the app on screen, so you need to be logged in to the Mac. Each run opens a new tab and brings the window to the front
@@ -497,6 +507,9 @@ tabSummary:
   - `avatar`: the target's avatar (optional). An `http://` / `https://` URL, or the path of a local image file (an absolute path or `~/`; png / jpg / gif / webp, up to 2MB). When given, the tab shows the avatar instead of the target's name (the name appears on hover), and chat tabs also show it at the top of the conversation. If it cannot be loaded, the name is shown instead. A URL image is loaded from that URL each time a tab is opened
 
 - `tabSummary`: automatic tab names and summaries (optional; disabled by default). See "Tab names and summaries" below
+- `notifications`: OS notifications of chat tabs you are not looking at (optional). See "Notifications"
+  - `waiting`: a permission request or a question is waiting for your answer (default `true`)
+  - `finished`: the reply ended (default `true`)
 - `panes`: split panes (optional). See "Split panes"
   - `columnBreakpoints`: add a column each time the width goes past one of these (default `[1100]`). Up to 3 ascending whole numbers greater than 0. `[]` never splits side by side
   - `rowBreakpoints`: add a row each time the height goes past one of these (default `[]`). The same rules as `columnBreakpoints`

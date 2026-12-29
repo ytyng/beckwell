@@ -45,6 +45,7 @@
   import { draftStorageKey, DRAFT_STORAGE_KEY, emptyDraftStore, hasDraft, loadDraftStore, newDraftId, pushClosedDraft, reconcileDrafts, saveDraftStore, serializeDraftStore, takeClosedDraft, withOpenDrafts, type DraftStore } from '$lib/chat/drafts';
   import type { TransferNote } from '$lib/chat/transfer';
   import type { AgentState } from '$lib/chat/waiting';
+  import type { Attention } from '$lib/chat/attention';
   import { mergeLoadedSessionSummaries, preferUserNaming, toSavedSessionSummaries, withSavedSessionSummary, type SavedSessionSummary } from '$lib/chat/session-summaries';
 
   // launcher: the screen for choosing what to open / chat: a chat that talks JSON with Claude Code / terminal: an xterm shell
@@ -824,6 +825,22 @@
     if (tab && tab.agentState !== state) tab.agentState = state;
   }
 
+  // ---- OS notifications of chat tabs (chat/attention.ts, notify.rs) ----
+  // The `notifications` setting: which of the two to show
+  type NotificationSettings = Record<Attention, boolean>;
+  const DEFAULT_NOTIFICATIONS: NotificationSettings = { finished: true, waiting: true };
+  let notificationSettings: NotificationSettings = DEFAULT_NOTIFICATIONS;
+
+  // Shows a notification unless the user can see the tab: the window is in front and the tab is in a pane
+  async function notifyAttention(id: number, attention: Attention) {
+    if (!notificationSettings[attention]) return;
+    // Take the name and the pane at the moment it happened (the tab can be switched or closed while asking for the focus)
+    const tabName = shownTitle(id);
+    if (slotOfTab.has(id) && (await getCurrentWindow().isFocused().catch(() => document.hasFocus()))) return;
+    if (!tabs.some((t) => t.id === id)) return;
+    invoke('notify_agent', { tabId: id, tabName, attention }).catch((e) => console.warn('notification:', e));
+  }
+
   // Schedule a save when the tab order, the front tab, or the items used for reopening change (things like the waiting-for-answer mark are not saved)
   $effect(() => {
     void tabs.map((t) => [t.id, t.kind, t.target, t.cwd, t.autoTitle, t.userTitle, t.summary, t.userSummary, t.side?.cwd]);
@@ -958,12 +975,13 @@
     createLauncherTab();
   }
 
-  // Applies the split panes saved in Settings without a restart. Reloading runs config_override_command,
-  // so only when panes changed
-  async function reloadPaneSettings(keys: string[]) {
-    if (!keys.some((key) => key.startsWith('panes.'))) return;
-    const settings = await invoke<{ panes?: PaneBreakpoints }>('get_startup_settings').catch(() => null);
+  // Applies the split panes and notifications saved in Settings without a restart. Reloading runs config_override_command,
+  // so only when they changed
+  async function reloadSettings(keys: string[]) {
+    if (!keys.some((key) => key.startsWith('panes.') || key.startsWith('notifications.'))) return;
+    const settings = await invoke<{ panes?: PaneBreakpoints; notifications?: NotificationSettings }>('get_startup_settings').catch(() => null);
     if (!settings || destroyed) return;
+    notificationSettings = settings.notifications ?? DEFAULT_NOTIFICATIONS;
     paneBreakpoints = settings.panes ?? DEFAULT_PANE_BREAKPOINTS;
     relayoutPanes();
   }
@@ -1306,6 +1324,12 @@
         removeTab(id);
       }),
     );
+    // A notification of a chat tab was clicked (Rust has brought the window to the front)
+    await subscribe(
+      listen<number>('notification_clicked', (event) => {
+        if (tabs.some((t) => t.id === event.payload)) activateTab(event.payload);
+      }),
+    );
     await subscribe(
       listen<string>('menu_action', (event) => {
         handleMenuAction(event.payload);
@@ -1328,8 +1352,9 @@
     agentGeneration = agentReset.generation;
     // The startupTab setting, and whether to reopen the tabs from the last exit. Targets not in the settings, and combinations that cannot be opened
     // such as Shell in chat, are moved to ones that can be opened (when reopening, tabs that cannot be opened are dropped)
-    const settings = await invoke<{ tab: TabSpec | null; restoreTabs: boolean; panes?: PaneBreakpoints }>('get_startup_settings').catch(() => ({ tab: null, restoreTabs: true, panes: undefined }));
+    const settings = await invoke<{ tab: TabSpec | null; restoreTabs: boolean; panes?: PaneBreakpoints; notifications?: NotificationSettings }>('get_startup_settings').catch(() => ({ tab: null, restoreTabs: true, panes: undefined, notifications: undefined }));
     restoreEnabled = settings.restoreTabs;
+    notificationSettings = settings.notifications ?? DEFAULT_NOTIFICATIONS;
     paneBreakpoints = settings.panes ?? DEFAULT_PANE_BREAKPOINTS;
     relayoutPanes();
     const paneObserver = new ResizeObserver(() => relayoutPanes());
@@ -1647,6 +1672,7 @@
             allocateProcessId={() => nextAgentProcessId++}
             onTitleChange={(title) => setTabTitle(tab.id, title)}
             onAgentStateChange={(state) => setTabAgentState(tab.id, state)}
+            onAttention={(attention) => notifyAttention(tab.id, attention)}
             onActivity={() => summarizer?.touch(tab.id)}
             onStateChange={() => {
               saver.schedule();
@@ -1733,7 +1759,7 @@
 </div>
 
 {#if showSettings}
-  <SettingsModal onClose={() => (showSettings = false)} onSaved={reloadPaneSettings} suspended={showAbout || showLicenses} />
+  <SettingsModal onClose={() => (showSettings = false)} onSaved={reloadSettings} suspended={showAbout || showLicenses} />
 {/if}
 
 {#if showAbout}
