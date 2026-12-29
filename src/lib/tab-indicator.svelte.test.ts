@@ -15,6 +15,10 @@ const ipc = vi.hoisted(() => ({
   aceFocus: 0,
   hidden: 0,
   panes: undefined as { columnBreakpoints: number[]; rowBreakpoints: number[] } | undefined,
+  cliRequests: [] as unknown[],
+  focused: true,
+  notified: [] as unknown[],
+  notifications: undefined as { waiting: boolean; finished: boolean } | undefined,
   dragDrop: null as ((event: { payload: { type: string; position: { x: number; y: number }; paths?: string[] } }) => void) | null,
 }));
 
@@ -28,7 +32,7 @@ vi.mock('@tauri-apps/api/core', () => ({
       case 'get_targets':
         return { targets: [], error: null };
       case 'get_startup_settings':
-        return { tab: null, restoreTabs: ipc.restoreTabs, panes: ipc.panes };
+        return { tab: null, restoreTabs: ipc.restoreTabs, panes: ipc.panes, notifications: ipc.notifications };
       case 'hide_app':
         ipc.hidden++;
         return null;
@@ -36,7 +40,10 @@ vi.mock('@tauri-apps/api/core', () => ({
         ipc.saved.push(args!.state!);
         return null;
       case 'take_cli_requests':
-        return [];
+        return ipc.cliRequests.splice(0);
+      case 'notify_agent':
+        ipc.notified.push(args);
+        return null;
       case 'session_summaries_load':
         return {};
       case 'agent_start':
@@ -59,6 +66,7 @@ vi.mock('@tauri-apps/api/event', () => ({
 }));
 vi.mock('@tauri-apps/api/window', () => ({
   getCurrentWindow: () => ({
+    isFocused: async () => ipc.focused,
     onDragDropEvent: async (handler: NonNullable<typeof ipc.dragDrop>) => {
       ipc.dragDrop = handler;
       return () => {};
@@ -118,6 +126,10 @@ afterEach(async () => {
   ipc.hidden = 0;
   ipc.panes = undefined;
   ipc.dragDrop = null;
+  ipc.cliRequests = [];
+  ipc.focused = true;
+  ipc.notified = [];
+  ipc.notifications = undefined;
 });
 
 function emit(name: string, payload: unknown) {
@@ -170,6 +182,74 @@ describe('tab bar', () => {
 
     expect(find('[aria-label="Tab name"]')).toBeTruthy();
     expect(find('.tab-answer-indicator')).toBeTruthy();
+  });
+});
+
+describe('notifications', () => {
+  /** A tab whose agent is replying to an instruction */
+  async function replying() {
+    ipc.cliRequests = [{ target: 'local', mode: 'chat', agent: 'claude', message: 'go', submit: true, cwd: null, resume: null, ask_permissions: false, from_top: false, title: 'Work', summary: null }];
+    mounted.push(mount(Page, { target }));
+    await vi.waitFor(() => expect(find('[aria-label="Tab 1, working"]')).toBeTruthy());
+    firstOutput();
+    await vi.waitFor(() => expect(find('[aria-label="Stop"]')).toBeTruthy());
+  }
+  const finish = () => line({ type: 'result', subtype: 'success', num_turns: 1, duration_ms: 1 });
+  const settle = () => new Promise((resolve) => setTimeout(resolve, 0));
+
+  it('tells a request and the end of the reply while the window is not in front', async () => {
+    await replying();
+    ipc.focused = false;
+
+    askPermission();
+    await settle();
+    expect(ipc.notified).toEqual([{ tabId: 1, tabName: 'Work', attention: 'waiting' }]);
+
+    (find('[aria-label="Allow"]') as HTMLButtonElement).click();
+    flushSync();
+    finish();
+    await settle();
+    expect(ipc.notified.slice(1)).toEqual([{ tabId: 1, tabName: 'Work', attention: 'finished' }]);
+  });
+
+  it('says nothing about a tab on screen, and tells about one behind; a click opens it', async () => {
+    await replying();
+    askPermission();
+    await settle();
+    expect(ipc.notified).toEqual([]);
+
+    emit('menu_action', 'new_tab');
+    await vi.waitFor(() => expect(target.querySelectorAll('[data-tab-id]').length).toBe(2));
+    (find('[aria-label="Allow"]') as HTMLButtonElement).click();
+    flushSync();
+    finish();
+    await settle();
+    expect(ipc.notified).toEqual([{ tabId: 1, tabName: 'Work', attention: 'finished' }]);
+
+    // Only the front tab has the background of the content
+    const inFront = () => (find('[data-tab-id="1"]') as HTMLElement).style.backgroundColor !== '';
+    expect(inFront()).toBe(false);
+    emit('notification_clicked', 1);
+    expect(inFront()).toBe(true);
+    // A tab closed in the meantime
+    emit('notification_clicked', 99);
+    expect(inFront()).toBe(true);
+  });
+
+  it('says nothing after Stop, and follows the setting', async () => {
+    ipc.notifications = { waiting: false, finished: true };
+    await replying();
+    ipc.focused = false;
+    askPermission();
+    await settle();
+    expect(ipc.notified).toEqual([]);
+
+    (find('[aria-label="Stop"]') as HTMLButtonElement).click();
+    await settle();
+    line({ type: 'result', subtype: 'error_during_execution', num_turns: 1, duration_ms: 1 });
+    await settle();
+    expect(find('[aria-label="Tab 1, ready for your next prompt"]')).toBeTruthy();
+    expect(ipc.notified).toEqual([]);
   });
 });
 

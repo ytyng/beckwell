@@ -1,5 +1,6 @@
 <script lang="ts">
-  import { agentState, isWaitingForInput, type AgentState } from '$lib/chat/waiting';
+  import { agentState, isUnanswered, isWaitingForInput, type AgentState } from '$lib/chat/waiting';
+  import { AttentionTracker, type Attention } from '$lib/chat/attention';
   import { shouldFollowBottom, type ScrollMetrics } from '$ai-chat/scroll.ts';
   import { chatSummaryText } from '$lib/tab-summary';
   import { onMount, onDestroy, tick, untrack } from 'svelte';
@@ -60,6 +61,8 @@
     avatar?: string;
     // Called when the agent's state changes (for the tab bar indicator and color)
     onAgentStateChange?: (state: AgentState) => void;
+    // A reply ended, or a permission request / question arrived (chat/attention.ts). The page decides whether to show a notification
+    onAttention?: (attention: Attention) => void;
     // Called after the session record has been moved to another target. The page replaces this tab with one that resumes at the destination
     onMoveSession?: (move: { target: string; cwd: string; resume: string; notes: TransferNote[]; message: string; model: string }) => void;
     // Whether a terminal is open beside this tab. onToggleTerminal opens it (with this tab's target and cwd) or closes it
@@ -86,7 +89,7 @@
     // Tab names and summaries remembered per session. Shown in the list of sessions to resume
     sessionSummaries?: SavedSessionSummaries;
   };
-  let { active, visible, rect, target, avatar, agent, presetMessage, initialSubmit, initialCwd, initialResume, initialAttach, initialNotes, initialModel, persistent = false, askPermissions = false, initialFromTop = false, generation, allocateProcessId, onTitleChange, onAgentStateChange, onMoveSession, terminalOpen = false, onToggleTerminal, onActivity, onStateChange, summaryBar = false, summaryAvailable = false, onToggleSummaryBar, sessionSummaries }: Props = $props();
+  let { active, visible, rect, target, avatar, agent, presetMessage, initialSubmit, initialCwd, initialResume, initialAttach, initialNotes, initialModel, persistent = false, askPermissions = false, initialFromTop = false, generation, allocateProcessId, onTitleChange, onAgentStateChange, onAttention, onMoveSession, terminalOpen = false, onToggleTerminal, onActivity, onStateChange, summaryBar = false, summaryAvailable = false, onToggleSummaryBar, sessionSummaries }: Props = $props();
   const remote = target !== LOCAL_TARGET;
   const agentLabel = AGENT_LABELS[agent];
   // Replaced by the list the agent reports once it launches (Claude)
@@ -123,6 +126,9 @@
   }
   // Sequence number of the sent turn. If the turn changed while awaiting during a stop, do not stop the next turn
   let turnSerial = 0;
+  // Whether the user pressed Stop in the current turn (its end is not notified). Not cleared with stopping: that one is
+  // cleared when the turn ends, before the end is judged
+  let turnStopped = $state(false);
   let stopTimer: ReturnType<typeof setTimeout> | null = null;
   let running = $state(false);
   // Whether the agent can accept messages (Codex waits for the thread to start)
@@ -188,6 +194,19 @@
   }));
   $effect(() => {
     onAgentStateChange?.(currentAgentState);
+  });
+  const attentionTracker = new AttentionTracker();
+  // Placed before the effect that sends the queue, so the end of a turn is seen before the next instruction makes it busy again
+  $effect(() => {
+    const attention = attentionTracker.update({
+      state: currentAgentState,
+      unanswered: items.filter(isUnanswered).length,
+      live: ready,
+      busy,
+      stopped: turnStopped,
+      continues: (queue.length > 0 && !queueHeld) || sending || commandsRunning > 0,
+    });
+    if (attention) untrack(() => onAttention?.(attention));
   });
   // Not called on every streaming delta (only the item count and the waiting-for-response toggle are watched).
   // It is sent once things go quiet, so the final state is sent when busy drops at the end of a response
@@ -382,6 +401,7 @@
         if (!current()) return;
         note(text, 'error');
         endStopping();
+        turnStopped = false;
       },
       setRemoteControl: (value) => {
         if (!current()) return;
@@ -480,6 +500,7 @@
       followBottom = openingAt === null;
       session = null;
       busy = false;
+      turnStopped = false;
       ready = false;
       responded = false;
       pastSessions = [];
@@ -670,6 +691,7 @@
   async function interrupt() {
     if (!busy || stopping || !protocol) return;
     stopping = true;
+    turnStopped = true;
     // We stop in order to slip in the next instruction, so do not start sending the queued instructions at the end of the turn
     holdQueue();
     const id = processId;
@@ -689,6 +711,7 @@
     if (!(await current.interrupt())) {
       if (sameTurn()) {
         endStopping();
+        turnStopped = false;
         note('Could not stop the response', 'error');
       }
       return;
@@ -714,7 +737,11 @@
 
   $effect(() => {
     // When the turn ends (whether it was interrupted or ended before that), clear the waiting-for-stop state
-    if (!busy) endStopping();
+    if (!busy) {
+      endStopping();
+      // A turn the agent starts by itself afterwards is not the stopped one
+      turnStopped = false;
+    }
   });
 
   // The sandbox setting can also change outside Claude Code (e.g. /sandbox in a terminal), so reread it at each milestone
@@ -899,6 +926,7 @@
     sessionPickerOpen = false;
     sessionPickerRequest++;
     turnSerial++;
+    turnStopped = false;
     busy = true;
     persistentFresh = false;
     // Keep the user's own message and its response visible

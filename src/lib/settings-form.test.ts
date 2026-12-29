@@ -72,6 +72,18 @@ describe('settings form', () => {
     ]);
   });
 
+  it('switches the two notifications separately', () => {
+    const initial = initialValues(view({ notifications: { waiting: true, finished: false } }));
+    expect([initial.notifyWaiting, initial.notifyFinished]).toEqual(['true', 'false']);
+    const values = structuredClone(initial);
+    values.notifyWaiting = 'false';
+    values.notifyFinished = '';
+    expect(buildChanges(values, initial, [])).toEqual([
+      { key: 'notifications.waiting', op: 'set', value: false },
+      { key: 'notifications.finished', op: 'unset' },
+    ]);
+  });
+
   it('sends the API key only when typed or removed, never when overridden', () => {
     const initial = initialValues(view({}));
     expect(initial.apiKeyMode).toBe('op');

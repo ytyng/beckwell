@@ -343,6 +343,24 @@
           {@render notes('startupTab')}
         </section>
 
+        <!-- Notifications -->
+        <section class="flex flex-col gap-2">
+          <div role="heading" aria-level="3" class={heading}>Notifications</div>
+          <span class={muted}>Shows an OS notification with the tab's name when something happens in a chat tab you are not looking at. The conversation is not shown. Applied when saved.</span>
+          <div class="grid grid-cols-2 gap-2">
+            <div class="flex flex-col gap-1">
+              <span>Waiting for your answer <span class={muted}>(notifications.waiting)</span></span>
+              {@render toggleSelect('notifications.waiting', values.notifyWaiting, (v) => values && (values.notifyWaiting = v), 'Default (on)')}
+            </div>
+            <div class="flex flex-col gap-1">
+              <span>The reply ended <span class={muted}>(notifications.finished)</span></span>
+              {@render toggleSelect('notifications.finished', values.notifyFinished, (v) => values && (values.notifyFinished = v), 'Default (on)')}
+            </div>
+          </div>
+          {@render notes('notifications.waiting')}
+          {@render notes('notifications.finished')}
+        </section>
+
         <!-- Panes -->
         <section class="flex flex-col gap-2">
           <div role="heading" aria-level="3" class={heading}>Panes</div>

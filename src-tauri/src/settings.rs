@@ -34,7 +34,7 @@ use crate::config_override::CONFIG_OVERRIDE_COMMAND_KEY;
 static CONFIG_WRITE_LOCK: Mutex<()> = Mutex::new(());
 
 /// Keys that can be changed from the Settings screen (dot-separated).
-pub const EDITABLE_KEYS: [&str; 15] = [
+pub const EDITABLE_KEYS: [&str; 17] = [
     "startupCommand",
     "workingDirectory",
     "restoreTabs",
@@ -49,6 +49,8 @@ pub const EDITABLE_KEYS: [&str; 15] = [
     "tabSummary.intervalSeconds",
     "panes.columnBreakpoints",
     "panes.rowBreakpoints",
+    "notifications.waiting",
+    "notifications.finished",
     CONFIG_OVERRIDE_COMMAND_KEY,
 ];
 
@@ -58,7 +60,7 @@ pub const SECRET_KEYS: [&str; 1] = ["tabSummary.apiKey"];
 /// Keys treated as coming from the override when the local file has `config_override_command` but
 /// it is not known which keys it overrides (not loaded, loading, failed). Everything except the
 /// command is locked (making an overridden value look "changed" would just have no effect).
-pub const OVERRIDE_UNKNOWN_KEYS: [&str; 7] = [
+pub const OVERRIDE_UNKNOWN_KEYS: [&str; 8] = [
     "startupCommand",
     "workingDirectory",
     "restoreTabs",
@@ -66,6 +68,7 @@ pub const OVERRIDE_UNKNOWN_KEYS: [&str; 7] = [
     "targets",
     "tabSummary",
     "panes",
+    "notifications",
 ];
 
 fn lock_config_writes() -> std::sync::MutexGuard<'static, ()> {

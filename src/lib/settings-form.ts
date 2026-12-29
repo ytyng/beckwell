@@ -95,6 +95,8 @@ export interface FormValues {
   /// Split panes (panes): numbers separated by commas or spaces. Empty means never split (an empty list)
   paneColumns: string;
   paneRows: string;
+  notifyWaiting: Toggle;
+  notifyFinished: Toggle;
   apiKeyMode: 'op' | 'direct';
   apiKeyInput: string;
   removeApiKey: boolean;
@@ -171,6 +173,7 @@ export function initialValues(view: SettingsView): FormValues {
   const v = view.local.values ?? {};
   const startupTab = obj(v.startupTab);
   const summary = obj(v.tabSummary);
+  const notifications = obj(v.notifications);
   const apiKeySet = view.local.secretsSet.includes('tabSummary.apiKey');
   return {
     startupCommand: str(v.startupCommand),
@@ -189,6 +192,8 @@ export function initialValues(view: SettingsView): FormValues {
     summaryInterval: typeof summary.intervalSeconds === 'number' ? String(summary.intervalSeconds) : '',
     paneColumns: breakpointsText(obj(v.panes).columnBreakpoints, DEFAULT_PANE_BREAKPOINTS.columnBreakpoints),
     paneRows: breakpointsText(obj(v.panes).rowBreakpoints, DEFAULT_PANE_BREAKPOINTS.rowBreakpoints),
+    notifyWaiting: toggle(notifications.waiting),
+    notifyFinished: toggle(notifications.finished),
     // People who keep the key in the file are shown that state; everyone else is pointed to 1Password first
     apiKeyMode: apiKeySet ? 'direct' : 'op',
     apiKeyInput: '',
@@ -312,6 +317,8 @@ export function buildChanges(values: FormValues, initial: FormValues, overridden
     text('startupCommand', values.startupCommand, initial.startupCommand),
     text('workingDirectory', values.workingDirectory, initial.workingDirectory),
     flag('restoreTabs', values.restoreTabs, initial.restoreTabs),
+    flag('notifications.waiting', values.notifyWaiting, initial.notifyWaiting),
+    flag('notifications.finished', values.notifyFinished, initial.notifyFinished),
     flag('tabSummary.enabled', values.summaryEnabled, initial.summaryEnabled),
     text('tabSummary.provider', values.summaryProvider, initial.summaryProvider),
     text('tabSummary.display', values.summaryDisplay, initial.summaryDisplay),

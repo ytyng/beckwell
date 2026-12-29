@@ -289,7 +289,7 @@ pub fn push_request(app: &AppHandle, request: TabRequest) {
     app.state::<CliState>().pending.lock().unwrap().push(request);
     // Queue the request before showing it (so a notification problem doesn't lose the tab)
     if let Some((title, body)) = notification {
-        notify::show(app, &title, &body);
+        notify::show(app, &title, &body, None);
     }
 }
 

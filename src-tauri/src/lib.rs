@@ -108,6 +108,9 @@ struct Config {
     // Split the tab area into panes by window size (panes.rs)
     #[serde(default)]
     panes: panes::PanesConfig,
+    // Which OS notifications chat tabs show (notify.rs)
+    #[serde(default)]
+    notifications: notify::NotificationsConfig,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -1017,6 +1020,8 @@ struct StartupSettings {
     restore_tabs: bool,
     // Split panes. The defaults when the settings cannot be read
     panes: panes::PanesConfig,
+    // Which OS notifications chat tabs show
+    notifications: notify::NotificationsConfig,
 }
 
 // Whether tabs reopen at the next start (the same default as get_startup_settings)
@@ -1035,7 +1040,12 @@ fn running_sessions(app_handle: &AppHandle) -> update::Running {
 #[tauri::command]
 async fn get_startup_settings() -> StartupSettings {
     let config = load_config().unwrap_or_default();
-    StartupSettings { tab: config.startup_tab, restore_tabs: config.restore_tabs.unwrap_or(true), panes: config.panes }
+    StartupSettings {
+        tab: config.startup_tab,
+        restore_tabs: config.restore_tabs.unwrap_or(true),
+        panes: config.panes,
+        notifications: config.notifications,
+    }
 }
 
 // The parts of the automatic tab name and summary settings the frontend uses (enabled, how
@@ -1141,6 +1151,8 @@ pub fn run() {
             app.set_menu(menu)?;
             #[cfg(target_os = "macos")]
             quit::watch_command_q(app.handle());
+            #[cfg(not(target_os = "macos"))]
+            notify::watch_clicks(app.handle());
 
             // Handle the main window's close event
             let app_handle = app.handle().clone();
@@ -1184,6 +1196,7 @@ pub fn run() {
             get_tab_summary_config,
             tab_summary_generate,
             cli::take_cli_requests,
+            notify::notify_agent,
             reset_shells,
             agent_process::agent_reset,
             agent_process::agent_start,
@@ -1256,5 +1269,15 @@ mod tests {
         assert!(super::validate_config_doc(&doc("panes:\n  rowBreakpoints: [0]")).is_err());
         let config = super::parse_config_doc(doc("startupCommand: ls"), std::path::Path::new("config.yaml")).unwrap();
         assert_eq!(config.panes, super::panes::PanesConfig::default());
+    }
+
+    #[test]
+    fn settings_validation_reads_notifications_and_refuses_unknown_keys() {
+        let doc = |yaml: &str| serde_yaml::from_str::<serde_yaml::Mapping>(yaml).unwrap();
+        let read = |yaml: &str| super::parse_config_doc(doc(yaml), std::path::Path::new("config.yaml")).unwrap().notifications;
+        assert_eq!(read("startupCommand: ls"), super::notify::NotificationsConfig { waiting: true, finished: true });
+        assert_eq!(read("notifications:\n  finished: false"), super::notify::NotificationsConfig { waiting: true, finished: false });
+        assert!(super::validate_config_doc(&doc("notifications:\n  finished: sometimes")).is_err());
+        assert!(super::validate_config_doc(&doc("notifications:\n  done: true")).is_err());
     }
 }
