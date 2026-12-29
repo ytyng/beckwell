@@ -23,6 +23,7 @@
   import { canDispatch, createQueued, mergeUp, takeNext, type QueuedMessage } from '$lib/chat/queue';
   import { isExternalLink, LINK_ATTRIBUTE } from '$ai-chat/markdown.ts';
   import { COPY_BUTTON_CLASS, handleCopyClick } from '$ai-chat/copy.ts';
+  import { ruleText } from '$lib/chat/rule-text';
   import ToolInput from '$lib/chat/ToolInput.svelte';
   import DiffCounts from '$lib/chat/DiffCounts.svelte';
   import { editDiff, type FileDiff } from '$lib/chat/edit-diff';
@@ -31,7 +32,7 @@
   import { openUrl } from '@tauri-apps/plugin-opener';
   import { commandCompletions, isCommandPrefix, isResumeCommand, matchesCommand, withAppCommands } from '$lib/chat/slash-commands';
   import { attachmentMarker, extensionForMime, imageFiles, isImagePath, quotePath } from '$lib/chat/attachments';
-  import type { BackgroundTask, ChatHost, ChatProtocol, Item, ModelChoice, NoteLevel, PermissionDecision, PermissionItem, QuestionItem, RemoteControlState, SessionInfo, SessionSummary, SlashCommand } from '$ai-chat/types.ts';
+  import type { BackgroundTask, ChatHost, ChatProtocol, Item, ModelChoice, NoteLevel, PermissionDecision, PermissionItem, PermissionSuggestion, QuestionItem, RemoteControlState, SessionInfo, SessionSummary, SlashCommand } from '$ai-chat/types.ts';
 
   type Props = {
     // The tab of the focused pane (it receives keys, search, Esc and the input focus)
@@ -961,10 +962,11 @@
     queueHeld = false;
   }
 
-  async function respondPermission(item: PermissionItem, decision: PermissionDecision) {
+  // suggestion: the rule to save along with an allow (only from the button that shows it in full)
+  async function respondPermission(item: PermissionItem, decision: PermissionDecision, suggestion?: PermissionSuggestion) {
     if (item.decision || !protocol) return;
     item.decision = decision;
-    await protocol.respondPermission(item, decision);
+    await protocol.respondPermission(item, decision, suggestion);
   }
 
   // Answer a question. If answers is null, decline without answering
@@ -1751,6 +1753,20 @@
             <div class="mt-2">
               <ToolInput input={item.input} {diff} preClass="overflow-x-auto max-h-48 text-[#bbb]" />
             </div>
+            {#if !item.decision}
+              {#each item.suggestions ?? [] as suggestion}
+                <!-- The rules are shown in full, never shortened: the user allows from now on exactly what is written here.
+                     Until ready, a reattached session is still replaying, and the request may turn out to be withdrawn -->
+                <button
+                  type="button"
+                  class="mt-2 block w-full rounded border border-emerald-800 bg-[#14261d] px-3 py-1.5 text-start text-[#cde] enabled:hover:bg-[#1b3629] disabled:opacity-50"
+                  title="Allow, and save the rule in .claude/settings.local.json of this repository"
+                  onclick={() => respondPermission(item, 'allow', suggestion)}
+                  disabled={!ready}
+                  data-annotate="allow-remember"
+                >Allow, and don't ask again: {#each suggestion.rules as rule, index}{index > 0 ? ', ' : ''}<code class="whitespace-pre-wrap wrap-anywhere text-emerald-300">{ruleText(rule)}</code>{rule.content === undefined ? ' (every use of the tool)' : ''}{/each} (this repository, .claude/settings.local.json)</button>
+              {/each}
+            {/if}
           </div>
         {:else if item.kind === 'question'}
           <QuestionCard {item} onAnswer={(answers) => answerQuestion(item, answers)} />

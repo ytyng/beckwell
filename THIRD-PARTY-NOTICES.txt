@@ -1468,7 +1468,7 @@ Repository: rollup/plugins
 License: MIT
 
 Used by:
-  beckwell-ai-chat 0.8.0 (https://github.com/cyberneura/beckwell-ai-chat)
+  beckwell-ai-chat 0.9.0 (https://github.com/cyberneura/beckwell-ai-chat)
 
 MIT License
 
