@@ -322,7 +322,7 @@
           <div class="flex flex-col gap-1">
             <label class="flex items-center gap-2">
               <input type="checkbox" data-annotate="checkbox-startup-tab" disabled={locked('startupTab')} checked={values.startupTabEnabled} onchange={(e) => values && (values.startupTabEnabled = e.currentTarget.checked)} />
-              Choose the tab opened at startup <span class={muted}>(startupTab; default: a local Claude chat)</span>
+              Choose the tab opened at startup <span class={muted}>(startupTab; default: a local Claude project tab)</span>
             </label>
             {#if values.startupTabEnabled}
               <div class="ml-5 flex gap-2">

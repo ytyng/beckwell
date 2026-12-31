@@ -12,8 +12,9 @@ const targets: TargetInfo[] = [
 
 vi.mock('@tauri-apps/api/core', () => ({ invoke: vi.fn(async () => ({ targets, error: null })) }));
 
-async function mountNewTab() {
+async function mountNewTab(stored?: object) {
   localStorage.clear();
+  if (stored) localStorage.setItem('beckwell:last-tab-spec', JSON.stringify(stored));
   const target = document.createElement('div');
   const component = mount(NewTab, { target, props: { active: true, onOpen: vi.fn() } });
   flushSync();
@@ -86,7 +87,6 @@ describe('NewTab.svelte', () => {
 
   it('offers Project for chat with Claude or Codex, but not on Kubernetes, and says why', async () => {
     const { component, button, choose } = await mountNewTab();
-    choose('Project');
     expect(button('Project').className).toContain('border-[#b8862f]');
 
     choose('Codex');
@@ -101,10 +101,21 @@ describe('NewTab.svelte', () => {
     choose('Claude');
     expect(button('Project').disabled).toBe(true);
     expect(button('Project').title).toContain('lost with the pod');
+    expect(button('Normal').className).toContain('border-[#b8862f]');
+    // It comes back where it is available again, but not over a Normal the user chose
     choose('local');
+    expect(button('Project').className).toContain('border-[#b8862f]');
+    choose('Normal');
+    choose('nereid');
     expect(button('Normal').className).toContain('border-[#b8862f]');
     choose('Terminal');
     expect(button('Project').disabled).toBe(true);
+    unmount(component);
+  });
+
+  it('starts as Project whatever the last session kind was, keeping the other choices', async () => {
+    const { component, button } = await mountNewTab({ target: 'nereid', mode: 'chat', agent: 'claude', persistent: true });
+    for (const label of ['nereid', 'Claude', 'Project']) expect(button(label).className).toContain('border-[#b8862f]');
     unmount(component);
   });
 });

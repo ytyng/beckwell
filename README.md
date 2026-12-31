@@ -160,7 +160,7 @@ beckwell/
 
 ## Usage
 
-At startup, the app reopens the tabs that were open when it last quit (see "Tab restore"). If no tabs were open, one local Claude chat tab opens (configurable with `startupTab`).
+At startup, the app reopens the tabs that were open when it last quit (see "Tab restore"). If no tabs were open, one local Claude project tab opens (configurable with `startupTab`).
 
 ### New tab
 
@@ -320,7 +320,7 @@ Choosing Persistent for Session on the new tab screen starts claude on the targe
 
 ### Project tab
 
-A project tab is for asking without first choosing a repository or folder. On the new tab screen, choose `local` or an SSH target, Chat, Claude or Codex, and **Project** in the Session row.
+A project tab is for asking without first choosing a repository or folder. On the new tab screen, choose `local` or an SSH target, Chat, and Claude or Codex. **Project** in the Session row is chosen from the start; choose **Normal** for a chat in the working directory.
 
 - The agent runs in the projects folder (`~/beckwell-projects`, or `projects.dir`). For work worth keeping, it creates `<YYYYMMDD>-<topic>/` there and keeps a summary of the conversation in `PROJECT.md`. Small questions are just answered
 - `beckwell.json` in the same folder is written by the app: the machine, the start date, the status and the sessions the work was done in
@@ -487,12 +487,12 @@ workingDirectory: ~/workspace/my-project
 # Reopen the tabs that were open at quit on the next launch (default true)
 restoreTabs: true
 
-# Tab opened at startup (default: a local Claude chat; only when there are no tabs to reopen)
+# Tab opened at startup (default: a local Claude project tab; only when there are no tabs to reopen)
 startupTab:
   target: local    # default local
   mode: chat       # chat / terminal
   agent: claude    # claude / codex / shell (shell is terminal only)
-  project: true    # Optional. Open it as a project tab (Chat with Claude or Codex; default false)
+  project: true    # Optional. A project tab, where there is one (default true); false for an ordinary chat
 
 # Targets other than local
 targets:
@@ -534,7 +534,7 @@ tabSummary:
 - `startupCommand`: a command run automatically in the shell when a local shell terminal tab is opened (optional)
 - `workingDirectory`: the working directory used when a local chat tab's `cwd` field is empty (optional). If not given, the home directory
 - `restoreTabs`: reopen the tabs that were open at quit on the next launch (optional; default `true`). The state is kept in `tabs.json` (the same directory as the configuration file). With `false`, it is not even written. See "Tab restore"
-- `startupTab`: the tab opened at startup (optional). Opened when there are no tabs to reopen (first launch, quitting after closing all tabs, `restoreTabs: false`). A target that is not in `targets` opens as `local`. With `project: true` it is a project tab (see "Project tab"); where there is none (Terminal, OpenCode, Kubernetes), an ordinary tab opens. Versions before this option refuse the configuration file when it has `project`
+- `startupTab`: the tab opened at startup (optional). Opened when there are no tabs to reopen (first launch, quitting after closing all tabs, `restoreTabs: false`). A target that is not in `targets` opens as `local`. It is a project tab (see "Project tab") unless `project: false`; where there is none (Terminal, OpenCode, Kubernetes), an ordinary tab opens. Versions before 0.73.0 refuse the configuration file when it has `project`
 - `targets`: the list of targets other than local (optional)
   - `name`: the name shown on the new tab screen. `local` cannot be used
   - Write exactly one of `ssh` or `kubernetes`

@@ -196,10 +196,9 @@ export function startupProjectUnavailable(values: FormValues): string {
   return projectUnavailable(values.startupTabMode, values.startupTabAgent, kind && { name, kind, agents: [], skipPermissions: false });
 }
 
-/// `project` is written only when it applies: versions before it refuse a startupTab with an unknown key
+/// `project` is written only when it is turned off: versions before it refuse a startupTab with an unknown key
 function startupTabToConfig(values: FormValues): Record<string, unknown> {
-  const project = values.startupTabProject && startupProjectUnavailable(values) === '';
-  return { target: values.startupTabTarget, mode: values.startupTabMode, agent: values.startupTabAgent, ...(project ? { project } : {}) };
+  return { target: values.startupTabTarget, mode: values.startupTabMode, agent: values.startupTabAgent, ...(values.startupTabProject ? {} : { project: false }) };
 }
 
 export function initialValues(view: SettingsView): FormValues {
@@ -216,7 +215,7 @@ export function initialValues(view: SettingsView): FormValues {
     startupTabTarget: str(startupTab.target) || 'local',
     startupTabMode: startupTab.mode === 'terminal' ? 'terminal' : 'chat',
     startupTabAgent: AGENTS.includes(startupTab.agent as Agent) ? (startupTab.agent as Agent) : 'claude',
-    startupTabProject: startupTab.project === true,
+    startupTabProject: startupTab.project !== false,
     targets: Array.isArray(v.targets) ? v.targets.map(targetFromConfig) : [],
     summaryEnabled: toggle(summary.enabled),
     summaryProvider: str(summary.provider),

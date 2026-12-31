@@ -72,18 +72,15 @@ describe('settings form', () => {
     ]);
   });
 
-  it('writes project for the startup tab only where a project tab exists', () => {
+  it('writes project for the startup tab only when it is turned off', () => {
     const initial = initialValues(view({ targets: sample.targets }));
-    const change = (patch: Partial<typeof initial>) => buildChanges({ ...structuredClone(initial), startupTabEnabled: true, startupTabProject: true, ...patch }, initial, [])[0];
+    const change = (patch: Partial<typeof initial>) => buildChanges({ ...structuredClone(initial), startupTabEnabled: true, ...patch }, initial, [])[0];
     const local = { target: 'local', mode: 'chat', agent: 'claude' };
-    expect(change({})).toEqual({ key: 'startupTab', op: 'set', value: { ...local, project: true } });
-    expect(change({ startupTabTarget: 'amedeo', startupTabAgent: 'codex' })).toMatchObject({ value: { target: 'amedeo', agent: 'codex', project: true } });
-    expect(change({ startupTabProject: false })).toEqual({ key: 'startupTab', op: 'set', value: local });
-    for (const patch of [{ startupTabMode: 'terminal' }, { startupTabAgent: 'opencode' }, { startupTabTarget: 'york' }, { startupTabTarget: 'removed' }] as const) {
-      expect(change(patch)).not.toHaveProperty('value.project');
-    }
-    const saved = initialValues(view({ startupTab: { ...local, project: true } }));
-    expect(saved.startupTabProject).toBe(true);
+    expect(change({})).toEqual({ key: 'startupTab', op: 'set', value: local });
+    expect(change({ startupTabTarget: 'amedeo', startupTabAgent: 'codex' })).toEqual({ key: 'startupTab', op: 'set', value: { target: 'amedeo', mode: 'chat', agent: 'codex' } });
+    expect(change({ startupTabProject: false })).toEqual({ key: 'startupTab', op: 'set', value: { ...local, project: false } });
+    const saved = initialValues(view({ startupTab: { ...local, project: false } }));
+    expect(saved.startupTabProject).toBe(false);
     expect(buildChanges(structuredClone(saved), saved, [])).toEqual([]);
   });
 

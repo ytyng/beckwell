@@ -2,7 +2,7 @@
 
 A Tauri app for using CLI agents such as Claude Code comfortably. It has one window, and each tab is one of the following.
 
-- Chat tab: a chat screen that starts an agent (Claude Code's stream-json, or Codex's app-server) and talks to it in JSON. At startup, if there is no setting, one local Claude chat tab opens
+- Chat tab: a chat screen that starts an agent (Claude Code's stream-json, or Codex's app-server) and talks to it in JSON. At startup, if there is no setting, one local Claude project tab opens
 - Terminal tab: an xterm.js terminal at the top and an ACE input area at the bottom; Command + Enter sends the input to the terminal
 
 Both kinds of tab can use, besides local, an SSH server or a Kubernetes deployment as the target. On the new tab screen (Cmd+T), you choose the target, the view (Chat / Terminal) and what to start (Claude / Codex / OpenCode / Shell).
@@ -191,7 +191,7 @@ At the bottom right of a chat tab's input field, an unobtrusive `+` (and the tab
 
 ### Project tabs
 
-A chat tab with `project` (`TabSpec.project`, `TabInfo.project`, saved in `tabs.json`) is the main session of a project tab: Claude or Codex, on this machine or an SSH target (`projectUnavailable` gives the reason otherwise), always started in the projects root (`projects_prepare`, asked on every start), with the app's tools and instructions.
+A chat tab with `project` (`TabSpec.project`, `TabInfo.project`, saved in `tabs.json`) is the main session of a project tab: Claude or Codex, on this machine or an SSH target (`projectUnavailable` gives the reason otherwise), always started in the projects root (`projects_prepare`, asked on every start), with the app's tools and instructions. The new tab screen starts with it chosen every time (the last session kind is not remembered); the command line always opens ordinary tabs.
 
 - **The app writes the records, not the model**: the tools (`projects/tools.ts`) run in the page through the engine's `hostTools`, and pass the session ID the tab knows. `beckwell.json` is changed only by `projects.rs`, under a lock, and fields it does not know are kept
 - Claude gets `--mcp-config` (an `sdk` server), `--allowedTools mcp__beckwell_projects` and `--append-system-prompt` on every start (`claude_project_args`). Only that server's tools skip the permission prompt. Codex gets `dynamicTools` and `developerInstructions` in `thread/start`
@@ -681,7 +681,7 @@ Both `@xterm/addon-web-links` and `linkHandler` (OSC 8) open links with `openUrl
 
 ### Tabs at startup
 
-`startupTab` (`target` / `mode` / `agent` / `project`) in `config.yaml` chooses the tab opened at startup. If none, a local Claude chat. A target not in `targets` falls back to local, and an agent not available on that target falls back to one that is. `project: true` opens a project tab where the combination has one. When checking on a real machine, this lets you open the tab you want without operating the new tab screen with keys, so use it.
+`startupTab` (`target` / `mode` / `agent` / `project`) in `config.yaml` chooses the tab opened at startup. If none, a local Claude project tab. A target not in `targets` falls back to local, and an agent not available on that target falls back to one that is. It is a project tab where the combination has one, unless `project: false`. When checking on a real machine, this lets you open the tab you want without operating the new tab screen with keys, so use it.
 
 ### Command+Q asks before quitting (macOS, `src-tauri/src/quit.rs`)
 

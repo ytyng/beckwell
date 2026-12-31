@@ -40,6 +40,8 @@
   // so even if the last choice was remote, pressing Enter right away would open it locally
   let loaded = $state(false);
   let spec = $state<TabSpec>(loadLastTabSpec());
+  // The session kind asked for. Kept while another choice makes it unavailable, so that it comes back afterwards
+  let session = $state<'normal' | 'persistent' | 'project'>('project');
   let focusedRow = $state<Row>('target');
   let root: HTMLDivElement;
 
@@ -56,11 +58,8 @@
     if (row === 'target') spec.target = value;
     else if (row === 'mode') spec.mode = value as TabMode;
     else if (row === 'agent') spec.agent = value as Agent;
-    else {
-      spec.persistent = value === 'persistent';
-      spec.project = value === 'project';
-    }
-    spec = normalizeTabSpec(spec, targets);
+    else session = value as typeof session;
+    spec = normalizeTabSpec({ ...spec, persistent: session === 'persistent', project: session === 'project' }, targets);
   }
 
   function currentValue(row: Row): string {
