@@ -681,7 +681,7 @@ Both `@xterm/addon-web-links` and `linkHandler` (OSC 8) open links with `openUrl
 
 ### Tabs at startup
 
-`startupTab` (`target` / `mode` / `agent`) in `config.yaml` chooses the tab opened at startup. If none, a local Claude chat. A target not in `targets` falls back to local, and an agent not available on that target falls back to one that is. When checking on a real machine, this lets you open the tab you want without operating the new tab screen with keys, so use it.
+`startupTab` (`target` / `mode` / `agent` / `project`) in `config.yaml` chooses the tab opened at startup. If none, a local Claude chat. A target not in `targets` falls back to local, and an agent not available on that target falls back to one that is. `project: true` opens a project tab where the combination has one. When checking on a real machine, this lets you open the tab you want without operating the new tab screen with keys, so use it.
 
 ### Command+Q asks before quitting (macOS, `src-tauri/src/quit.rs`)
 

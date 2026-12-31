@@ -18,6 +18,7 @@
     emptyTarget,
     initialValues,
     isOverridden,
+    startupProjectUnavailable,
     validate,
     type FormValues,
     type SaveOutcome,
@@ -339,6 +340,10 @@
                     <option value={agent}>{AGENT_LABELS[agent]}</option>
                   {/each}
                 </select>
+                <label class="flex items-center gap-2" title={startupProjectUnavailable(values)}>
+                  <input type="checkbox" data-annotate="checkbox-startup-tab-project" disabled={locked('startupTab') || startupProjectUnavailable(values) !== ''} checked={values.startupTabProject && startupProjectUnavailable(values) === ''} onchange={(e) => values && (values.startupTabProject = e.currentTarget.checked)} />
+                  Project
+                </label>
               </div>
             {/if}
           </div>

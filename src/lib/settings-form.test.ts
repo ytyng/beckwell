@@ -72,6 +72,21 @@ describe('settings form', () => {
     ]);
   });
 
+  it('writes project for the startup tab only where a project tab exists', () => {
+    const initial = initialValues(view({ targets: sample.targets }));
+    const change = (patch: Partial<typeof initial>) => buildChanges({ ...structuredClone(initial), startupTabEnabled: true, startupTabProject: true, ...patch }, initial, [])[0];
+    const local = { target: 'local', mode: 'chat', agent: 'claude' };
+    expect(change({})).toEqual({ key: 'startupTab', op: 'set', value: { ...local, project: true } });
+    expect(change({ startupTabTarget: 'amedeo', startupTabAgent: 'codex' })).toMatchObject({ value: { target: 'amedeo', agent: 'codex', project: true } });
+    expect(change({ startupTabProject: false })).toEqual({ key: 'startupTab', op: 'set', value: local });
+    for (const patch of [{ startupTabMode: 'terminal' }, { startupTabAgent: 'opencode' }, { startupTabTarget: 'york' }, { startupTabTarget: 'removed' }] as const) {
+      expect(change(patch)).not.toHaveProperty('value.project');
+    }
+    const saved = initialValues(view({ startupTab: { ...local, project: true } }));
+    expect(saved.startupTabProject).toBe(true);
+    expect(buildChanges(structuredClone(saved), saved, [])).toEqual([]);
+  });
+
   it('edits the projects folder and refuses a relative path', () => {
     const initial = initialValues(view({ projects: { dir: '~/p' } }));
     expect(initial.projectsDir).toBe('~/p');
