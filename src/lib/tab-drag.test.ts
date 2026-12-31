@@ -230,3 +230,36 @@ describe('tabDrag', () => {
     expect(onMove).not.toHaveBeenCalled();
   });
 });
+
+describe('tabDrag with the tab bar on the left', () => {
+  it('decides the insertion point by the height, not the width', () => {
+    // Arrange: 3 tabs of height 32, 200 wide
+    const area = (top: number, height: number) => ({ left: 0, right: 200, top, bottom: top + height, width: 200, height, x: 0, y: top, toJSON: () => ({}) }) as DOMRect;
+    const bar = document.createElement('div');
+    bar.getBoundingClientRect = () => area(0, 96);
+    bar.setPointerCapture = () => {};
+    bar.hasPointerCapture = () => false;
+    const items = [1, 2, 3].map((id, index) => {
+      const item = document.createElement('div');
+      item.dataset.tabId = String(id);
+      item.getBoundingClientRect = () => area(index * 32, 32);
+      bar.append(item);
+      return item;
+    });
+    document.body.append(bar);
+    const onMove = vi.fn();
+    const action = tabDrag(bar, { onMove, vertical: true });
+    const pointer = (type: string, target: EventTarget, y: number, buttons = 1) =>
+      target.dispatchEvent(new PointerEvent(type, { bubbles: true, button: 0, buttons, isPrimary: true, pointerId: 1, clientX: 150, clientY: y }));
+
+    // Act: to the upper half of the last tab
+    pointer('pointerdown', items[0], 10);
+    pointer('pointermove', window, 70);
+    pointer('pointerup', window, 70, 0);
+
+    // Assert
+    expect(onMove).toHaveBeenCalledWith(1, 3, true);
+    action.destroy?.();
+    bar.remove();
+  });
+});

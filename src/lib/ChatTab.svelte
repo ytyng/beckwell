@@ -1,7 +1,8 @@
 <script lang="ts">
   import { agentState, isUnanswered, isWaitingForInput, type AgentState } from '$lib/chat/waiting';
   import { AttentionTracker, type Attention } from '$lib/chat/attention';
-  import { shouldFollowBottom, type ScrollMetrics } from '$ai-chat/scroll.ts';
+  import { isAtBottom, shouldFollowBottom, type ScrollMetrics } from '$ai-chat/scroll.ts';
+  import { followTarget, movedOn, stopsAtReply } from '$lib/chat/reply-follow';
   import { chatSummaryText } from '$lib/tab-summary';
   import { onMount, onDestroy, tick, untrack } from 'svelte';
   import { invoke } from '@tauri-apps/api/core';
@@ -267,6 +268,10 @@
   // Whether the end of the conversation is being read. Stops when the user scrolls up and resumes on returning to the bottom (scroll.ts).
   // We want to decide based on the position before items are added, so record it on every scroll (measured after adding, it looks as far from the end as was added)
   let followBottom = true;
+  // The automatic scroll stopped at the first line of a reply longer than the screen (chat/reply-follow.ts)
+  let heldAtReply = false;
+  // The reply the user went past to the end by themselves. Its first line no longer stops the scrolling, so what comes after it is shown
+  let passedReply: Element | undefined;
   // initialFromTop holds until the conversation passed when opening has been laid out. Opening it again later is like any other session
   let openFromTop = untrack(() => initialFromTop);
   // Where to stay once the past conversation being opened has been laid out. null: follow the end
@@ -279,22 +284,59 @@
   function handleLogScroll() {
     const metrics = readScroll();
     // While a past conversation is being opened, the emptied log looks as if the user had returned to the bottom
-    if (openingAt === null) followBottom = shouldFollowBottom(followBottom, lastScroll, metrics);
+    if (openingAt === null) {
+      followBottom = shouldFollowBottom(followBottom, lastScroll, metrics);
+      if (movedOn(heldAtReply, lastScroll, metrics)) {
+        // On the way they are reading, so the next reply must not pull them away
+        if (isAtBottom(metrics)) passedReply = lastReply();
+        else followBottom = false;
+      }
+    }
     lastScroll = metrics;
   }
 
-  // Scroll to the end only while the end is being read. Do not move while reading the middle of the history.
-  // When the end must be shown, such as when the user sent something themselves, scroll with force
+  /** Follow the output again, wherever the user had scrolled to */
+  function startFollowing() {
+    followBottom = true;
+    heldAtReply = false;
+    passedReply = undefined;
+  }
+
+  /** How far above its first line a message is placed below the top of the log */
+  const messageMargin = () => parseFloat(getComputedStyle(logElement).fontSize);
+
+  /** The scrollTop that puts an element of the conversation near the top of the log */
+  function scrollTopOf(element: Element): number {
+    return logElement.scrollTop + element.getBoundingClientRect().top - logElement.getBoundingClientRect().top - messageMargin();
+  }
+
+  const lastReply = (): Element | undefined => [...logElement.querySelectorAll('[data-reply]')].pop();
+
+  function replyTop(): number | null {
+    if (!stopsAtReply(items)) return null;
+    const reply = lastReply();
+    return reply && reply !== passedReply ? scrollTopOf(reply) : null;
+  }
+
+  // Follow the output only while the user is following it. Do not move while reading the middle of the history.
+  // Stops when the first line of the newest reply reaches the top (until the user goes past it to the end). force goes to the end in any case
+  let forceScheduled = false;
   async function scrollToBottom(force = false) {
-    if (force) followBottom = true;
+    if (force) startFollowing();
     // While looking at a search match, do not pull back to the end on streaming renders
-    if (scrollScheduled || !followBottom || (findOpen && findCount > 0)) return;
+    if (!followBottom || (findOpen && findCount > 0)) return;
+    forceScheduled ||= force;
+    if (scrollScheduled) return;
     scrollScheduled = true;
     await tick();
     scrollScheduled = false;
+    const toEnd = forceScheduled;
+    forceScheduled = false;
     // Do not scroll if the user went back up while waiting
     if (!followBottom || !logElement) return;
-    logElement.scrollTo({ top: logElement.scrollHeight });
+    const { top, held } = followTarget(readScroll(), toEnd ? null : replyTop());
+    heldAtReply = held;
+    logElement.scrollTo({ top });
     // scroll events arrive batched per screen update, so if the user scrolls up right after we scroll here,
     // the event carries only the position after their scroll. Remember where we scrolled to and detect the decrease from there
     lastScroll = readScroll();
@@ -310,8 +352,7 @@
     if (at === 'start') {
       logElement.scrollTop = 0;
     } else if (message) {
-      const margin = parseFloat(getComputedStyle(logElement).fontSize);
-      logElement.scrollTop += message.getBoundingClientRect().top - logElement.getBoundingClientRect().top - margin;
+      logElement.scrollTop = scrollTopOf(message);
     }
     // No scroll event arrives when the conversation fits on the screen
     handleLogScroll();
@@ -321,7 +362,7 @@
   function abandonOpening() {
     if (openingAt === null) return;
     openingAt = null;
-    followBottom = true;
+    startFollowing();
   }
 
   function setTitle(cwd: string | null) {
@@ -394,7 +435,7 @@
       clear: () => {
         if (!current()) return;
         items = [];
-        followBottom = true;
+        startFollowing();
         // The session ID of a restarted conversation is not known until the next init event.
         // If relaunching before then (sandbox toggle), do not resume the cleared conversation
         session = null;
@@ -502,6 +543,7 @@
       const fromTop = openFromTop && resume !== null && resume === initialResume;
       openingAt = resume === null || relaunch ? null : fromTop ? 'start' : 'lastMessage';
       followBottom = openingAt === null;
+      heldAtReply = false;
       session = null;
       busy = false;
       turnStopped = false;
@@ -915,7 +957,7 @@
     }
     // The protocol lays out commands and results as command items (making them user items would split a turn in the middle of a response)
     if (protocol.runCommand && matchesCommand(text, protocol.hostCommands ?? [])) {
-      followBottom = true;
+      startFollowing();
       const id = processId;
       commandsRunning++;
       try {
@@ -934,7 +976,7 @@
     busy = true;
     persistentFresh = false;
     // Keep the user's own message and its response visible
-    followBottom = true;
+    startFollowing();
     push({ kind: 'user', text });
     await protocol.send(text);
   }
@@ -1066,6 +1108,34 @@
   $effect(() => {
     if (active && !rootElement?.contains(document.activeElement)) editor?.focus();
   });
+
+  // The scrolling stops at the first line of a long reply, so a permission prompt or question after it can be below the screen.
+  // It is not scrolled to (that would skip the reply), but a button says that it is there
+  const firstUnanswered = $derived(items.findIndex(isUnanswered));
+  let waitingBelow = $state(false);
+  $effect(() => {
+    void firstUnanswered;
+    const card = logElement.querySelector('[data-waiting]');
+    waitingBelow = false;
+    // jsdom has no IntersectionObserver
+    if (!card || typeof IntersectionObserver === 'undefined') return;
+    const observer = new IntersectionObserver(
+      (entries) => {
+        const { isIntersecting, boundingClientRect, rootBounds } = entries[entries.length - 1];
+        // rootBounds is empty while the tab is hidden
+        waitingBelow = !isIntersecting && rootBounds !== null && boundingClientRect.top >= rootBounds.bottom;
+      },
+      // A sliver of the card at the edge is easy to miss
+      { root: logElement, rootMargin: '0px 0px -24px 0px' },
+    );
+    observer.observe(card);
+    return () => observer.disconnect();
+  });
+
+  function showWaiting() {
+    const card = logElement.querySelector('[data-waiting]');
+    if (card) logElement.scrollTo({ top: scrollTopOf(card) });
+  }
 
   // Answering a permission prompt brings the working indicator back to the end of the conversation. In a long conversation it goes off screen, so scroll it into view
   $effect(() => {
@@ -1701,7 +1771,7 @@
         {:else if item.kind === 'text'}
           <!-- Button that copies the response as Markdown (CYBERNEURA-DEV-1513). Shown during streaming too (so a response left as streaming because
                the final event never arrived due to a disconnect can still be copied. Copies the text up to the moment of pressing) -->
-          <div class="reply-block" data-message>
+          <div class="reply-block" data-message data-reply>
             <Markdown text={item.text} streaming={item.streaming} class="leading-relaxed {item.streaming ? 'opacity-80' : ''}" onRender={() => scrollToBottom()} />
             <CopyMarkdownButton text={item.text} />
           </div>
@@ -1736,7 +1806,7 @@
           </details>
         {:else if item.kind === 'permission'}
           {@const diff = editDiff(item.toolName, item.input)}
-          <div class="rounded border px-3 py-2 text-xs {item.decision ? 'border-[#3a3a3a] bg-[#1a1a1a] text-[#888]' : 'border-amber-500 bg-[#2a1f0a]'}">
+          <div class="rounded border px-3 py-2 text-xs {item.decision ? 'border-[#3a3a3a] bg-[#1a1a1a] text-[#888]' : 'border-amber-500 bg-[#2a1f0a]'}" data-waiting={item.decision ? undefined : ''}>
             <div class="flex items-start gap-2">
               <span class="shrink-0 font-semibold">Permission: {item.toolName}</span>
               <span class="min-w-0 line-clamp-3 wrap-anywhere font-mono text-[#aaa]">{item.description || summarizeInput(item.toolName, item.input, diff)}</span>
@@ -1769,7 +1839,9 @@
             {/if}
           </div>
         {:else if item.kind === 'question'}
-          <QuestionCard {item} onAnswer={(answers) => answerQuestion(item, answers)} />
+          <div data-waiting={item.decision ? undefined : ''}>
+            <QuestionCard {item} onAnswer={(answers) => answerQuestion(item, answers)} />
+          </div>
         {:else if item.kind === 'result'}
           <div class="text-[11px] text-[#777] font-mono">
             {item.summary}{#if item.at !== null && itemIndex === lastResultIndex}<span data-find-ignore title={new Date(item.at).toLocaleString()}>{' · '}{formatElapsed(item.at, now)}</span>{/if}
@@ -1830,6 +1902,14 @@
         <SessionPicker bind:this={sessionPicker} sessions={pastSessions} summaries={sessionSummaries} disabled={starting} onResume={resumeSession} onLeave={focusInput} />
       {/if}
     </div>
+    {#if waitingBelow}
+      <button
+        type="button"
+        class="absolute bottom-2 left-1/2 -translate-x-1/2 z-10 rounded-full border border-amber-500 bg-[#2a1f0a] px-3 py-1 text-xs text-amber-200 shadow-lg hover:bg-[#3d2d10]"
+        onclick={showWaiting}
+        data-annotate="waiting-below"
+      >Waiting for your answer ↓</button>
+    {/if}
   </div>
 
   {#if queue.length > 0}

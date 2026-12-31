@@ -84,6 +84,13 @@ describe('settings form', () => {
     ]);
   });
 
+  it('writes the tab bar position, and removes it for the default', () => {
+    const initial = initialValues(view({ tabPosition: 'left' }));
+    expect(initial.tabPosition).toBe('left');
+    expect(buildChanges({ ...initial, tabPosition: 'responsive' }, initial, [])).toEqual([{ key: 'tabPosition', op: 'set', value: 'responsive' }]);
+    expect(buildChanges({ ...initial, tabPosition: '' }, initial, [])).toEqual([{ key: 'tabPosition', op: 'unset' }]);
+  });
+
   it('sends the API key only when typed or removed, never when overridden', () => {
     const initial = initialValues(view({}));
     expect(initial.apiKeyMode).toBe('op');

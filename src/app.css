@@ -418,6 +418,24 @@
   right: -1px;
 }
 
+/* With the tab bar on the left, a horizontal line at the top or bottom edge */
+.tab-bar-left [data-tab-drop]::after {
+  top: auto;
+  bottom: auto;
+  left: 3px;
+  right: 3px;
+  width: auto;
+  height: 2px;
+}
+
+.tab-bar-left [data-tab-drop="before"]::after {
+  top: 0;
+}
+
+.tab-bar-left [data-tab-drop="after"]::after {
+  bottom: -1px;
+}
+
 /* Split panes (pane-layout.ts): the group frames in the tab bar and the pane frames */
 .tab-grouped {
   --tab-group-color: #30343a;
@@ -426,6 +444,15 @@
     inset calc(-1 * var(--tab-group-right, 0px)) 0 0 0 var(--tab-group-color),
     inset 0 1px 0 0 var(--tab-group-color),
     inset 0 -1px 0 0 var(--tab-group-color);
+}
+
+/* On the left, a group starts at the top and ends at the bottom */
+.tab-bar-left .tab-grouped {
+  box-shadow:
+    inset 1px 0 0 0 var(--tab-group-color),
+    inset -1px 0 0 0 var(--tab-group-color),
+    inset 0 var(--tab-group-left, 0) 0 0 var(--tab-group-color),
+    inset 0 calc(-1 * var(--tab-group-right, 0px)) 0 0 var(--tab-group-color);
 }
 
 /* No margin: if tab positions differed between split and a single pane, a resize would put another tab under the pointer */

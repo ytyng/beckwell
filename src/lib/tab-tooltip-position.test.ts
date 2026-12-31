@@ -7,7 +7,7 @@ describe('placeTooltip', () => {
     const placement = placeTooltip(200, 100, 160, 1000);
 
     // Assert
-    expect(placement).toEqual({ left: 170, arrowX: 80 });
+    expect(placement).toEqual({ start: 170, arrow: 80 });
   });
 
   it('keeps the bubble inside the left edge and moves the arrow to the tab', () => {
@@ -15,8 +15,8 @@ describe('placeTooltip', () => {
     const placement = placeTooltip(0, 60, 200, 1000);
 
     // Assert
-    expect(placement.left).toBe(EDGE_MARGIN);
-    expect(placement.arrowX).toBe(30 - EDGE_MARGIN);
+    expect(placement.start).toBe(EDGE_MARGIN);
+    expect(placement.arrow).toBe(30 - EDGE_MARGIN);
   });
 
   it('keeps the bubble inside the right edge', () => {
@@ -24,9 +24,9 @@ describe('placeTooltip', () => {
     const placement = placeTooltip(950, 50, 200, 1000);
 
     // Assert
-    expect(placement.left).toBe(1000 - EDGE_MARGIN - 200);
+    expect(placement.start).toBe(1000 - EDGE_MARGIN - 200);
     // The center of the tab (975) is 183 from the tooltip's left edge (792)
-    expect(placement.arrowX).toBe(183);
+    expect(placement.arrow).toBe(183);
   });
 
   it('keeps the arrow off the rounded corner', () => {
@@ -34,7 +34,7 @@ describe('placeTooltip', () => {
     const placement = placeTooltip(0, 4, 200, 1000);
 
     // Assert
-    expect(placement.arrowX).toBe(ARROW_INSET);
+    expect(placement.arrow).toBe(ARROW_INSET);
   });
 
   it('sticks a bubble wider than the window to the left margin', () => {
@@ -42,7 +42,7 @@ describe('placeTooltip', () => {
     const placement = placeTooltip(10, 40, 500, 300);
 
     // Assert
-    expect(placement.left).toBe(EDGE_MARGIN);
-    expect(placement.arrowX).toBe(30 - EDGE_MARGIN);
+    expect(placement.start).toBe(EDGE_MARGIN);
+    expect(placement.arrow).toBe(30 - EDGE_MARGIN);
   });
 });

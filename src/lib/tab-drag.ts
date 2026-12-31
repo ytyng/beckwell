@@ -7,6 +7,8 @@ const SCROLL_EDGE = 24;
 const SCROLL_STEP = 8;
 
 export type TabDragOptions = {
+  /** The tabs are laid out from top to bottom (the tab bar is on the left) */
+  vertical?: boolean;
   /** On release. Move source before (before) or after target */
   onMove: (sourceId: number, targetId: number, before: boolean) => void;
   /** When a drag starts after crossing the threshold */
@@ -38,7 +40,9 @@ export function tabDrag(bar: HTMLElement, initial: TabDragOptions): ActionReturn
     const items = Array.from(bar.querySelectorAll<HTMLElement>('[data-tab-id]'));
     for (const item of items) {
       const bounds = item.getBoundingClientRect();
-      if (bounds.right >= x) return { item, before: x < bounds.left + bounds.width / 2 };
+      if (options.vertical) {
+        if (bounds.bottom >= y) return { item, before: y < bounds.top + bounds.height / 2 };
+      } else if (bounds.right >= x) return { item, before: x < bounds.left + bounds.width / 2 };
     }
     const last = items.at(-1);
     return last && { item: last, before: false };
@@ -49,13 +53,15 @@ export function tabDrag(bar: HTMLElement, initial: TabDragOptions): ActionReturn
     cancelAnimationFrame(scrollFrame);
     if (!target) return;
     const rect = bar.getBoundingClientRect();
-    const edge = Math.min(SCROLL_EDGE, rect.width / 3);
-    const delta = x < rect.left + edge ? -SCROLL_STEP : x > rect.right - edge ? SCROLL_STEP : 0;
+    const [at, start, end] = options.vertical ? [y, rect.top, rect.bottom] : [x, rect.left, rect.right];
+    const scroll = options.vertical ? 'scrollTop' : 'scrollLeft';
+    const edge = Math.min(SCROLL_EDGE, (end - start) / 3);
+    const delta = at < start + edge ? -SCROLL_STEP : at > end - edge ? SCROLL_STEP : 0;
     if (delta === 0) return;
     scrollFrame = requestAnimationFrame(() => {
-      const previous = bar.scrollLeft;
-      bar.scrollLeft += delta;
-      if (bar.scrollLeft !== previous) updateTarget(x, y);
+      const previous = bar[scroll];
+      bar[scroll] += delta;
+      if (bar[scroll] !== previous) updateTarget(x, y);
     });
   }
 
