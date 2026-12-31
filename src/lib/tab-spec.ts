@@ -70,7 +70,7 @@ export function normalizeTabSpec(spec: TabSpec, targets: TargetInfo[]): TabSpec 
 
 const STORAGE_KEY = 'beckwell:last-tab-spec';
 
-// The session kind is not remembered: every new tab starts as a project tab, so that one Normal or Persistent does not turn the default off
+// The session kind is not remembered: every new tab starts as a project tab, so that one Simple-agent or Persistent does not turn the default off
 export function loadLastTabSpec(): TabSpec {
   try {
     const stored = JSON.parse(localStorage.getItem(STORAGE_KEY) ?? 'null');
