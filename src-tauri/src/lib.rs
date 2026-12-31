@@ -95,6 +95,9 @@ struct Config {
     // The directory where chat tabs start claude
     #[serde(rename = "workingDirectory")]
     working_directory: Option<String>,
+    // Commands started in place of claude / codex / opencode on local
+    #[serde(rename = "agentCommands", default)]
+    agent_commands: target::AgentCommands,
     // Targets other than local (SSH / Kubernetes)
     #[serde(default)]
     targets: Vec<target::TargetConfig>,
@@ -172,7 +175,8 @@ struct TargetInfo {
 #[derive(Clone, Serialize)]
 struct TargetList {
     targets: Vec<TargetInfo>,
-    // Why the settings file could not be read. In that case targets is local only
+    // Why the settings file could not be read (then targets is local only), or what is wrong with
+    // agentCommands
     error: Option<String>,
 }
 
@@ -792,6 +796,7 @@ fn validate_config_doc(doc: &serde_yaml::Mapping) -> Result<(), String> {
     target::drop_removed_agents(&mut doc);
     let config = serde_yaml::from_value::<Config>(serde_yaml::Value::Mapping(doc))
         .map_err(|e| format!("The settings are not valid: {e}"))?;
+    config.agent_commands.validate("agentCommands")?;
     target::build_targets(&config.targets).map(|_| ())
 }
 
@@ -1018,13 +1023,40 @@ fn reveal_config_file() -> Result<(), String> {
         .map_err(|e| format!("Failed to reveal {}: {e}", path.display()))
 }
 
+// Local, with defaults when the settings could not be read. If they set agentCommands, agents are
+// refused then (Target::check_agent): the ordinary command may send the code somewhere the wrapper
+// does not
+fn local_target(loaded: Result<Config, String>, mentions_agent_commands: impl FnOnce() -> bool) -> (target::Target, Config) {
+    let (config, error) = match loaded {
+        Ok(config) => {
+            let error = config.agent_commands.validate("agentCommands").err();
+            (config, error)
+        }
+        Err(e) => (Config::default(), mentions_agent_commands().then(|| format!("agentCommands could not be read. {e}"))),
+    };
+    let local = target::Target {
+        agent_commands: config.agent_commands.clone(),
+        agent_commands_error: error,
+        ..target::Target::local(config.working_directory.clone())
+    };
+    (local, config)
+}
+
+// Searches the text, because the file may not be readable as YAML
+fn config_mentions_agent_commands() -> bool {
+    config_path().and_then(|path| std::fs::read(path).ok()).is_some_and(|text| mentions_agent_commands(&String::from_utf8_lossy(&text)))
+}
+
+fn mentions_agent_commands(text: &str) -> bool {
+    text.lines().any(|line| !line.trim_start().starts_with('#') && line.contains("agentCommands"))
+}
+
 // Looks up the target and settings from the target name (local when omitted).
 // Local stays usable with defaults even when the settings file cannot be read
 fn resolve_target(name: Option<&str>) -> Result<(target::Target, Config), String> {
     let name = name.unwrap_or(target::LOCAL_TARGET);
     if name == target::LOCAL_TARGET {
-        let config = load_config().unwrap_or_default();
-        return Ok((target::Target::local(config.working_directory.clone()), config));
+        return Ok(local_target(load_config(), config_mentions_agent_commands));
     }
 
     let config = load_config()?;
@@ -1104,8 +1136,12 @@ async fn get_targets() -> TargetList {
         agents: local.agents,
         skip_permissions: local.skip_permissions,
     };
-    match load_config().and_then(|config| target::build_targets(&config.targets)) {
-        Ok(targets) => TargetList {
+    let loaded = load_config().and_then(|config| {
+        let error = config.agent_commands.validate("agentCommands").err();
+        Ok((target::build_targets(&config.targets)?, error))
+    });
+    match loaded {
+        Ok((targets, error)) => TargetList {
             targets: std::iter::once(local)
                 .chain(targets.iter().map(|t| TargetInfo {
                     name: t.name.clone(),
@@ -1114,7 +1150,7 @@ async fn get_targets() -> TargetList {
                     skip_permissions: t.skip_permissions,
                 }))
                 .collect(),
-            error: None,
+            error,
         },
         Err(error) => TargetList {
             targets: vec![local],
@@ -1348,6 +1384,42 @@ mod tests {
         assert!(super::validate_config_doc(&doc("panes:\n  rowBreakpoints: [0]")).is_err());
         let config = super::parse_config_doc(doc("startupCommand: ls"), std::path::Path::new("config.yaml")).unwrap();
         assert_eq!(config.panes, super::panes::PanesConfig::default());
+    }
+
+    #[test]
+    fn settings_validation_reads_agent_commands_and_refuses_shell_syntax() {
+        let doc = |yaml: &str| serde_yaml::from_str::<serde_yaml::Mapping>(yaml).unwrap();
+        assert!(super::validate_config_doc(&doc("agentCommands:\n  opencode: opencode-min")).is_ok());
+        assert!(super::validate_config_doc(&doc("agentCommands:\n  opencode: opencode-min; ls")).is_err());
+        assert!(super::validate_config_doc(&doc("agentCommands:\n  pi: x")).is_err());
+    }
+
+    #[test]
+    fn local_never_falls_back_to_the_ordinary_command_when_agent_commands_cannot_be_used() {
+        use super::target::Agent;
+        // Arrange: resolve what each file gives, as load_config reads it
+        let local = |yaml: &str| {
+            let loaded = super::config_override::parse_mapping(yaml, "config.yaml")
+                .and_then(|doc| super::parse_config_doc(doc, std::path::Path::new("config.yaml")));
+            super::local_target(loaded, || super::mentions_agent_commands(yaml)).0
+        };
+
+        // Act / Assert
+        let good = local("agentCommands:\n  opencode: opencode-min");
+        assert!(good.check_agent(Agent::OpenCode).is_ok());
+        assert_eq!(good.agent_command(Agent::OpenCode), Some("opencode-min"));
+        for wrong in [
+            "agentCommands:\n  opencode: a b",
+            "agentCommands:\n  opencod: opencode-min",
+            "agentCommands:\n  opencode: [opencode-min]",
+            "agentCommands:\n  opencode: opencode-min\ntabPosition: bottom",
+            "agentCommands:\n  opencode: opencode-min\n bad: [",
+        ] {
+            assert!(local(wrong).check_agent(Agent::OpenCode).is_err(), "{wrong}");
+            assert!(local(wrong).check_agent(Agent::Shell).is_ok(), "{wrong}");
+        }
+        // Without agentCommands, local keeps working with defaults
+        assert!(local("# agentCommands\ntabPosition: bottom").check_agent(Agent::OpenCode).is_ok());
     }
 
     #[test]
