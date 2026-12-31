@@ -262,11 +262,16 @@ impl Index {
     fn write(&self, directory: &Path, project: &str) -> Result<(), String> {
         // The parent is not created: if iCloud Drive is off, that would make an ordinary folder in its
         // place which nothing ever syncs
-        for path in [self.root.clone(), self.root.join(&self.machine)] {
-            match std::fs::create_dir(&path) {
-                Err(e) if e.kind() != std::io::ErrorKind::AlreadyExists => return Err(describe("create", &path, e)),
+        let folder = self.root.join(&self.machine);
+        for path in [&self.root, &folder] {
+            match std::fs::create_dir(path) {
+                Err(e) if e.kind() != std::io::ErrorKind::AlreadyExists => return Err(describe("create", path, e)),
                 _ => {}
             }
+        }
+        // The root is the user's own choice and may be a link; the folder in it is only ever made here
+        if !std::fs::symlink_metadata(&folder).is_ok_and(|meta| meta.is_dir()) {
+            return Err(format!("{} is not a directory", folder.display()));
         }
         let record = read_record(directory)?;
         let summary = read_plain(&directory.join(SUMMARY_FILE)).map_err(|e| describe("read", &directory.join(SUMMARY_FILE), e))?;
@@ -1251,6 +1256,20 @@ mod tests {
         let shared = Index { root: root.0.join("missing/index"), machine: "here".into() };
         assert!(shared.write(Path::new(&info.path), &info.project).is_err());
         assert!(!root.0.join("missing").exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_index_is_not_written_through_a_linked_machine_folder() {
+        let root = Root::new("index-link");
+        let info = create(&root.0, "x", "X", None, NOW).unwrap();
+        let shared = index(&root, "here");
+        let elsewhere = root.0.join("elsewhere");
+        std::fs::create_dir_all(&elsewhere).unwrap();
+        std::fs::create_dir_all(&shared.root).unwrap();
+        std::os::unix::fs::symlink(&elsewhere, shared.root.join("here")).unwrap();
+        assert!(shared.write(Path::new(&info.path), &info.project).is_err());
+        assert_eq!(std::fs::read_dir(&elsewhere).unwrap().count(), 0);
     }
 
     #[test]
