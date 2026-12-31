@@ -34,7 +34,7 @@ use crate::config_override::CONFIG_OVERRIDE_COMMAND_KEY;
 static CONFIG_WRITE_LOCK: Mutex<()> = Mutex::new(());
 
 /// Keys that can be changed from the Settings screen (dot-separated).
-pub const EDITABLE_KEYS: [&str; 18] = [
+pub const EDITABLE_KEYS: [&str; 22] = [
     "startupCommand",
     "workingDirectory",
     "restoreTabs",
@@ -52,6 +52,10 @@ pub const EDITABLE_KEYS: [&str; 18] = [
     "panes.rowBreakpoints",
     "notifications.waiting",
     "notifications.finished",
+    "projects.dir",
+    "projects.maxSubagents",
+    "projects.confirmSubagents",
+    "projects.indexDir",
     CONFIG_OVERRIDE_COMMAND_KEY,
 ];
 
@@ -61,7 +65,7 @@ pub const SECRET_KEYS: [&str; 1] = ["tabSummary.apiKey"];
 /// Keys treated as coming from the override when the local file has `config_override_command` but
 /// it is not known which keys it overrides (not loaded, loading, failed). Everything except the
 /// command is locked (making an overridden value look "changed" would just have no effect).
-pub const OVERRIDE_UNKNOWN_KEYS: [&str; 9] = [
+pub const OVERRIDE_UNKNOWN_KEYS: [&str; 10] = [
     "startupCommand",
     "workingDirectory",
     "restoreTabs",
@@ -71,6 +75,7 @@ pub const OVERRIDE_UNKNOWN_KEYS: [&str; 9] = [
     "tabPosition",
     "panes",
     "notifications",
+    "projects",
 ];
 
 fn lock_config_writes() -> std::sync::MutexGuard<'static, ()> {
@@ -411,7 +416,7 @@ fn unique_temp_path(target: &Path) -> PathBuf {
 /// Writes the content in full to a temporary file and then renames it. Permissions are always 600
 /// (an API key may be in it in plain text). The temporary file is created with `create_new`
 /// (O_EXCL).
-fn write_file_atomically(target: &Path, content: &str) -> Result<(), String> {
+pub(crate) fn write_file_atomically(target: &Path, content: &str) -> Result<(), String> {
     let temp = unique_temp_path(target);
     let result = (|| -> std::io::Result<()> {
         use std::io::Write;

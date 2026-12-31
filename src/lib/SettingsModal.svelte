@@ -8,6 +8,7 @@
   import {
     AGENTS,
     TARGET_AGENTS,
+    CONFIRM_POLICIES,
     DISPLAYS,
     TAB_POSITIONS,
     OP_COMMAND_EXAMPLE,
@@ -373,6 +374,35 @@
           </label>
           <span class={muted}>Applied when saved.</span>
           {@render notes('tabPosition')}
+        </section>
+
+        <!-- Projects -->
+        <section class="flex flex-col gap-2">
+          <div role="heading" aria-level="3" class={heading}>Projects</div>
+          <label class="flex flex-col gap-1">
+            <span>Folder for the records of project tabs <span class={muted}>(projects.dir)</span></span>
+            <input class={input} placeholder="~/beckwell-projects" data-annotate="input-projects-dir" disabled={locked('projects.dir')} value={values.projectsDir} oninput={(e) => values && (values.projectsDir = e.currentTarget.value)} />
+          </label>
+          {@render notes('projects.dir')}
+          <label class="flex flex-col gap-1">
+            <span>Sub-agents working at the same time <span class={muted}>(projects.maxSubagents)</span></span>
+            <input class={`${input} max-w-28`} placeholder="4" inputmode="numeric" data-annotate="input-projects-max-subagents" disabled={locked('projects.maxSubagents')} value={values.maxSubagents} oninput={(e) => values && (values.maxSubagents = e.currentTarget.value)} />
+          </label>
+          {@render notes('projects.maxSubagents')}
+          <label class="flex flex-col gap-1">
+            <span>Ask before a sub-agent starts <span class={muted}>(projects.confirmSubagents)</span></span>
+            <select class={`${input} max-w-80`} data-annotate="select-projects-confirm" disabled={locked('projects.confirmSubagents')} value={values.confirmSubagents} onchange={(e) => values && (values.confirmSubagents = e.currentTarget.value)}>
+              {#each CONFIRM_POLICIES as policy (policy.value)}<option value={policy.value}>{policy.label}</option>{/each}
+            </select>
+            <span class={muted}>With Never, text that tricks the main agent (a web page, for example) can have work done in any folder by an agent with your permission settings.</span>
+          </label>
+          {@render notes('projects.confirmSubagents')}
+          <label class="flex flex-col gap-1">
+            <span>Folder shared between your machines <span class={muted}>(projects.indexDir; empty: off)</span></span>
+            <input class={input} placeholder="~/Library/Mobile Documents/com~apple~CloudDocs/beckwell-index" data-annotate="input-projects-index-dir" disabled={locked('projects.indexDir')} value={values.projectsIndexDir} oninput={(e) => values && (values.projectsIndexDir = e.currentTarget.value)} />
+            <span class={muted}>The summary of every project is copied there, so that an agent on another machine can find it. In iCloud Drive this uploads the summaries.</span>
+          </label>
+          {@render notes('projects.indexDir')}
         </section>
 
         <!-- Panes -->

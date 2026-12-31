@@ -39,6 +39,13 @@ export const PROVIDERS = [
   { value: 'anthropic', label: 'Anthropic API' },
 ];
 
+export const CONFIRM_POLICIES = [
+  { value: '', label: 'Default (a new folder)' },
+  { value: 'new-folder', label: 'When a project uses a folder for the first time' },
+  { value: 'always', label: 'Every time one starts' },
+  { value: 'never', label: 'Never' },
+];
+
 export const DISPLAYS = [
   { value: '', label: 'Default (tooltip)' },
   { value: 'tooltip', label: 'Tooltip' },
@@ -105,6 +112,10 @@ export interface FormValues {
   paneRows: string;
   notifyWaiting: Toggle;
   notifyFinished: Toggle;
+  projectsDir: string;
+  maxSubagents: string;
+  confirmSubagents: string;
+  projectsIndexDir: string;
   apiKeyMode: 'op' | 'direct';
   apiKeyInput: string;
   removeApiKey: boolean;
@@ -203,6 +214,10 @@ export function initialValues(view: SettingsView): FormValues {
     paneRows: breakpointsText(obj(v.panes).rowBreakpoints, DEFAULT_PANE_BREAKPOINTS.rowBreakpoints),
     notifyWaiting: toggle(notifications.waiting),
     notifyFinished: toggle(notifications.finished),
+    projectsDir: str(obj(v.projects).dir),
+    projectsIndexDir: str(obj(v.projects).indexDir),
+    confirmSubagents: str(obj(v.projects).confirmSubagents),
+    maxSubagents: typeof obj(v.projects).maxSubagents === 'number' ? String(obj(v.projects).maxSubagents) : '',
     // People who keep the key in the file are shown that state; everyone else is pointed to 1Password first
     apiKeyMode: apiKeySet ? 'direct' : 'op',
     apiKeyInput: '',
@@ -287,6 +302,19 @@ export function validate(values: FormValues, initial: FormValues, overridden: st
     values.overrideCommand.trim() !== initial.overrideCommand.trim(),
     validateCommand(values.overrideCommand),
   );
+  for (const [key, now, before] of [
+    ['projects.dir', values.projectsDir.trim(), initial.projectsDir.trim()],
+    ['projects.indexDir', values.projectsIndexDir.trim(), initial.projectsIndexDir.trim()],
+  ] as const) {
+    // C:\\ and the like are absolute on Windows. The backend checks it again for the platform it runs on
+    add(key, now !== before, now === '' || /^(\/|~\/|[A-Za-z]:[\\/])/.test(now) ? null : 'Use an absolute path or one starting with ~/');
+  }
+  const maxSubagents = values.maxSubagents.trim();
+  add(
+    'projects.maxSubagents',
+    maxSubagents !== initial.maxSubagents.trim(),
+    maxSubagents === '' || (/^\d+$/.test(maxSubagents) && Number(maxSubagents) >= 1 && Number(maxSubagents) <= 16) ? null : 'Enter a number from 1 to 16',
+  );
   const interval = values.summaryInterval.trim();
   add(
     'tabSummary.intervalSeconds',
@@ -329,12 +357,19 @@ export function buildChanges(values: FormValues, initial: FormValues, overridden
     text('tabPosition', values.tabPosition, initial.tabPosition),
     flag('notifications.waiting', values.notifyWaiting, initial.notifyWaiting),
     flag('notifications.finished', values.notifyFinished, initial.notifyFinished),
+    text('projects.dir', values.projectsDir, initial.projectsDir),
+    text('projects.indexDir', values.projectsIndexDir, initial.projectsIndexDir),
+    text('projects.confirmSubagents', values.confirmSubagents, initial.confirmSubagents),
     flag('tabSummary.enabled', values.summaryEnabled, initial.summaryEnabled),
     text('tabSummary.provider', values.summaryProvider, initial.summaryProvider),
     text('tabSummary.display', values.summaryDisplay, initial.summaryDisplay),
     text('tabSummary.model', values.summaryModel, initial.summaryModel),
     text('tabSummary.command', values.summaryCommand, initial.summaryCommand),
   ];
+  const maxSubagents = values.maxSubagents.trim();
+  if (maxSubagents !== initial.maxSubagents.trim()) {
+    changes.push(maxSubagents === '' ? { key: 'projects.maxSubagents', op: 'unset' } : { key: 'projects.maxSubagents', op: 'set', value: Number(maxSubagents) });
+  }
   const interval = values.summaryInterval.trim();
   if (interval !== initial.summaryInterval.trim()) {
     changes.push(

@@ -72,6 +72,19 @@ describe('settings form', () => {
     ]);
   });
 
+  it('edits the projects folder and refuses a relative path', () => {
+    const initial = initialValues(view({ projects: { dir: '~/p' } }));
+    expect(initial.projectsDir).toBe('~/p');
+    expect(buildChanges({ ...initial, projectsDir: ' /tmp/p ' }, initial, [])).toEqual([{ key: 'projects.dir', op: 'set', value: '/tmp/p' }]);
+    expect(buildChanges({ ...initial, projectsDir: '' }, initial, [])).toEqual([{ key: 'projects.dir', op: 'unset' }]);
+    expect(buildChanges({ ...initial, projectsIndexDir: '~/i' }, initial, [])).toEqual([{ key: 'projects.indexDir', op: 'set', value: '~/i' }]);
+    expect(buildChanges({ ...initial, confirmSubagents: 'always' }, initial, [])).toEqual([{ key: 'projects.confirmSubagents', op: 'set', value: 'always' }]);
+    expect(buildChanges({ ...initial, maxSubagents: '2' }, initial, [])).toEqual([{ key: 'projects.maxSubagents', op: 'set', value: 2 }]);
+    expect(validate({ ...initial, maxSubagents: '17' }, initial, [])).toHaveProperty(['projects.maxSubagents']);
+    expect(validate({ ...initial, projectsDir: 'p' }, initial, [])).toHaveProperty(['projects.dir']);
+    expect(validate({ ...initial, projectsDir: 'C:\\p' }, initial, [])).toEqual({});
+  });
+
   it('switches the two notifications separately', () => {
     const initial = initialValues(view({ notifications: { waiting: true, finished: false } }));
     expect([initial.notifyWaiting, initial.notifyFinished]).toEqual(['true', 'false']);

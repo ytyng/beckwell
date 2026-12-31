@@ -21,6 +21,8 @@ mod notices;
 mod notify;
 mod panes;
 mod persistent_session;
+mod project_approvals;
+mod projects;
 #[cfg(target_os = "macos")]
 mod quit;
 mod session_summaries;
@@ -114,6 +116,9 @@ struct Config {
     // Which OS notifications chat tabs show (notify.rs)
     #[serde(default)]
     notifications: notify::NotificationsConfig,
+    // Where project tabs keep their records (projects.rs)
+    #[serde(default)]
+    projects: projects::ProjectsConfig,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
@@ -1151,6 +1156,8 @@ pub fn run() {
     // On macOS, notify.rs calls the OS API directly
     #[cfg(not(target_os = "macos"))]
     let builder = builder.plugin(tauri_plugin_notification::init());
+    // A document shown in the file explorer (a PDF with a link) must not replace the app's page or load a site in it
+    let builder = builder.plugin(tauri::plugin::Builder::<_, ()>::new("stay-in-app").on_navigation(|_, url| is_app_url(url, cfg!(debug_assertions))).build());
     builder
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_dialog::init())
@@ -1224,6 +1231,19 @@ pub fn run() {
             claude_sandbox::claude_sandbox_set,
             persistent_session::persistent_sessions,
             persistent_session::persistent_session_stop,
+            projects::projects_prepare,
+            projects::project_create,
+            projects::project_update_summary,
+            projects::project_search,
+            projects::project_files,
+            projects::project_file_read,
+            projects::project_file_open,
+            projects::project_workplace,
+            projects::project_folder_allow,
+            projects::project_subagent_add,
+            projects::project_subagent_report,
+            projects::project_subagent_read,
+            projects::project_subagent_list,
             attachments::save_attachment,
             attachments::import_attachment,
             terminal_input,
@@ -1254,8 +1274,36 @@ pub fn run() {
         });
 }
 
+// The pages the WebView may go to: the app itself, and the blobs of previews
+fn is_app_url(url: &tauri::Url, dev: bool) -> bool {
+    match url.scheme() {
+        "tauri" => url.host_str() == Some("localhost"),
+        "blob" | "about" => true,
+        // Windows serves the app from http(s)://tauri.localhost, and the dev server is on port 1420
+        "http" | "https" => match url.host_str() {
+            Some("tauri.localhost") => cfg!(windows) && url.port().is_none(),
+            Some("localhost") => dev && url.port() == Some(1420),
+            _ => false,
+        },
+        _ => false,
+    }
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn the_webview_stays_in_the_app() {
+        let goes = |url: &str, dev| super::is_app_url(&url.parse().unwrap(), dev);
+        for url in ["tauri://localhost", "tauri://localhost/index.html", "blob:tauri://localhost/1", "about:blank", "about:srcdoc"] {
+            assert!(goes(url, false), "{url}");
+        }
+        assert!(goes("http://localhost:1420/", true));
+        assert_eq!(goes("http://tauri.localhost/", false), cfg!(windows));
+        for url in ["https://example.com/", "http://localhost:1420/", "http://tauri.localhost.example.com/", "http://tauri.localhost:8080/", "tauri://example.com/", "file:///etc/hosts", "data:text/html,x"] {
+            assert!(!goes(url, false), "{url}");
+        }
+    }
+
     #[cfg(unix)]
     use super::process_cwd;
 

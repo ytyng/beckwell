@@ -318,6 +318,29 @@ Choosing Persistent for Session on the new tab screen starts claude on the targe
 - claude's output and what was sent are kept on the target in `~/.beckwell/sessions/<ID>/` (deleted when the session is ended). The longer the session, the larger it gets, and the longer the replay takes when reconnecting
 - The target needs an sh-compatible login shell and `mkfifo` / `tail` / `awk`. On Linux where `systemd-logind` has `KillUserProcesses=yes`, logging out stops claude too
 
+### Project tab
+
+A project tab is for asking without first choosing a repository or folder. On the new tab screen, choose `local` or an SSH target, Chat, Claude or Codex, and **Project** in the Session row.
+
+- The agent runs in the projects folder (`~/beckwell-projects`, or `projects.dir`). For work worth keeping, it creates `<YYYYMMDD>-<topic>/` there and keeps a summary of the conversation in `PROJECT.md`. Small questions are just answered
+- `beckwell.json` in the same folder is written by the app: the machine, the start date, the status and the sessions the work was done in
+- Ask "have we done this before?" and the agent searches the records of past projects
+- For a large part of the work, or one that belongs in a repository, the agent starts sub-agents (Claude, Codex or OpenCode, on the same target). Each one is an ordinary chat tab in the right folder: watch it, answer its permission requests, or write to it. The bar at the top of the project tab lists them
+- When a sub-agent ends its turn, its answer is saved in `subagents/` in the project folder and sent to the project tab. If you have stopped the project tab, it waits in the queue until you press Resume
+- With `projects.indexDir` set to a folder your machines share (for example `~/Library/Mobile Documents/com~apple~CloudDocs/beckwell-index` in iCloud Drive), the summary of each project is also copied to `<indexDir>/<machine>/<project>.md`. An agent on another machine then answers "we are already doing this, on that machine, in that session". It is off by default, because the summaries leave the machine. Only summaries are shared, not the files or the conversation, and each machine writes only its own folder, so the machines need different names
+- The first time a session uses a folder for a project's sub-agent, a card shows the agent, the folder and the whole prompt, and nothing starts until you press **Allow**. The folder is then remembered for that session and project, also when the session is resumed. On a target with `skipPermissions`, the card warns that the sub-agent will not ask about anything after that. Another session that takes up the project is asked again (a read-only permission does not cover changing files). Folders inside it are asked about separately. `projects.confirmSubagents` can also be `always` or `never`. The answers are kept in `project-approvals.json` next to the configuration file; delete it to be asked again
+- Up to 4 sub-agents work at a time (`projects.maxSubagents`), and two of them cannot change files in the same git working tree at once. Sub-agents use your own permission settings. A read-only one cannot write at all in Codex, and runs without MCP servers; in Claude the edit tools are off, but a shell command can still write if your rules allow it, so it is asked about as one that can change files; OpenCode cannot be started read-only
+- Quitting Beckwell cuts off the sub-agents that are working. On the next launch their tabs reopen, and the project tab shows a held message about each
+- **Files** in the header shows the files of the project beside the conversation, with previews of Markdown, PDF, images, CSV / TSV, `.xlsx` (the values of the first 1000 rows and 100 columns) and text. Web pages are shown as text. Other files, such as `.xls` and `.docx`, open in the default app
+- If you edit `PROJECT.md` yourself, the agent has to carry your edits over before it can replace the file
+- `AGENTS.md` and `CLAUDE.md` in the projects folder explain the layout to agents opened there outside Beckwell. They are created once and never overwritten
+- **On an SSH target**, the agent, its sub-agents and the records are all on the target. The folder and the limits come from the `projects` section of `~/.config/beckwell/config.yaml` on the target, if it has one (its `config_override_command` is not run); otherwise the defaults are used. Only `confirmSubagents` is taken from this machine, and the allowed folders are kept here, because agents on the target could change the settings there. The target needs only a plain `sh`. **Files** previews files up to 20 MB from there
+- **When the SSH target is a Mac**: for an `indexDir` in iCloud Drive, or work in Documents or Desktop, turn on "Allow full disk access for remote users" in System Settings > General > Sharing > Remote Login on that Mac; otherwise macOS refuses access over SSH, and Beckwell says that the index cannot be read or written. Claude may also say `Not logged in` there, because its login is in the Keychain, which SSH sessions cannot read until it is unlocked (`security unlock-keychain`)
+- If a report cannot be saved because the connection is lost, Beckwell keeps it and tries again every minute, also after a restart. A change that could not be saved is always told to the agent as an error
+- A project tab cannot be **Persistent** as well (while disconnected, nobody would answer the agent's tool calls), and is not available on Kubernetes (the records would be lost with the pod). OpenCode can only be a sub-agent
+- The `beckwell` command always opens ordinary tabs, never project tabs
+- A session that was not started in a project tab does not get the tools in Codex when it is continued in one
+
 ### Terminal tab
 
 1. The terminal is shown at the top and the input area at the bottom
@@ -526,6 +549,11 @@ tabSummary:
   - `waiting`: a permission request or a question is waiting for your answer (default `true`)
   - `finished`: the reply ended (default `true`)
 - `tabPosition`: where the tab bar is: `top` (default), `left` or `responsive` (optional). See "Tabs"
+- `projects`: project tabs (optional). See "Project tab"
+  - `dir`: the folder for the records (default `~/beckwell-projects`). An absolute path or one starting with `~/`. Existing records are not moved when it is changed
+  - `maxSubagents`: how many sub-agents may work at the same time (default 4, 1 to 16)
+  - `confirmSubagents`: when to ask before a sub-agent starts: `new-folder` (default), `always` or `never`
+  - `indexDir`: a folder shared between machines, to which the summaries are copied (default: none). The folder above it must exist
 - `panes`: split panes (optional). See "Split panes"
   - `columnBreakpoints`: add a column each time the width goes past one of these (default `[1100]`). Up to 3 ascending whole numbers greater than 0. `[]` never splits side by side
   - `rowBreakpoints`: add a row each time the height goes past one of these (default `[]`). The same rules as `columnBreakpoints`

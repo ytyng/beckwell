@@ -1,7 +1,7 @@
 // The backend of chat tabs. Starts an agent (Claude Code's stream-json, Codex's app-server) as a
 // child process and relays JSON lines on stdin / stdout to and from the frontend. The JSON content
 // is not interpreted
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Write};
 use std::process::{Child, ChildStdin, ExitStatus, Stdio};
@@ -218,11 +218,21 @@ impl Permissions {
     }
 }
 
+// What a project tab adds to the start of the agent (src/lib/projects/)
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProjectRequest {
+    // How to work with projects, added to the agent's own system prompt
+    instructions: String,
+    // The name of the app's tool server. The frontend answers its calls (hostTools)
+    tool_server: String,
+}
+
 // Starts an agent. target is the target's name (local when omitted). resume is the ID of a session
 // to continue (only Claude uses it; for Codex the frontend sends thread/resume). ask_permissions
 // turns off the target's skipPermissions for this tab. If persistent is
 // set, starts an agent that runs detached on the target, or attaches to one that is running
-// (persistent_session.rs)
+// (persistent_session.rs). read_only is set for a sub-agent that must not change files. project is set for a project tab
 #[tauri::command]
 pub async fn agent_start(
     id: u32,
@@ -233,7 +243,9 @@ pub async fn agent_start(
     model: Option<String>,
     resume: Option<String>,
     ask_permissions: Option<bool>,
+    read_only: Option<bool>,
     persistent: Option<crate::persistent_session::PersistentRequest>,
+    project: Option<ProjectRequest>,
     app_handle: AppHandle,
 ) -> Result<AgentStarted, String> {
     let agent = agent.unwrap_or(Agent::Claude);
@@ -241,7 +253,29 @@ pub async fn agent_start(
     target.check_agent(agent)?;
     let mut cwd = resolve_cwd(&target, cwd)?;
 
-    let mut argv = agent_argv(agent, target.is_local(), Permissions::of(&target, ask_permissions.unwrap_or(false)), model, resume)?;
+    let read_only = read_only.unwrap_or(false);
+    let permissions = match Permissions::of(&target, ask_permissions.unwrap_or(false)) {
+        // Skipping every prompt would leave nothing of read-only
+        Permissions::Skip if read_only => Permissions::AgentDefault,
+        permissions => permissions,
+    };
+    let mut argv = agent_argv(agent, target.is_local(), permissions, model, resume)?;
+    if read_only {
+        argv = read_only_argv(agent, target.is_local(), argv)?;
+    }
+    if let Some(project) = &project {
+        crate::projects::check_target(&target)?;
+        if agent == Agent::OpenCode {
+            return Err("Project tabs are only available for Claude and Codex".into());
+        }
+        if persistent.is_some() {
+            return Err("A project tab cannot be persistent: while disconnected, nobody would answer its tool calls".into());
+        }
+        // Codex receives both through thread/start, sent by the frontend
+        if agent == Agent::Claude {
+            argv.extend(claude_project_args(project)?);
+        }
+    }
     if let Some(persistent) = &persistent {
         if agent != Agent::Claude {
             return Err("Persistent sessions are only available for Claude".into());
@@ -414,6 +448,58 @@ fn agent_argv(
     Ok(argv)
 }
 
+// MCP tools run outside Codex's sandbox. Overrides are merged into the config, so the servers can only be
+// turned off by name (codex 0.180). What this misses, the frontend still finds (requireNoMcpTools) and
+// does not start the thread
+const CODEX_WITHOUT_MCP: &str = concat!(
+    "names=$(sed -n 's/^[[:space:]]*\\[mcp_servers\\.\\([A-Za-z0-9_-]*\\)\\][[:space:]]*$/\\1/p' ",
+    "\"${CODEX_HOME:-$HOME/.codex}/config.toml\" 2>/dev/null | sort -u)\n",
+    "for n in $names; do set -- \"$@\" -c \"mcp_servers.$n.enabled=false\"; done\n",
+    "exec codex \"$@\" --disable apps --disable plugins --disable remote_plugin",
+);
+
+// What keeps a read-only sub-agent from changing files. An agent that cannot be kept from it is refused
+fn read_only_argv(agent: Agent, local: bool, mut argv: Vec<String>) -> Result<Vec<String>, String> {
+    match agent {
+        // It keeps the edit tools away; Bash still asks by the user's own rules
+        Agent::Claude => argv.extend(["--disallowedTools".into(), "Edit,Write,NotebookEdit".into()]),
+        // The read-only sandbox itself is set in thread/start, sent by the frontend.
+        // Windows has no sh here; there the frontend refuses when a server is configured
+        Agent::Codex if !(local && cfg!(windows)) => {
+            let rest = argv.split_off(1);
+            argv = ["sh", "-c", CODEX_WITHOUT_MCP, "sh"].map(String::from).into_iter().chain(rest).collect();
+        }
+        Agent::Codex => {}
+        _ => return Err("Read-only sub-agents are only available for Claude and Codex".into()),
+    }
+    Ok(argv)
+}
+
+// The app's tools are an `sdk` MCP server: Claude Code sends its calls over stdout instead of starting
+// a process. Only that server's tools run without a permission prompt
+fn claude_project_args(project: &ProjectRequest) -> Result<Vec<String>, String> {
+    let name = &project.tool_server;
+    if name.is_empty() || !name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
+        return Err("Invalid tool server name".into());
+    }
+    let instructions = project.instructions.trim();
+    if instructions.is_empty() || instructions.starts_with('-') || instructions.contains('\0') {
+        return Err("Invalid project instructions".into());
+    }
+    // An npm-installed claude is a .cmd on Windows, and cmd.exe takes no newline in an argument
+    let instructions = if cfg!(windows) { instructions.replace(['\r', '\n'], " ") } else { instructions.to_string() };
+    let servers = serde_json::json!({ "mcpServers": { name.as_str(): { "type": "sdk", "name": name } } });
+    // --mcp-config and --allowedTools take several values, so an option must follow each of them
+    Ok(vec![
+        "--mcp-config".into(),
+        servers.to_string(),
+        "--allowedTools".into(),
+        format!("mcp__{name}"),
+        "--append-system-prompt".into(),
+        instructions,
+    ])
+}
+
 // A value placed in the startup arguments. A value starting with `-` would be read as an option, so
 // it is refused. The refused value is not included in the error (so that an API key or the like
 // entered by mistake is not shown on screen as is)
@@ -495,6 +581,73 @@ mod tests {
         assert_eq!(&claude[claude.len() - 4..], ["--permission-mode", "default", "--resume", "abc"]);
         assert_eq!(codex, ["codex", "app-server", "-c", "approval_policy=\"on-request\"", "-c", "sandbox_mode=\"read-only\""]);
         assert!(matches!(Permissions::of(&target, false), Permissions::Skip));
+    }
+
+    #[test]
+    fn read_only_is_refused_for_an_agent_that_cannot_be_kept_to_it() {
+        let argv = |agent| agent_argv(agent, true, Permissions::AgentDefault, None, None).unwrap();
+        let claude = read_only_argv(Agent::Claude, true, argv(Agent::Claude)).unwrap();
+        assert_eq!(&claude[claude.len() - 2..], ["--disallowedTools", "Edit,Write,NotebookEdit"]);
+        assert!(read_only_argv(Agent::OpenCode, true, argv(Agent::OpenCode)).is_err());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_read_only_codex_starts_with_every_configured_mcp_server_off() {
+        use std::os::unix::fs::PermissionsExt;
+        let directory = std::env::temp_dir().join(format!("beckwell-codex-mcp-{}", std::process::id()));
+        std::fs::create_dir_all(&directory).unwrap();
+        std::fs::write(directory.join("config.toml"), "model = \"x\"\n[mcp_servers.one]\ncommand = \"a\"\n[mcp_servers.one.env]\nK = \"v\"\n  [mcp_servers.two-2]\n[other]\n").unwrap();
+        std::fs::write(directory.join("codex"), "#!/bin/sh\nprintf '%s\\n' \"$@\"\n").unwrap();
+        std::fs::set_permissions(directory.join("codex"), std::fs::Permissions::from_mode(0o755)).unwrap();
+        let argv = read_only_argv(Agent::Codex, true, vec!["codex".into(), "app-server".into()]).unwrap();
+
+        let path = format!("{}:/usr/bin:/bin", directory.display());
+        let output = std::process::Command::new(&argv[0]).args(&argv[1..]).env("CODEX_HOME", &directory).env("PATH", path).output().unwrap();
+
+        let args = String::from_utf8(output.stdout).unwrap();
+        assert_eq!(
+            args.lines().collect::<Vec<_>>(),
+            ["app-server", "-c", "mcp_servers.one.enabled=false", "-c", "mcp_servers.two-2.enabled=false", "--disable", "apps", "--disable", "plugins", "--disable", "remote_plugin"]
+        );
+        std::fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
+    fn claude_project_args_allow_only_the_tools_of_the_app() {
+        // Arrange
+        let project = |tool_server: &str, instructions: &str| ProjectRequest { tool_server: tool_server.into(), instructions: instructions.into() };
+
+        // Act
+        let args = claude_project_args(&project("beckwell_projects", "Line 1")).unwrap();
+
+        // Assert
+        assert_eq!(
+            args,
+            [
+                "--mcp-config",
+                r#"{"mcpServers":{"beckwell_projects":{"name":"beckwell_projects","type":"sdk"}}}"#,
+                "--allowedTools",
+                "mcp__beckwell_projects",
+                "--append-system-prompt",
+                "Line 1"
+            ]
+        );
+        assert!(claude_project_args(&project("x Bash", "a")).is_err());
+        assert!(claude_project_args(&project("x", "--dangerously-skip-permissions")).is_err());
+        assert!(claude_project_args(&project("x", " ")).is_err());
+    }
+
+    // What an ordinary tab runs on a target. Project tabs must not add anything to it
+    #[test]
+    fn ordinary_remote_tabs_start_with_exactly_these_arguments() {
+        let base = ["claude", "-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose", "--include-partial-messages", "--permission-prompt-tool", "stdio"];
+        let argv = |agent, permissions, resume: Option<&str>| agent_argv(agent, false, permissions, None, resume.map(String::from)).unwrap();
+        assert_eq!(argv(Agent::Claude, Permissions::AgentDefault, None), base);
+        assert_eq!(argv(Agent::Claude, Permissions::Skip, None), [&base[..], &["--dangerously-skip-permissions"]].concat());
+        // beckwell --target NAME --resume ID --ask-permissions DIRECTORY
+        assert_eq!(argv(Agent::Claude, Permissions::Ask, Some("0451bf91")), [&base[..], &["--permission-mode", "default", "--resume", "0451bf91"]].concat());
+        assert_eq!(argv(Agent::Codex, Permissions::AgentDefault, Some("0451bf91")), ["codex", "app-server"]);
     }
 
     #[test]

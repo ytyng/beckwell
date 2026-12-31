@@ -19,6 +19,8 @@ describe('parseSavedState', () => {
         { kind: 'chat', target: 'amedeo', agent: 'claude', cwd: '~/workspace', resume: 'abc', persistent: true, askPermissions: true, attach: 'p-1', model: 'opus', draft: 'hi', draftId: 'd-1', autoTitle: 'Fix', userTitle: 'Mine', summary: 'Fixing', userSummary: 'Given', side: { cwd: '/tmp' } },
         { kind: 'terminal', target: 'local', agent: 'shell', cwd: '/Users/me', draft: 'ls', autoTitle: 'Build', userTitle: 'Builds', summary: 'Building', userSummary: 'Given too', side: { cwd: null } },
         { kind: 'chat', target: 'amedeo', agent: 'opencode', resume: 'ses_1', model: 'openai/gpt-5' },
+        { kind: 'chat', target: 'local', agent: 'codex', resume: 't-1', project: true },
+        { kind: 'chat', target: 'local', agent: 'codex', draftId: 'd-2', subagent: { id: 1, target: 'local', project: '20261231-x', parent: 'd-1', title: 'Fix', cwd: '/r', tree: '/r', readOnly: false, running: true } },
       ],
     };
 
@@ -117,6 +119,12 @@ describe('restorableTabs', () => {
 
     // Assert
     expect(result.tabs).toEqual([{ kind: 'chat', target: 'york', agent: 'claude', persistent: undefined, attach: undefined, resume: 'r-1' }]);
+  });
+
+  it('keeps a project tab on this machine and on ssh targets, not on Kubernetes', () => {
+    const tab = { kind: 'chat', target: 'local', agent: 'claude', project: true } as const;
+    const state: SavedState = { version: TAB_STATE_VERSION, active: null, tabs: [tab, { ...tab, target: 'amedeo' }, { ...tab, target: 'york' }] };
+    expect(restorableTabs(state, targets).tabs).toEqual([tab, { ...tab, target: 'amedeo' }, { ...tab, target: 'york', project: undefined }]);
   });
 
   it('keeps a persistent tab on an ssh target', () => {
