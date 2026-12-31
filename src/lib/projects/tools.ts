@@ -1,6 +1,6 @@
 // The app's tools for the main session of a project tab. The engine runs them inside the page (hostTools),
 // so the records are written by the app, which knows the session ID, not by the model
-import type { HostToolResult, HostToolSpec, HostTools } from '$ai-chat/types.ts';
+import type { HostToolSpec, HostTools } from '$ai-chat/types.ts';
 import { CHAT_AGENTS, isChatAgent, type ChatAgent } from '$lib/tab-spec';
 import type { SubagentTools } from './subagents';
 
@@ -14,6 +14,8 @@ export type ProjectToolsContext = {
   invoke: (command: string, args: Record<string, unknown>) => Promise<unknown>;
   // The session calling the tool. null while its ID is not known
   session: () => SessionRef | null;
+  // A call that named a project succeeded (the file explorer shows that one)
+  onProject?: (project: string) => void;
   // Absent where sub-agents cannot be opened
   subagents?: SubagentTools;
   now?: () => Date;
@@ -114,67 +116,67 @@ function required(args: Record<string, unknown>, name: string): string {
 
 export function createProjectTools(context: ProjectToolsContext): HostTools {
   const now = () => localIsoTime(context.now?.() ?? new Date());
-  const json = (value: unknown): HostToolResult => ({ content: [{ type: 'text', text: JSON.stringify(value, null, 2) }] });
   const { subagents } = context;
   return {
     name: PROJECT_TOOL_SERVER,
     description: 'Tools of the Beckwell app for keeping records of projects and handing work to sub-agents',
     tools: context.subagents ? [...TOOLS, ...SUBAGENT_TOOLS] : TOOLS,
     async call(tool, args) {
-      switch (tool) {
-        case 'search_projects':
-          return json(await context.invoke('project_search', { query: required(args, 'query') }));
-        case 'create_project':
-          return json(
-            await context.invoke('project_create', {
-              topic: required(args, 'topic'),
-              title: required(args, 'title'),
-              session: context.session(),
-              now: now(),
-            }),
-          );
-        case 'update_summary':
-          return json(
-            await context.invoke('project_update_summary', {
-              project: required(args, 'project'),
-              update: {
-                summary: required(args, 'summary'),
-                status: args.status === undefined || args.status === null ? null : required(args, 'status'),
-                replaceEdited: args.replace_edited === true,
-              },
-              session: context.session(),
-              now: now(),
-            }),
-          );
-        case 'start_subagent': {
-          if (!subagents) break;
-          const agent = args.agent;
-          if (!isChatAgent(agent)) throw new Error(`agent must be one of ${CHAT_AGENTS.join(', ')}`);
-          return json(
-            await subagents.start({
-              project: required(args, 'project'),
-              agent,
-              title: required(args, 'title'),
-              prompt: required(args, 'prompt'),
-              cwd: args.cwd === undefined || args.cwd === null ? null : required(args, 'cwd'),
-              readOnly: args.read_only === true,
-            }),
-          );
-        }
-        case 'send_to_subagent':
-          if (!subagents) break;
-          return json(await subagents.send(required(args, 'subagent'), required(args, 'message')));
-        case 'read_subagent':
-          if (!subagents) break;
-          return json(await subagents.read(required(args, 'subagent')));
-        case 'list_subagents':
-          if (!subagents) break;
-          return json(await subagents.list(required(args, 'project')));
-        case 'stop_subagent':
-          if (!subagents) break;
-          return json(await subagents.stop(required(args, 'subagent')));
-      }
-      throw new Error(`Unknown tool: ${tool}`);
+      const result = await run(tool, args);
+      const project = tool === 'create_project' ? (result as { project?: unknown }).project : args.project;
+      if (typeof project === 'string') context.onProject?.(project);
+      return { content: [{ type: 'text', text: JSON.stringify(result, null, 2) }] };
     },
   };
+
+  async function run(tool: string, args: Record<string, unknown>): Promise<unknown> {
+    switch (tool) {
+      case 'search_projects':
+        return context.invoke('project_search', { query: required(args, 'query') });
+      case 'create_project':
+        return context.invoke('project_create', {
+          topic: required(args, 'topic'),
+          title: required(args, 'title'),
+          session: context.session(),
+          now: now(),
+        });
+      case 'update_summary':
+        return context.invoke('project_update_summary', {
+          project: required(args, 'project'),
+          update: {
+            summary: required(args, 'summary'),
+            status: args.status === undefined || args.status === null ? null : required(args, 'status'),
+            replaceEdited: args.replace_edited === true,
+          },
+          session: context.session(),
+          now: now(),
+        });
+      case 'start_subagent': {
+        if (!subagents) break;
+        const agent = args.agent;
+        if (!isChatAgent(agent)) throw new Error(`agent must be one of ${CHAT_AGENTS.join(', ')}`);
+        return subagents.start({
+          project: required(args, 'project'),
+          agent,
+          title: required(args, 'title'),
+          prompt: required(args, 'prompt'),
+          cwd: args.cwd === undefined || args.cwd === null ? null : required(args, 'cwd'),
+          readOnly: args.read_only === true,
+        });
+      }
+      case 'send_to_subagent':
+        if (!subagents) break;
+        return subagents.send(required(args, 'subagent'), required(args, 'message'));
+      case 'read_subagent':
+        if (!subagents) break;
+        return subagents.read(required(args, 'subagent'));
+      case 'list_subagents':
+        if (!subagents) break;
+        return subagents.list(required(args, 'project'));
+      case 'stop_subagent':
+        if (!subagents) break;
+        return subagents.stop(required(args, 'subagent'));
+    }
+    throw new Error(`Unknown tool: ${tool}`);
+  }
 }

@@ -45,6 +45,15 @@ describe('createProjectTools', () => {
     expect(calls[0].args.session).toBeNull();
   });
 
+  it('tells which project a successful call was about', async () => {
+    const named: string[] = [];
+    const tools = createProjectTools({ invoke: async (command) => { if (command === 'project_update_summary') throw new Error('no'); return { project: 'created' }; }, session: () => null, onProject: (name) => named.push(name) });
+    await tools.call('create_project', { topic: 'x', title: 'X' });
+    await tools.call('search_projects', { query: '' });
+    await expect(tools.call('update_summary', { project: 'p', summary: 's' })).rejects.toThrow('no');
+    expect(named).toEqual(['created']);
+  });
+
   it('refuses missing or wrongly typed arguments without calling the app', async () => {
     const { tools, calls } = setup();
     await expect(tools.call('create_project', { topic: 'x' })).rejects.toThrow('title must be a string');

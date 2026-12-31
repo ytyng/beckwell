@@ -26,6 +26,7 @@
   import { PROJECT_INSTRUCTIONS } from '$lib/projects/instructions';
   import { createProjectTools, PROJECT_TOOL_SERVER } from '$lib/projects/tools';
   import type { SubagentTools, TurnEnd } from '$lib/projects/subagents';
+  import FileExplorer from '$lib/projects/FileExplorer.svelte';
   import SubagentBar, { type SubagentLink } from '$lib/projects/SubagentBar.svelte';
   import { ruleText } from '$lib/chat/rule-text';
   import ToolInput from '$lib/chat/ToolInput.svelte';
@@ -90,7 +91,7 @@
     subagents?: SubagentLink[];
     // In a sub-agent's tab: the main tab, if it is open
     mainTab?: SubagentLink;
-    subagent?: { readOnly: boolean };
+    subagent?: { project: string; readOnly: boolean };
     onShowTab?: (tabId: number) => void;
     // A turn started, or ended (also one the agent began by itself, and one cut off by the end of the process)
     onTurnStart?: () => void;
@@ -258,6 +259,7 @@
   });
 
   function endTurn(outcome: TurnEnd['outcome'], finalText?: string) {
+    filesRevision++;
     if (!onTurnEnd) return;
     // Without a final text, what it wrote last in this turn. For a failure, also the reason
     const turn = items.slice(items.findLastIndex((item) => item.kind === 'user') + 1);
@@ -586,7 +588,7 @@
         fullHistory: fromTop,
         persistent,
         model: model || null,
-        ...(project ? { hostTools: createProjectTools({ invoke, session: projectSession, subagents: subagentTools }), threadParams: { developerInstructions: PROJECT_INSTRUCTIONS } } : {}),
+        ...(project ? { hostTools: createProjectTools({ invoke, session: projectSession, subagents: subagentTools, onProject: (name) => (currentProject = name) }), threadParams: { developerInstructions: PROJECT_INSTRUCTIONS } } : {}),
         // Without 'never', a command leaves the sandbox once an approval is given, which Codex can do by itself (approvals_reviewer: auto_review)
         ...(subagent?.readOnly ? { threadParams: { sandbox: 'read-only', approvalPolicy: 'never' } } : {}),
       });
@@ -638,6 +640,11 @@
       launching = false;
     }
   }
+
+  // The files of the projects, beside the conversation (project tabs and their sub-agents)
+  let filesOpen = $state(false);
+  let currentProject = $state<string | null>(untrack(() => subagent?.project) ?? null);
+  let filesRevision = $state(0);
 
   // The session recorded in a project (the one calling the tool). A call can only come from a session that has started
   function projectSession() {
@@ -1667,6 +1674,16 @@
         />
       </label>
     </div>
+    {#if project || subagent}
+      <button
+        type="button"
+        class="px-2 h-7 rounded {filesOpen ? 'bg-[#4a4a4a] hover:bg-[#555] text-white' : 'bg-[#333] hover:bg-[#444] text-[#ccc]'}"
+        title={filesOpen ? 'Close the files' : 'Show the files of the project'}
+        aria-pressed={filesOpen}
+        onclick={() => (filesOpen = !filesOpen)}
+        data-annotate="toggle-files"
+      >Files</button>
+    {/if}
     {#if onToggleTerminal}
       <button
         type="button"
@@ -1776,7 +1793,8 @@
     <SubagentBar {subagents} onShow={(tabId) => onShowTab?.(tabId)} />
   {/if}
 
-  <div class="relative flex-1 min-h-0 flex flex-col">
+  <div class="flex flex-1 min-h-0">
+  <div class="relative flex-1 min-w-0 min-h-0 flex flex-col">
     {#if findOpen}
       <!-- Esc is handled on the whole find bar (so it can be closed even after focus moves to the previous / next buttons) -->
       <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
@@ -1943,6 +1961,10 @@
         <SessionPicker bind:this={sessionPicker} sessions={pastSessions} summaries={sessionSummaries} disabled={starting} onResume={resumeSession} onLeave={focusInput} />
       {/if}
     </div>
+  </div>
+  {#if filesOpen}
+    <FileExplorer project={currentProject} revision={filesRevision} onClose={() => (filesOpen = false)} />
+  {/if}
   </div>
 
   {#if queue.length > 0}

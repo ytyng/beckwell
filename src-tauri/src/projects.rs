@@ -37,6 +37,7 @@ const SUMMARY_MAX_BYTES: usize = 256 * 1024;
 const READ_MAX_BYTES: u64 = 4 * 1024 * 1024;
 const REPORT_MAX_BYTES: usize = 1024 * 1024;
 const DEFAULT_MAX_SUBAGENTS: u32 = 4;
+const PREVIEW_MAX_BYTES: u64 = 50 * 1024 * 1024;
 const INDEX_TIMEOUT: Duration = Duration::from_secs(10);
 const SEARCH_LIMIT: usize = 10;
 const SNIPPET_CHARS: usize = 240;
@@ -467,6 +468,10 @@ fn add_session(record: &mut ProjectRecord, session: Option<SessionRef>, now: &st
 // Reads a file an agent could have replaced. Opening a FIFO would wait forever, and a symlink could
 // lead to a file the agent itself may not read
 fn read_plain(path: &Path) -> std::io::Result<String> {
+    Ok(String::from_utf8_lossy(&read_plain_bytes(path, READ_MAX_BYTES)?).into_owned())
+}
+
+fn read_plain_bytes(path: &Path, max: u64) -> std::io::Result<Vec<u8>> {
     use std::io::Read;
     let mut options = std::fs::OpenOptions::new();
     options.read(true);
@@ -484,11 +489,11 @@ fn read_plain(path: &Path) -> std::io::Result<String> {
         return Err(std::io::Error::other("it is not a regular file"));
     }
     let mut bytes = Vec::new();
-    file.take(READ_MAX_BYTES + 1).read_to_end(&mut bytes)?;
-    if bytes.len() as u64 > READ_MAX_BYTES {
+    file.take(max + 1).read_to_end(&mut bytes)?;
+    if bytes.len() as u64 > max {
         return Err(std::io::Error::other("it is too large"));
     }
-    Ok(String::from_utf8_lossy(&bytes).into_owned())
+    Ok(bytes)
 }
 
 fn is_plain_file(path: &Path) -> bool {
@@ -835,6 +840,99 @@ pub async fn project_search(query: String) -> Result<SearchResult, String> {
     with_root(move |root| search(root, crate::load_config()?.projects.index().as_ref(), &query)).await
 }
 
+/// One entry of a folder in the file explorer.
+#[derive(Debug, Serialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct FileEntry {
+    name: String,
+    directory: bool,
+    size: u64,
+    // Seconds since 1970
+    modified: Option<u64>,
+}
+
+// Where a path of the explorer is: inside a project, with no symlink on the way. A link planted by an
+// agent could otherwise show, or open, a file elsewhere as if it belonged to the project
+fn explorer_path(root: &Path, path: &str) -> Result<PathBuf, String> {
+    let mut parts = path.split('/');
+    let mut current = project_dir(root, parts.next().unwrap_or_default())?;
+    for part in parts {
+        if part.is_empty() || part == "." || part == ".." || (cfg!(windows) && part.contains(['\\', ':'])) {
+            return Err(format!("Invalid path: {path}"));
+        }
+        current.push(part);
+        let meta = std::fs::symlink_metadata(&current).map_err(|e| describe("open", &current, e))?;
+        if meta.is_symlink() {
+            return Err(format!("{} is a symbolic link", current.display()));
+        }
+    }
+    Ok(current)
+}
+
+fn list_files(root: &Path, path: &str) -> Result<Vec<FileEntry>, String> {
+    if path.is_empty() {
+        // The names start with the date: newest first
+        let mut names: Vec<String> = project_dirs(root)?.into_iter().map(|(name, _)| name).collect();
+        names.sort_by(|a, b| b.cmp(a));
+        return Ok(names.into_iter().map(|name| FileEntry { name, directory: true, size: 0, modified: None }).collect());
+    }
+    let directory = explorer_path(root, path)?;
+    let mut entries: Vec<FileEntry> = std::fs::read_dir(&directory)
+        .map_err(|e| describe("read", &directory, e))?
+        .flatten()
+        .filter_map(|entry| {
+            // DirEntry::metadata does not follow symlinks
+            let meta = entry.metadata().ok().filter(|meta| meta.is_file() || meta.is_dir())?;
+            let modified = meta.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map(|d| d.as_secs());
+            Some(FileEntry { name: entry.file_name().into_string().ok()?, directory: meta.is_dir(), size: meta.len(), modified })
+        })
+        .filter(|entry| entry.name != ".DS_Store")
+        .collect();
+    entries.sort_by(|a, b| b.directory.cmp(&a.directory).then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase())));
+    Ok(entries)
+}
+
+// "Open" hands a file made by an agent to another app, so programs and scripts, which that would run, are left out
+const OPENABLE: [&str; 27] = [
+    "md", "markdown", "txt", "log", "json", "yaml", "yml", "csv", "tsv", "pdf", "png", "jpg", "jpeg", "gif", "webp", "heic", "xlsx", "xls",
+    "ods", "docx", "doc", "pptx", "ppt", "numbers", "pages", "mp4", "mp3",
+];
+
+fn is_openable(path: &Path) -> bool {
+    path.extension().is_some_and(|e| OPENABLE.contains(&e.to_string_lossy().to_lowercase().as_str()))
+}
+
+#[tauri::command]
+pub async fn project_files(path: String) -> Result<Vec<FileEntry>, String> {
+    with_root(move |root| list_files(root, &path)).await
+}
+
+/// The content of a file, as raw bytes.
+#[tauri::command]
+pub async fn project_file_read(path: String) -> Result<tauri::ipc::Response, String> {
+    with_root(move |root| {
+        let path = explorer_path(root, &path)?;
+        read_plain_bytes(&path, PREVIEW_MAX_BYTES).map(tauri::ipc::Response::new).map_err(|e| describe("read", &path, e))
+    })
+    .await
+}
+
+/// Opens a file in the default app, or shows it (or a folder) in the file manager.
+#[tauri::command]
+pub async fn project_file_open(path: String, reveal: bool) -> Result<(), String> {
+    with_root(move |root| {
+        let path = if path.is_empty() { root.to_path_buf() } else { explorer_path(root, &path)? };
+        if reveal {
+            return tauri_plugin_opener::reveal_item_in_dir(&path).map_err(|e| describe("show", &path, e));
+        }
+        if !path.is_file() || !is_openable(&path) {
+            return Err("This kind of file is not opened from here. Use Reveal".into());
+        }
+        tauri_plugin_opener::open_path(&path, None::<&str>).map_err(|e| describe("open", &path, e))
+    })
+    .await
+}
+
 /// Checks where a sub-agent is to work, before it is recorded and started.
 #[tauri::command]
 pub async fn project_workplace(project: String, cwd: Option<String>) -> Result<Workplace, String> {
@@ -1175,6 +1273,46 @@ mod tests {
     fn machine_name_is_usable_as_a_folder_name() {
         let name = machine_name();
         assert!(!name.is_empty() && !name.contains(['/', '.', ' ']), "{name}");
+    }
+
+    #[test]
+    fn the_explorer_lists_projects_then_their_folders_and_files() {
+        let root = Root::new("explorer");
+        let info = create(&root.0, "x", "X", None, NOW).unwrap();
+        let later = create(&root.0, "y", "Y", None, LATER).unwrap();
+        std::fs::create_dir(Path::new(&info.path).join("out")).unwrap();
+        std::fs::write(Path::new(&info.path).join("out/a.csv"), "1,2").unwrap();
+        let names = |path: &str| list_files(&root.0, path).unwrap().into_iter().map(|e| e.name).collect::<Vec<_>>();
+
+        assert_eq!(names(""), [later.project, info.project.clone()]);
+        assert_eq!(names(&info.project), ["out", "beckwell.json", "PROJECT.md"]);
+        let files = list_files(&root.0, &format!("{}/out", info.project)).unwrap();
+        assert_eq!((files[0].name.as_str(), files[0].size, files[0].directory), ("a.csv", 3, false));
+    }
+
+    #[test]
+    fn the_explorer_stays_inside_the_projects() {
+        let root = Root::new("explorer-paths");
+        let project = create(&root.0, "x", "X", None, NOW).unwrap().project;
+        std::fs::write(root.0.join("outside"), "secret").unwrap();
+        for path in [format!("{project}/../outside"), format!("{project}//PROJECT.md"), format!("{project}/."), "outside".into(), "..".into(), "/etc/hosts".into()] {
+            assert!(explorer_path(&root.0, &path).is_err(), "{path}");
+        }
+        assert!(explorer_path(&root.0, &format!("{project}/PROJECT.md")).is_ok());
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(&root.0, root.0.join(&project).join("link")).unwrap();
+            assert!(explorer_path(&root.0, &format!("{project}/link/outside")).is_err());
+            assert!(!list_files(&root.0, &project).unwrap().iter().any(|e| e.name == "link"));
+        }
+    }
+
+    #[test]
+    fn programs_are_not_opened_from_the_explorer() {
+        assert!(is_openable(Path::new("a/report.PDF")));
+        for name in ["run.command", "x.app", "x.sh", "x.html", "x.svg", "x.exe", "none"] {
+            assert!(!is_openable(Path::new(name)), "{name}");
+        }
     }
 
     #[test]
