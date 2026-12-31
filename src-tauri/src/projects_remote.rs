@@ -900,6 +900,40 @@ mod tests {
         }
     }
 
+    // The way to a target except ssh: the scripts are started by a zsh login shell
+    fn through_zsh(home: &Path) -> Remote {
+        let at = home.to_path_buf();
+        Remote::connect(Box::new(move |argv| {
+            let mut command = crate::target::pipe_command(&Target::local(None), None, argv);
+            command.env_clear().env("HOME", &at).env("SHELL", "/bin/zsh").env("PATH", "/usr/bin:/bin");
+            command
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn a_target_without_settings_works_through_a_zsh_login_shell() {
+        if !Path::new("/bin/zsh").exists() {
+            return;
+        }
+        let base = server("zsh", "");
+        std::fs::write(base.home.join(".zshrc"), "echo banner; echo noise >&2\nsetopt noclobber nullglob\ncd /\n").unwrap();
+        assert!(!base.home.join(".config/beckwell/config.yaml").exists());
+        let remote = through_zsh(&base.home);
+        let root = base.home.join("beckwell-projects");
+        assert_eq!((remote.env.root.as_str(), remote.env.index.is_none(), remote.env.max_subagents), (root.to_str().unwrap(), true, DEFAULT_MAX_SUBAGENTS));
+
+        let info = remote.create("x", "it's $HOME", session("s-1"), NOW).unwrap();
+        assert_eq!(info.index_error, None);
+        remote.update_summary(&info.project, update("wiki"), session("s-2"), LATER).unwrap();
+        let id = remote.add_subagent(&info.project, subagent(), NOW).unwrap().id;
+        remote.save_report(&info.project, id, report("answer", "k"), NOW).unwrap();
+        assert!(remote.read_subagent(&info.project, id).unwrap().report.unwrap().contains("answer"));
+        assert_eq!(remote.workplace(&info.project, None).unwrap().0, root.join(&info.project).to_string_lossy());
+        let found = remote.search("wiki").unwrap();
+        assert_eq!((found.matches.len(), found.matches[0].title.as_str(), found.incomplete), (1, "it's $HOME", None));
+    }
+
     // The whole way to a Mac target except ssh: a zsh login shell with a noisy rc and a short PATH, and an index with
     // a space in its path in which iCloud has moved files away
     #[cfg(target_os = "macos")]
@@ -915,13 +949,7 @@ mod tests {
         std::fs::write(home.join("bin/ls"), ls).unwrap();
         std::fs::set_permissions(home.join("bin/ls"), std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
         std::fs::write(home.join(".zshrc"), "echo banner; echo noise >&2\nexport PATH=\"$HOME/bin:/usr/bin:/bin\"\ncd /\n").unwrap();
-        let at = home.clone();
-        let remote = Remote::connect(Box::new(move |argv| {
-            let mut command = crate::target::pipe_command(&Target::local(None), None, argv);
-            command.env_clear().env("HOME", &at).env("SHELL", "/bin/zsh").env("PATH", "/usr/bin:/bin");
-            command
-        }))
-        .unwrap();
+        let remote = through_zsh(&home);
         assert_eq!(remote.env.machine, machine_name());
 
         let info = remote.create("x", "X", None, NOW).unwrap();
