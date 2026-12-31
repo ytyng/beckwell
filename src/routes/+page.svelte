@@ -43,7 +43,7 @@
   import { needsTargetConfig, parseSavedState, restorableTabs, SaveScheduler, serializeState, TAB_STATE_VERSION, type SavedChatTab, type SavedSide, type SavedTab } from '$lib/tab-state';
   import type { ChatAgent } from '$lib/chat';
   import { draftStorageKey, DRAFT_STORAGE_KEY, emptyDraftStore, hasDraft, loadDraftStore, newDraftId, pushClosedDraft, reconcileDrafts, saveDraftStore, serializeDraftStore, takeClosedDraft, withOpenDrafts, type DraftStore } from '$lib/chat/drafts';
-  import { SubagentManager, type SubagentInfo } from '$lib/projects/subagents';
+  import { SubagentManager, type PendingApproval, type SubagentInfo } from '$lib/projects/subagents';
   import type { SubagentLink } from '$lib/projects/SubagentBar.svelte';
   import type { TransferNote } from '$lib/chat/transfer';
   import type { AgentState } from '$lib/chat/waiting';
@@ -409,8 +409,10 @@
   }
 
   // ---- Sub-agents of project tabs (projects/subagents.ts) ----
+  let approvals = $state.raw<PendingApproval[]>([]);
   const subagents = new SubagentManager({
     invoke,
+    showApprovals: (next) => (approvals = next),
     tabs: () => tabs.flatMap((t) => (t.kind === 'chat' && t.subagent ? [{ tabId: t.id, agent: t.agent, info: t.subagent, state: t.agentState }] : [])),
     // The user goes on in the tab they are in, so it opens behind
     open(agent, info, prompt) {
@@ -1155,6 +1157,8 @@
     const index = tabs.findIndex((t) => t.id === id);
     if (index === -1) return;
     sessionTitleSaved.delete(id);
+    const closedDraftId = tabs[index].project ? tabs[index].draftId : undefined;
+    if (closedDraftId) subagents.mainClosed(closedDraftId);
     const closedGroup = tabs[index].group ?? 0;
     const closedGroupIndex = tabGroups.findIndex((g) => g.key === closedGroup);
     const closedPosition = tabGroups[closedGroupIndex]?.ids.indexOf(id) ?? 0;
@@ -1724,6 +1728,8 @@
             project={tab.project ?? false}
             subagentTools={tab.project && tab.draftId ? subagents.toolsFor(tab.draftId) : undefined}
             subagents={tab.project ? tabs.filter((t) => t.subagent && t.subagent.parent === tab.draftId).map(tabLink) : []}
+            approvals={tab.project ? approvals.filter((a) => a.parent === tab.draftId) : []}
+            onAnswerApproval={(id, allow) => void subagents.answer(id, allow)}
             subagent={tab.subagent}
             mainTab={mainLink(tab)}
             onShowTab={activateTab}

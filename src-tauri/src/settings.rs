@@ -34,7 +34,7 @@ use crate::config_override::CONFIG_OVERRIDE_COMMAND_KEY;
 static CONFIG_WRITE_LOCK: Mutex<()> = Mutex::new(());
 
 /// Keys that can be changed from the Settings screen (dot-separated).
-pub const EDITABLE_KEYS: [&str; 20] = [
+pub const EDITABLE_KEYS: [&str; 21] = [
     "startupCommand",
     "workingDirectory",
     "restoreTabs",
@@ -53,6 +53,7 @@ pub const EDITABLE_KEYS: [&str; 20] = [
     "notifications.finished",
     "projects.dir",
     "projects.maxSubagents",
+    "projects.confirmSubagents",
     "projects.indexDir",
     CONFIG_OVERRIDE_COMMAND_KEY,
 ];

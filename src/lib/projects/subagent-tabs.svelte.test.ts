@@ -9,6 +9,7 @@ const ipc = vi.hoisted(() => ({
   listeners: new Map<string, Set<(event: { payload: unknown }) => void>>(),
   calls: [] as { cmd: string; args: any }[],
   state: null as string | null,
+  allowed: true,
 }));
 
 vi.mock('@tauri-apps/api/core', () => ({
@@ -32,7 +33,7 @@ vi.mock('@tauri-apps/api/core', () => ({
       case 'projects_prepare':
         return '/projects';
       case 'project_workplace':
-        return { cwd: args.cwd ?? '/projects/20261231-x', tree: args.cwd ?? '/projects/20261231-x', maxSubagents: 4 };
+        return { cwd: args.cwd ?? '/projects/20261231-x', tree: args.cwd ?? '/projects/20261231-x', maxSubagents: 4, confirm: 'new-folder', allowed: ipc.allowed };
       case 'project_subagent_add':
         return { id: 1, title: args.subagent.title };
       case 'project_subagent_report':
@@ -91,6 +92,7 @@ beforeEach(() => {
     disconnect() {}
   } as unknown as typeof ResizeObserver;
   ipc.calls = [];
+  ipc.allowed = true;
 });
 
 afterEach(async () => {
@@ -153,6 +155,27 @@ describe('sub-agents through the page', () => {
     expect(users(1)[0]).toContain('Fixed in a.ts');
     const report = ipc.calls.find((c) => c.cmd === 'project_subagent_report')!;
     expect(report.args).toMatchObject({ project: '20261231-x', id: 1, report: { outcome: 'finished', text: 'Fixed in a.ts', sessionId: 's-sub' } });
+  });
+
+  it('shows a card with the whole prompt, marks the tab, and starts after Allow', async () => {
+    ipc.allowed = false;
+    await openPage([mainTab, { kind: 'chat', target: 'local', agent: 'claude', draftId: 'd-other' }]);
+    callTool('start_subagent', { project: '20261231-x', agent: 'claude', title: 'Fix it', prompt: 'Line 1\nLine\u202e 2', cwd: '/repo' });
+    await vi.waitFor(() => (flushSync(), expect(target.querySelector('[data-annotate="subagent-approval"]')).not.toBeNull()));
+    const card = target.querySelector('[data-annotate="subagent-approval"]')!;
+    expect(card.querySelector('[data-annotate="approval-folder"]')!.textContent).toBe('/repo');
+    // A character that reorders the text around it is shown as its code
+    expect(card.querySelector('[data-annotate="approval-prompt"]')!.textContent).toBe('Line 1\nLine\\u{202e} 2');
+    expect(target.querySelector('[data-tab-id]')!.textContent).toContain('!');
+    expect(JSON.stringify(writes(1).at(-1))).toContain('waiting for the user');
+    expect(starts()).toHaveLength(2);
+
+    [...card.querySelectorAll('button')].find((b) => b.textContent === 'Allow')!.click();
+    await vi.waitFor(() => expect(starts()).toHaveLength(3));
+    flushSync();
+    expect(ipc.calls.find((c) => c.cmd === 'project_folder_allow')!.args).toEqual({ project: '20261231-x', cwd: '/repo', readOnly: false });
+    expect(target.querySelector('[data-annotate="subagent-approval"]')).toBeNull();
+    expect(target.querySelector('[data-tab-id]')!.textContent).not.toContain('!');
   });
 
   it('keeps the report waiting while the user has stopped the main session', async () => {

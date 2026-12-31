@@ -255,7 +255,7 @@ pub async fn agent_start(
 
     let mut argv = agent_argv(agent, target.is_local(), Permissions::of(&target, ask_permissions.unwrap_or(false)), model, resume)?;
     if read_only.unwrap_or(false) {
-        argv.extend(read_only_args(agent)?);
+        argv = read_only_argv(agent, target.is_local(), argv)?;
     }
     if let Some(project) = &project {
         if !target.is_local() || agent == Agent::OpenCode {
@@ -438,15 +438,31 @@ fn agent_argv(
     Ok(argv)
 }
 
+// MCP tools run outside Codex's sandbox. Overrides are merged into the config, so the servers can only be
+// turned off by name (codex 0.180). What this misses, the frontend still finds (requireNoMcpTools) and
+// does not start the thread
+const CODEX_WITHOUT_MCP: &str = concat!(
+    "names=$(sed -n 's/^[[:space:]]*\\[mcp_servers\\.\\([A-Za-z0-9_-]*\\)\\][[:space:]]*$/\\1/p' ",
+    "\"${CODEX_HOME:-$HOME/.codex}/config.toml\" 2>/dev/null | sort -u)\n",
+    "for n in $names; do set -- \"$@\" -c \"mcp_servers.$n.enabled=false\"; done\n",
+    "exec codex \"$@\" --disable apps --disable plugins --disable remote_plugin",
+);
+
 // What keeps a read-only sub-agent from changing files. An agent that cannot be kept from it is refused
-fn read_only_args(agent: Agent) -> Result<Vec<String>, String> {
+fn read_only_argv(agent: Agent, local: bool, mut argv: Vec<String>) -> Result<Vec<String>, String> {
     match agent {
         // It keeps the edit tools away; Bash still asks by the user's own rules
-        Agent::Claude => Ok(vec!["--disallowedTools".into(), "Edit,Write,NotebookEdit".into()]),
-        // A read-only sandbox through thread/start, sent by the frontend
-        Agent::Codex => Ok(Vec::new()),
-        _ => Err("Read-only sub-agents are only available for Claude and Codex".into()),
+        Agent::Claude => argv.extend(["--disallowedTools".into(), "Edit,Write,NotebookEdit".into()]),
+        // The read-only sandbox itself is set in thread/start, sent by the frontend.
+        // Windows has no sh here; there the frontend refuses when a server is configured
+        Agent::Codex if !(local && cfg!(windows)) => {
+            let rest = argv.split_off(1);
+            argv = ["sh", "-c", CODEX_WITHOUT_MCP, "sh"].map(String::from).into_iter().chain(rest).collect();
+        }
+        Agent::Codex => {}
+        _ => return Err("Read-only sub-agents are only available for Claude and Codex".into()),
     }
+    Ok(argv)
 }
 
 // The app's tools are an `sdk` MCP server: Claude Code sends its calls over stdout instead of starting
@@ -559,9 +575,32 @@ mod tests {
 
     #[test]
     fn read_only_is_refused_for_an_agent_that_cannot_be_kept_to_it() {
-        assert_eq!(read_only_args(Agent::Claude).unwrap(), ["--disallowedTools", "Edit,Write,NotebookEdit"]);
-        assert!(read_only_args(Agent::Codex).unwrap().is_empty());
-        assert!(read_only_args(Agent::OpenCode).is_err());
+        let argv = |agent| agent_argv(agent, true, Permissions::AgentDefault, None, None).unwrap();
+        let claude = read_only_argv(Agent::Claude, true, argv(Agent::Claude)).unwrap();
+        assert_eq!(&claude[claude.len() - 2..], ["--disallowedTools", "Edit,Write,NotebookEdit"]);
+        assert!(read_only_argv(Agent::OpenCode, true, argv(Agent::OpenCode)).is_err());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_read_only_codex_starts_with_every_configured_mcp_server_off() {
+        use std::os::unix::fs::PermissionsExt;
+        let directory = std::env::temp_dir().join(format!("beckwell-codex-mcp-{}", std::process::id()));
+        std::fs::create_dir_all(&directory).unwrap();
+        std::fs::write(directory.join("config.toml"), "model = \"x\"\n[mcp_servers.one]\ncommand = \"a\"\n[mcp_servers.one.env]\nK = \"v\"\n  [mcp_servers.two-2]\n[other]\n").unwrap();
+        std::fs::write(directory.join("codex"), "#!/bin/sh\nprintf '%s\\n' \"$@\"\n").unwrap();
+        std::fs::set_permissions(directory.join("codex"), std::fs::Permissions::from_mode(0o755)).unwrap();
+        let argv = read_only_argv(Agent::Codex, true, vec!["codex".into(), "app-server".into()]).unwrap();
+
+        let path = format!("{}:/usr/bin:/bin", directory.display());
+        let output = std::process::Command::new(&argv[0]).args(&argv[1..]).env("CODEX_HOME", &directory).env("PATH", path).output().unwrap();
+
+        let args = String::from_utf8(output.stdout).unwrap();
+        assert_eq!(
+            args.lines().collect::<Vec<_>>(),
+            ["app-server", "-c", "mcp_servers.one.enabled=false", "-c", "mcp_servers.two-2.enabled=false", "--disable", "apps", "--disable", "plugins", "--disable", "remote_plugin"]
+        );
+        std::fs::remove_dir_all(directory).unwrap();
     }
 
     #[test]

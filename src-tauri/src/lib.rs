@@ -21,6 +21,7 @@ mod notices;
 mod notify;
 mod panes;
 mod persistent_session;
+mod project_approvals;
 mod projects;
 #[cfg(target_os = "macos")]
 mod quit;
@@ -1139,6 +1140,8 @@ pub fn run() {
     // On macOS, notify.rs calls the OS API directly
     #[cfg(not(target_os = "macos"))]
     let builder = builder.plugin(tauri_plugin_notification::init());
+    // A document shown in the file explorer (a PDF with a link) must not replace the app's page or load a site in it
+    let builder = builder.plugin(tauri::plugin::Builder::<_, ()>::new("stay-in-app").on_navigation(|_, url| is_app_url(url, cfg!(debug_assertions))).build());
     builder
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_dialog::init())
@@ -1220,6 +1223,7 @@ pub fn run() {
             projects::project_file_read,
             projects::project_file_open,
             projects::project_workplace,
+            projects::project_folder_allow,
             projects::project_subagent_add,
             projects::project_subagent_report,
             projects::project_subagent_read,
@@ -1254,8 +1258,30 @@ pub fn run() {
         });
 }
 
+// The pages the WebView may go to: the app itself, and the blobs of previews
+fn is_app_url(url: &tauri::Url, dev: bool) -> bool {
+    match url.scheme() {
+        "tauri" | "blob" | "about" => true,
+        // Windows serves the app from http(s)://tauri.localhost, and the dev server is on port 1420
+        "http" | "https" => url.host_str() == Some("tauri.localhost") || (dev && url.host_str() == Some("localhost") && url.port() == Some(1420)),
+        _ => false,
+    }
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn the_webview_stays_in_the_app() {
+        let goes = |url: &str, dev| super::is_app_url(&url.parse().unwrap(), dev);
+        for url in ["tauri://localhost", "tauri://localhost/index.html", "http://tauri.localhost/", "blob:tauri://localhost/1", "about:blank", "about:srcdoc"] {
+            assert!(goes(url, false), "{url}");
+        }
+        assert!(goes("http://localhost:1420/", true));
+        for url in ["https://example.com/", "http://localhost:1420/", "http://tauri.localhost.example.com/", "file:///etc/hosts", "data:text/html,x"] {
+            assert!(!goes(url, false), "{url}");
+        }
+    }
+
     #[cfg(unix)]
     use super::process_cwd;
 

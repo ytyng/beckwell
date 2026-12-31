@@ -25,8 +25,9 @@
   import { COPY_BUTTON_CLASS, handleCopyClick } from '$ai-chat/copy.ts';
   import { PROJECT_INSTRUCTIONS } from '$lib/projects/instructions';
   import { createProjectTools, PROJECT_TOOL_SERVER } from '$lib/projects/tools';
-  import type { SubagentTools, TurnEnd } from '$lib/projects/subagents';
+  import type { PendingApproval, SubagentTools, TurnEnd } from '$lib/projects/subagents';
   import FileExplorer from '$lib/projects/FileExplorer.svelte';
+  import ApprovalCard from '$lib/projects/ApprovalCard.svelte';
   import SubagentBar, { type SubagentLink } from '$lib/projects/SubagentBar.svelte';
   import { ruleText } from '$lib/chat/rule-text';
   import ToolInput from '$lib/chat/ToolInput.svelte';
@@ -89,6 +90,9 @@
     // In a project tab: what its tools do with sub-agents, and the open ones to show
     subagentTools?: SubagentTools;
     subagents?: SubagentLink[];
+    // What the user is asked before a sub-agent starts (this project tab's own)
+    approvals?: PendingApproval[];
+    onAnswerApproval?: (id: number, allow: boolean) => void;
     // In a sub-agent's tab: the main tab, if it is open
     mainTab?: SubagentLink;
     subagent?: { project: string; readOnly: boolean };
@@ -110,7 +114,7 @@
     // Tab names and summaries remembered per session. Shown in the list of sessions to resume
     sessionSummaries?: SavedSessionSummaries;
   };
-  let { active, visible, rect, target, avatar, agent, presetMessage, initialSubmit, initialCwd, initialResume, initialAttach, initialNotes, initialModel, persistent = false, askPermissions = false, project = false, subagentTools, subagents = [], mainTab, subagent, onShowTab, onTurnStart, onTurnEnd, initialFromTop = false, generation, allocateProcessId, onTitleChange, onAgentStateChange, onAttention, onMoveSession, terminalOpen = false, onToggleTerminal, onActivity, onStateChange, summaryBar = false, summaryAvailable = false, onToggleSummaryBar, sessionSummaries }: Props = $props();
+  let { active, visible, rect, target, avatar, agent, presetMessage, initialSubmit, initialCwd, initialResume, initialAttach, initialNotes, initialModel, persistent = false, askPermissions = false, project = false, subagentTools, subagents = [], approvals = [], onAnswerApproval, mainTab, subagent, onShowTab, onTurnStart, onTurnEnd, initialFromTop = false, generation, allocateProcessId, onTitleChange, onAgentStateChange, onAttention, onMoveSession, terminalOpen = false, onToggleTerminal, onActivity, onStateChange, summaryBar = false, summaryAvailable = false, onToggleSummaryBar, sessionSummaries }: Props = $props();
   const remote = target !== LOCAL_TARGET;
   const agentLabel = AGENT_LABELS[agent];
   // Replaced by the list the agent reports once it launches (Claude)
@@ -211,7 +215,8 @@
   // tell the page so it marks the tab bar (so the user notices even if a tab behind is waiting)
   const waitingForInput = $derived(isWaitingForInput(items));
   const showActivity = $derived(busy && !waitingForInput);
-  const currentAgentState = $derived(agentState({
+  // A card can be answered whatever the agent of this tab is doing
+  const currentAgentState = $derived(approvals.length > 0 ? 'needs-answer' : agentState({
     // From the persistent session's end notice until agent_exit, there is nowhere to deliver an answer even while running
     alive: (running || launching) && !persistentEnded,
     canReconnect,
@@ -228,7 +233,7 @@
   $effect(() => {
     const attention = attentionTracker.update({
       state: currentAgentState,
-      unanswered: items.filter(isUnanswered).length,
+      unanswered: items.filter(isUnanswered).length + approvals.length,
       live: ready,
       busy,
       stopped: turnStopped,
@@ -590,7 +595,7 @@
         model: model || null,
         ...(project ? { hostTools: createProjectTools({ invoke, session: projectSession, subagents: subagentTools, onProject: (name) => (currentProject = name) }), threadParams: { developerInstructions: PROJECT_INSTRUCTIONS } } : {}),
         // Without 'never', a command leaves the sandbox once an approval is given, which Codex can do by itself (approvals_reviewer: auto_review)
-        ...(subagent?.readOnly ? { threadParams: { sandbox: 'read-only', approvalPolicy: 'never' } } : {}),
+        ...(subagent?.readOnly ? { threadParams: { sandbox: 'read-only', approvalPolicy: 'never' }, requireNoMcpTools: true, mcpToolsRemainMessage: (servers: string[]) => `A read-only sub-agent does not start while MCP servers offer tools, because those run outside its sandbox (${servers.join(', ')})` } : {}),
       });
       commands = withAppCommands(protocol.hostCommands ?? []);
       const startedProtocol = protocol;
@@ -1966,6 +1971,14 @@
     <FileExplorer project={currentProject} revision={filesRevision} onClose={() => (filesOpen = false)} />
   {/if}
   </div>
+
+  {#if approvals.length > 0}
+    <div class="shrink-0 max-h-[50%] overflow-y-auto">
+      {#each approvals as approval (approval.id)}
+        <ApprovalCard {approval} onAnswer={(allow) => onAnswerApproval?.(approval.id, allow)} />
+      {/each}
+    </div>
+  {/if}
 
   {#if queue.length > 0}
     <MessageQueue {queue} held={queueHeld} onEdit={editQueued} onMerge={mergeQueued} onRemove={removeQueued} onResume={resumeQueue} />

@@ -7,8 +7,12 @@ export type Sheet = { name: string; rows: string[][]; truncated: boolean };
 
 export const MAX_ROWS = 1000;
 export const MAX_COLUMNS = 100;
-// A small file can unpack to an endless one
-const MAX_PART_BYTES = 40 * 1024 * 1024;
+// A small file can unpack to an endless one, and many parts can point at the same data. One budget for the whole file
+const MAX_UNPACKED_BYTES = 40 * 1024 * 1024;
+const MAX_SHEETS = 30;
+const MAX_CELL_CHARS = 1000;
+
+type Budget = { left: number };
 
 type Entry = { method: number; compressed: Uint8Array };
 
@@ -34,8 +38,16 @@ function readZip(bytes: Uint8Array): Map<string, Entry> {
   return entries;
 }
 
-async function unpack(entry: Entry, limit = MAX_PART_BYTES): Promise<string> {
-  if (entry.method === 0) return new TextDecoder().decode(entry.compressed);
+function spend(budget: Budget, bytes: number) {
+  budget.left -= bytes;
+  if (budget.left < 0) throw new Error('The workbook is too large to show');
+}
+
+async function unpack(entry: Entry, budget: Budget): Promise<string> {
+  if (entry.method === 0) {
+    spend(budget, entry.compressed.length);
+    return new TextDecoder().decode(entry.compressed);
+  }
   if (entry.method !== 8) throw new Error('The .xlsx file uses an unknown compression');
   const inflater = new DecompressionStream('deflate-raw');
   const writer = inflater.writable.getWriter();
@@ -45,14 +57,14 @@ async function unpack(entry: Entry, limit = MAX_PART_BYTES): Promise<string> {
   const reader = inflater.readable.getReader();
   const decoder = new TextDecoder();
   let text = '';
-  let size = 0;
   for (;;) {
     const { done, value } = await reader.read();
     if (done) return text + decoder.decode();
-    size += value.length;
-    if (size > limit) {
+    try {
+      spend(budget, value.length);
+    } catch (e) {
       reader.cancel().catch(() => {});
-      throw new Error('The sheet is too large to show');
+      throw e;
     }
     text += decoder.decode(value, { stream: true });
   }
@@ -60,9 +72,9 @@ async function unpack(entry: Entry, limit = MAX_PART_BYTES): Promise<string> {
 
 const all = (node: Document | Element, name: string) => [...node.getElementsByTagNameNS('*', name)];
 
-async function readXml(entries: Map<string, Entry>, path: string): Promise<Document | null> {
+async function readXml(entries: Map<string, Entry>, path: string, budget: Budget): Promise<Document | null> {
   const entry = entries.get(path);
-  return entry ? new DOMParser().parseFromString(await unpack(entry), 'application/xml') : null;
+  return entry ? new DOMParser().parseFromString(await unpack(entry, budget), 'application/xml') : null;
 }
 
 // The text of a shared or inline string. rPh is the reading (furigana) of the text, not part of it
@@ -104,13 +116,14 @@ function columnOf(reference: string | null, fallback: number): number {
 
 export async function readXlsx(bytes: Uint8Array): Promise<Sheet[]> {
   const entries = readZip(bytes);
-  const workbook = await readXml(entries, 'xl/workbook.xml');
+  const budget: Budget = { left: MAX_UNPACKED_BYTES };
+  const workbook = await readXml(entries, 'xl/workbook.xml', budget);
   if (!workbook) throw new Error('This is not an .xlsx file');
-  const relations = await readXml(entries, 'xl/_rels/workbook.xml.rels');
+  const relations = await readXml(entries, 'xl/_rels/workbook.xml.rels', budget);
   const targets = new Map(relations ? all(relations, 'Relationship').map((r) => [r.getAttribute('Id'), r.getAttribute('Target') ?? '']) : []);
-  const strings = await readXml(entries, 'xl/sharedStrings.xml');
+  const strings = await readXml(entries, 'xl/sharedStrings.xml', budget);
   const shared = strings ? all(strings, 'si').map(richText) : [];
-  const dates = dateStyles(await readXml(entries, 'xl/styles.xml'));
+  const dates = dateStyles(await readXml(entries, 'xl/styles.xml', budget));
   const from1904 = /^(1|true)$/.test(all(workbook, 'workbookPr')[0]?.getAttribute('date1904') ?? '');
 
   const value = (cell: Element): string => {
@@ -126,10 +139,10 @@ export async function readXlsx(bytes: Uint8Array): Promise<Sheet[]> {
   };
 
   const sheets: Sheet[] = [];
-  for (const sheet of all(workbook, 'sheet')) {
+  for (const sheet of all(workbook, 'sheet').slice(0, MAX_SHEETS)) {
     const id = [...sheet.attributes].find((a) => a.localName === 'id' && a.name !== 'sheetId')?.value ?? '';
     const target = targets.get(id) ?? '';
-    const document = await readXml(entries, target.startsWith('/') ? target.slice(1) : `xl/${target}`);
+    const document = await readXml(entries, target.startsWith('/') ? target.slice(1) : `xl/${target}`, budget);
     // A chart sheet has no cells
     if (!document) continue;
     const rows: string[][] = [];
@@ -149,7 +162,7 @@ export async function readXlsx(bytes: Uint8Array): Promise<Sheet[]> {
           break;
         }
         while (cells.length < column) cells.push('');
-        cells[column] = value(cell);
+        cells[column] = value(cell).slice(0, MAX_CELL_CHARS);
       }
     }
     sheets.push({ name: sheet.getAttribute('name') ?? '', rows, truncated });

@@ -25,6 +25,7 @@ use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 
+use crate::project_approvals::{Approvals, ConfirmPolicy, Request};
 use crate::settings::write_file_atomically;
 
 const RECORD_FILE: &str = "beckwell.json";
@@ -57,6 +58,9 @@ pub struct ProjectsConfig {
     pub max_subagents: Option<u32>,
     /// The folder shared between machines. Nothing is written there when omitted
     pub index_dir: Option<String>,
+    /// When the user is asked before a sub-agent starts
+    #[serde(default)]
+    pub confirm_subagents: ConfirmPolicy,
 }
 
 #[derive(Deserialize)]
@@ -65,6 +69,8 @@ struct RawProjects {
     dir: Option<String>,
     max_subagents: Option<u32>,
     index_dir: Option<String>,
+    #[serde(default)]
+    confirm_subagents: ConfirmPolicy,
 }
 
 impl TryFrom<RawProjects> for ProjectsConfig {
@@ -81,7 +87,7 @@ impl TryFrom<RawProjects> for ProjectsConfig {
         if raw.max_subagents.is_some_and(|max| !(1..=16).contains(&max)) {
             return Err("projects.maxSubagents: use a number from 1 to 16".into());
         }
-        Ok(Self { dir, max_subagents: raw.max_subagents, index_dir })
+        Ok(Self { dir, max_subagents: raw.max_subagents, index_dir, confirm_subagents: raw.confirm_subagents })
     }
 }
 
@@ -672,9 +678,38 @@ pub struct Workplace {
     // sub-agents changing files in the same one would mix up their changes
     tree: String,
     max_subagents: u32,
+    confirm: ConfirmPolicy,
+    // Whether the user has allowed this project to use cwd (for changing files, unless read-only)
+    allowed: bool,
 }
 
-fn workplace(root: &Path, project: &str, cwd: Option<&str>, max_subagents: u32) -> Result<Workplace, String> {
+// Whether a is b, whatever the paths look like (macOS shows the same folders under /System/Volumes/Data too)
+fn is_same_directory(a: &Path, b: &Path) -> bool {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        if let (Ok(a), Ok(b)) = (std::fs::metadata(a), std::fs::metadata(b)) {
+            return a.dev() == b.dev() && a.ino() == b.ino();
+        }
+    }
+    a == b
+}
+
+const DATA_VOLUME: &str = "/System/Volumes/Data";
+
+// The home folder, one above it, or the volume it is on
+fn is_too_wide(directory: &Path, home: &Path) -> bool {
+    directory.parent().is_none() || is_same_directory(directory, Path::new(DATA_VOLUME)) || home.ancestors().any(|above| is_same_directory(above, directory))
+}
+
+// The real path, with macOS's second name of the same folder taken away, so that one folder has one name
+fn real_directory(directory: &Path) -> Result<PathBuf, String> {
+    let real = directory.canonicalize().map_err(|e| describe("open", directory, e))?;
+    let short = real.strip_prefix(DATA_VOLUME).ok().map(|rest| Path::new("/").join(rest));
+    Ok(short.filter(|short| is_same_directory(short, &real)).unwrap_or(real))
+}
+
+fn workplace(root: &Path, project: &str, cwd: Option<&str>) -> Result<(PathBuf, PathBuf), String> {
     let directory = match cwd.map(str::trim).filter(|cwd| !cwd.is_empty()) {
         Some(cwd) => PathBuf::from(crate::target::expand_home(cwd)),
         None => project_dir(root, project)?,
@@ -683,17 +718,21 @@ fn workplace(root: &Path, project: &str, cwd: Option<&str>, max_subagents: u32) 
     if !directory.is_absolute() {
         return Err("cwd must be an absolute path or start with ~/".into());
     }
-    let physical = directory.canonicalize().map_err(|e| describe("open", &directory, e))?;
+    let physical = real_directory(&directory)?;
     if !physical.is_dir() {
         return Err(format!("{} is not a directory", physical.display()));
     }
     // An agent there could reach everything of the user's, which no single task needs
-    if dirs::home_dir().and_then(|home| home.canonicalize().ok()).is_some_and(|home| home.starts_with(&physical)) {
+    let home = dirs::home_dir().and_then(|home| home.canonicalize().ok()).ok_or("Could not find the home directory")?;
+    if is_too_wide(&physical, &home) {
         return Err(format!("{} is too wide. Choose the repository or folder the task is about", physical.display()));
     }
-    let tree = physical.ancestors().find(|d| std::fs::symlink_metadata(d.join(".git")).is_ok()).unwrap_or(&physical);
-    let text = |path: &Path| crate::target::plain_path(path.to_path_buf()).to_string_lossy().into_owned();
-    Ok(Workplace { tree: text(tree), cwd: text(&physical), max_subagents })
+    let tree = physical.ancestors().find(|d| std::fs::symlink_metadata(d.join(".git")).is_ok()).unwrap_or(&physical).to_path_buf();
+    Ok((physical, tree))
+}
+
+fn path_text(path: &Path) -> String {
+    crate::target::plain_path(path.to_path_buf()).to_string_lossy().into_owned()
 }
 
 #[derive(Debug, Deserialize)]
@@ -907,6 +946,32 @@ const OPENABLE: [&str; 27] = [
     "ods", "docx", "doc", "pptx", "ppt", "numbers", "pages", "mp4", "mp3",
 ];
 
+// The default app is chosen by the extension, unless the file itself names another one or can be run
+fn chooses_its_own_app(path: &Path) -> bool {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        if std::fs::metadata(path).map_or(true, |meta| meta.permissions().mode() & 0o111 != 0) {
+            return true;
+        }
+    }
+    #[cfg(target_os = "macos")]
+    {
+        use std::os::unix::ffi::OsStrExt;
+        let Ok(name) = std::ffi::CString::new(path.as_os_str().as_bytes()) else { return true };
+        // OpenWith names an app, and FinderInfo holds the old type and creator codes, which can too
+        for attribute in [c"com.apple.LaunchServices.OpenWith", c"com.apple.FinderInfo"] {
+            let size = unsafe { libc::getxattr(name.as_ptr(), attribute.as_ptr(), std::ptr::null_mut(), 0, 0, libc::XATTR_NOFOLLOW) };
+            if size >= 0 {
+                return true;
+            }
+        }
+    }
+    #[cfg(not(unix))]
+    let _ = path;
+    false
+}
+
 fn is_openable(path: &Path) -> bool {
     path.extension().is_some_and(|e| OPENABLE.contains(&e.to_string_lossy().to_lowercase().as_str()))
 }
@@ -934,7 +999,7 @@ pub async fn project_file_open(path: String, reveal: bool) -> Result<(), String>
         if reveal {
             return tauri_plugin_opener::reveal_item_in_dir(&path).map_err(|e| describe("show", &path, e));
         }
-        if !path.is_file() || !is_openable(&path) {
+        if !path.is_file() || !is_openable(&path) || chooses_its_own_app(&path) {
             return Err("This kind of file is not opened from here. Use Reveal".into());
         }
         tauri_plugin_opener::open_path(&path, None::<&str>).map_err(|e| describe("open", &path, e))
@@ -944,13 +1009,34 @@ pub async fn project_file_open(path: String, reveal: bool) -> Result<(), String>
 
 /// Checks where a sub-agent is to work, before it is recorded and started.
 #[tauri::command]
-pub async fn project_workplace(project: String, cwd: Option<String>) -> Result<Workplace, String> {
+pub async fn project_workplace(project: String, cwd: Option<String>, read_only: bool) -> Result<Workplace, String> {
     tauri::async_runtime::spawn_blocking(move || {
         let config = crate::load_config()?.projects;
-        workplace(&config.root(), &project, cwd.as_deref(), config.max_subagents.unwrap_or(DEFAULT_MAX_SUBAGENTS))
+        let root = config.root();
+        let (directory, tree) = workplace(&root, &project, cwd.as_deref())?;
+        let cwd = path_text(&directory);
+        let owner = path_text(&real_directory(&project_dir(&root, &project)?)?);
+        let request = Request { target: crate::target::LOCAL_TARGET, project: &owner, cwd: &cwd, write: !read_only };
+        let allowed = config.confirm_subagents != ConfirmPolicy::Never && Approvals::open(Some(&root))?.allows(request);
+        Ok(Workplace { tree: path_text(&tree), max_subagents: config.max_subagents.unwrap_or(DEFAULT_MAX_SUBAGENTS), confirm: config.confirm_subagents, allowed, cwd })
     })
     .await
     .map_err(|e| e.to_string())?
+}
+
+/// Remembers that the user allowed a project to use a working folder. Called only from the user's press on
+/// the card, with the real path `project_workplace` returned.
+#[tauri::command]
+pub async fn project_folder_allow(project: String, cwd: String, read_only: bool) -> Result<(), String> {
+    with_root(move |root| {
+        let (directory, _) = workplace(root, &project, Some(&cwd))?;
+        if path_text(&directory) != cwd {
+            return Err(format!("{cwd} is a different folder now"));
+        }
+        let owner = path_text(&real_directory(&project_dir(root, &project)?)?);
+        Approvals::open(Some(root))?.allow(Request { target: crate::target::LOCAL_TARGET, project: &owner, cwd: &cwd, write: !read_only })
+    })
+    .await
 }
 
 #[tauri::command]
@@ -1202,18 +1288,25 @@ mod tests {
         std::fs::create_dir_all(repository.join(".git")).unwrap();
         std::fs::create_dir_all(&worktree).unwrap();
         std::fs::write(worktree.join(".git"), "gitdir: x").unwrap();
-        let tree = |cwd: &Path| workplace(&root.0, &info.project, Some(cwd.to_str().unwrap()), 4).map(|w| PathBuf::from(w.tree));
+        let tree = |cwd: &Path| workplace(&root.0, &info.project, Some(cwd.to_str().unwrap())).map(|(_, tree)| tree);
 
         assert_eq!(tree(&repository.join("src")).unwrap(), repository);
         assert_eq!(tree(&worktree).unwrap(), worktree);
-        assert_eq!(workplace(&root.0, &info.project, None, 4).unwrap().cwd, base.join(&info.project).to_string_lossy());
+        assert_eq!(workplace(&root.0, &info.project, None).unwrap().0, base.join(&info.project));
         assert!(tree(Path::new("src")).is_err());
         assert!(tree(&base.join("missing")).is_err());
         let home = dirs::home_dir().unwrap();
         for wide in [Path::new("/"), home.parent().unwrap(), &home] {
             assert!(tree(wide).unwrap_err().contains("too wide"), "{}", wide.display());
         }
-        assert!(workplace(&root.0, "20261231-missing", None, 4).is_err());
+        assert!(workplace(&root.0, "20261231-missing", None).is_err());
+        #[cfg(target_os = "macos")]
+        {
+            let alias = |path: &Path| Path::new(DATA_VOLUME).join(path.strip_prefix("/").unwrap());
+            assert!(tree(Path::new(DATA_VOLUME)).is_err());
+            assert!(tree(&alias(&home)).unwrap_err().contains("too wide"));
+            assert_eq!(tree(&alias(&repository)).unwrap(), repository);
+        }
     }
 
     fn index(root: &Root, machine: &str) -> Index {
@@ -1334,6 +1427,29 @@ mod tests {
         }
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn a_file_that_can_run_or_names_its_own_app_is_not_opened() {
+        use std::os::unix::fs::PermissionsExt;
+        let root = Root::new("open");
+        std::fs::create_dir_all(&root.0).unwrap();
+        let path = root.0.join("a.txt");
+        std::fs::write(&path, "a").unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
+        assert!(!chooses_its_own_app(&path));
+        #[cfg(target_os = "macos")]
+        {
+            let name = std::ffi::CString::new(path.to_str().unwrap()).unwrap();
+            let attribute = c"com.apple.LaunchServices.OpenWith";
+            assert_eq!(unsafe { libc::setxattr(name.as_ptr(), attribute.as_ptr(), b"x".as_ptr().cast(), 1, 0, 0) }, 0);
+            assert!(chooses_its_own_app(&path));
+            assert_eq!(unsafe { libc::removexattr(name.as_ptr(), attribute.as_ptr(), 0) }, 0);
+        }
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        assert!(chooses_its_own_app(&path));
+        assert!(chooses_its_own_app(&root.0.join("missing")));
+    }
+
     #[test]
     fn programs_are_not_opened_from_the_explorer() {
         assert!(is_openable(Path::new("a/report.PDF")));
@@ -1345,7 +1461,8 @@ mod tests {
     #[test]
     fn config_accepts_only_absolute_or_home_paths() {
         let read = |yaml: &str| serde_yaml::from_str::<ProjectsConfig>(yaml);
-        assert_eq!(read("dir: /tmp/p").unwrap().root(), PathBuf::from("/tmp/p"));
+        let absolute = if cfg!(windows) { "C:/p" } else { "/tmp/p" };
+        assert_eq!(read(&format!("dir: {absolute}")).unwrap().root(), PathBuf::from(absolute));
         assert!(read("dir: ~/p").unwrap().root().is_absolute());
         assert_eq!(read("dir: ''").unwrap(), ProjectsConfig::default());
         assert!(ProjectsConfig::default().root().ends_with("beckwell-projects"));
@@ -1355,5 +1472,8 @@ mod tests {
         assert!(read("maxSubagents: 0").is_err());
         assert!(read("indexDir: here").is_err());
         assert!(ProjectsConfig::default().index().is_none());
+        assert_eq!(read("maxSubagents: 2").unwrap().confirm_subagents, ConfirmPolicy::NewFolder);
+        assert_eq!(read("confirmSubagents: always").unwrap().confirm_subagents, ConfirmPolicy::Always);
+        assert!(read("confirmSubagents: sometimes").is_err());
     }
 }

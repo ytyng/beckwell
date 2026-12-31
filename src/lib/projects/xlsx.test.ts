@@ -74,6 +74,17 @@ describe('readXlsx', () => {
     await expect(readXlsx(await book('x'.repeat(41 * 1024 * 1024)))).rejects.toThrow('too large');
   });
 
+  it('shares one size limit between the sheets', async () => {
+    const sheet = `<worksheet><sheetData/>${' '.repeat(15 * 1024 * 1024)}</worksheet>`;
+    const names = ['1', '2', '3'];
+    const bytes = await zip({
+      'xl/workbook.xml': `<workbook xmlns:r="r"><sheets>${names.map((n) => `<sheet name="${n}" r:id="r${n}"/>`).join('')}</sheets></workbook>`,
+      'xl/_rels/workbook.xml.rels': `<Relationships>${names.map((n) => `<Relationship Id="r${n}" Target="s.xml"/>`).join('')}</Relationships>`,
+      'xl/s.xml': sheet,
+    });
+    await expect(readXlsx(bytes)).rejects.toThrow('too large');
+  });
+
   it('refuses what is not a workbook', async () => {
     await expect(readXlsx(new TextEncoder().encode('hello'))).rejects.toThrow('not an .xlsx');
     await expect(readXlsx(await zip({ 'a.txt': 'a' }))).rejects.toThrow('not an .xlsx');

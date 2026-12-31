@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { firstPrompt, reportMessage, SubagentManager, type StartRequest, type SubagentInfo, type SubagentTab, type TurnEnd } from './subagents';
+import { firstPrompt, reportMessage, SubagentManager, type PendingApproval, type StartRequest, type SubagentInfo, type SubagentTab, type TurnEnd } from './subagents';
 
 const PROJECT = '20261231-x';
 const MAIN = 'draft-main';
@@ -9,11 +9,14 @@ function setup(max = 4) {
   const calls: string[] = [];
   const told: { text: string; hold: boolean }[] = [];
   const sent: { tabId: number; text: string }[] = [];
-  const state = { held: false, turnGoing: true, mainOpen: true, saveError: null as string | null };
+  const approvals: PendingApproval[] = [];
+  const allowed = new Set<string>();
+  const state = { confirm: 'never' as 'never' | 'always' | 'new-folder', movedTo: null as string | null, held: false, turnGoing: true, mainOpen: true, saveError: null as string | null };
   const manager = new SubagentManager({
     async invoke(command, args: any) {
       calls.push(command);
-      if (command === 'project_workplace') return { cwd: args.cwd ?? `/p/${PROJECT}`, tree: args.cwd?.split('/src')[0] ?? `/p/${PROJECT}`, maxSubagents: max };
+      if (command === 'project_workplace') return { cwd: state.movedTo ?? args.cwd ?? `/p/${PROJECT}`, confirm: state.confirm, allowed: allowed.has(`${args.cwd} ${args.readOnly}`) || allowed.has(`${args.cwd} false`), tree: args.cwd?.split('/src')[0] ?? `/p/${PROJECT}`, maxSubagents: max };
+      if (command === 'project_folder_allow') allowed.add(`${args.cwd} ${args.readOnly}`);
       if (command === 'project_subagent_add') return { id: tabs.length + 1, title: args.subagent.title };
       if (command === 'project_subagent_report') {
         if (state.saveError) throw state.saveError;
@@ -36,9 +39,10 @@ function setup(max = 4) {
       state.mainOpen && parent === MAIN
         ? { enqueue: (text, options) => (told.push({ text, hold: options?.hold ?? false }), 'queued'), stopTurn: async () => false, recentText: () => '' }
         : undefined,
+    showApprovals: (next) => approvals.splice(0, approvals.length, ...next),
     now: () => new Date(2026, 11, 31),
   });
-  return { manager, tools: manager.toolsFor(MAIN), tabs, calls, told, sent, state };
+  return { manager, tools: manager.toolsFor(MAIN), tabs, calls, told, sent, state, approvals, allowed };
 }
 
 const request = (extra: Partial<StartRequest> = {}): StartRequest => ({ project: PROJECT, agent: 'codex', title: 'Fix', prompt: 'Do it', cwd: '/repo', readOnly: false, ...extra });
@@ -87,6 +91,108 @@ describe('starting a sub-agent', () => {
     await expect(tools.start(request({ cwd: '/other' }))).rejects.toThrow('the limit is 1');
     tabs[0].state = 'needs-prompt';
     await expect(tools.start(request({ cwd: '/other' }))).resolves.toBeDefined();
+  });
+});
+
+describe('asking the user first', () => {
+  it('tells the agent it is waiting, and starts only after the user allows it', async () => {
+    const { manager, tools, tabs, approvals, state, told } = setup();
+    state.confirm = 'new-folder';
+    expect(await tools.start(request())).toMatchObject({ state: 'waiting for the user', cwd: '/repo' });
+    expect(tabs).toEqual([]);
+    expect(approvals).toEqual([expect.objectContaining({ parent: MAIN, action: 'start', agent: 'codex', cwd: '/repo', prompt: 'Do it', readOnly: false, remember: true })]);
+    expect(await tools.list(PROJECT)).toContainEqual(expect.objectContaining({ subagent: null, state: 'waiting for the user to allow it' }));
+
+    await manager.answer(approvals[0].id, true);
+    expect(tabs).toHaveLength(1);
+    expect(approvals).toEqual([]);
+    expect(told).toEqual([]);
+  });
+
+  it('remembers the folder, but not for a folder inside it or for more rights', async () => {
+    const { manager, tools, tabs, approvals, state } = setup();
+    state.confirm = 'new-folder';
+    await tools.start(request({ readOnly: true }));
+    await manager.answer(approvals[0].id, true);
+    await tools.start(request({ readOnly: true }));
+    expect(tabs).toHaveLength(2);
+
+    await tools.start(request({ readOnly: true, cwd: '/repo/src' }));
+    await tools.start(request());
+    expect(tabs).toHaveLength(2);
+    expect(approvals.map((a) => [a.cwd, a.readOnly])).toEqual([['/repo/src', true], ['/repo', false]]);
+  });
+
+  it('starts nothing when the user refuses, and tells the main session once', async () => {
+    const { manager, tools, tabs, approvals, state, told, allowed } = setup();
+    state.confirm = 'new-folder';
+    await tools.start(request());
+    const { id } = approvals[0];
+    await manager.answer(id, false);
+    await manager.answer(id, true);
+    expect(tabs).toEqual([]);
+    expect(allowed.size).toBe(0);
+    expect(told.map((t) => t.text)).toEqual([expect.stringContaining('refused by the user')]);
+  });
+
+  it('drops the request when the main tab closes', async () => {
+    const { manager, tools, tabs, approvals, state } = setup();
+    state.confirm = 'new-folder';
+    await tools.start(request());
+    const { id } = approvals[0];
+    manager.mainClosed('another');
+    expect(approvals).toHaveLength(1);
+    manager.mainClosed(MAIN);
+    expect(approvals).toEqual([]);
+    await manager.answer(id, true);
+    expect(tabs).toEqual([]);
+  });
+
+  it('does not use the answer for a folder that has become another one', async () => {
+    const { manager, tools, tabs, approvals, state, told, allowed } = setup();
+    state.confirm = 'new-folder';
+    await tools.start(request());
+    state.movedTo = '/elsewhere';
+    await manager.answer(approvals[0].id, true);
+    expect(tabs).toEqual([]);
+    expect(allowed.size).toBe(0);
+    expect(told[0].text).toContain('different folder');
+  });
+
+  it('asks every time with "always", and not twice for the same request', async () => {
+    const { manager, tools, tabs, approvals, state } = setup();
+    state.confirm = 'always';
+    await tools.start(request({ readOnly: true }));
+    await expect(tools.start(request({ readOnly: true }))).rejects.toThrow('already been asked');
+    expect(approvals[0].remember).toBe(false);
+    await manager.answer(approvals[0].id, true);
+    await tools.start(request({ readOnly: true }));
+    expect(tabs).toHaveLength(1);
+    expect(approvals).toHaveLength(1);
+  });
+
+  it('checks the limits again when the answer comes', async () => {
+    const { manager, tools, tabs, approvals, state, told } = setup();
+    state.confirm = 'new-folder';
+    await tools.start(request());
+    await tools.start(request({ prompt: 'Something else' }));
+    await manager.answer(approvals[0].id, true);
+    await manager.answer(approvals[0].id, true);
+    expect(tabs).toHaveLength(1);
+    expect(told[0].text).toContain('already changing files');
+  });
+
+  it('asks before an instruction to one whose folder was never allowed', async () => {
+    const { manager, tools, tabs, approvals, state, sent } = setup();
+    await tools.start(request());
+    await manager.turnEnded(11, turn());
+    state.confirm = 'new-folder';
+    expect(await tools.send(`${PROJECT}/1`, 'More')).toMatchObject({ state: 'waiting for the user' });
+    expect(sent).toHaveLength(1);
+    expect(approvals[0]).toMatchObject({ action: 'send', prompt: 'More', cwd: '/repo' });
+    await manager.answer(approvals[0].id, true);
+    expect(sent.at(-1)!.text).toContain('More');
+    expect(tabs[0].info.running).toBe(true);
   });
 });
 

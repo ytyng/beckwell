@@ -39,6 +39,13 @@ export const PROVIDERS = [
   { value: 'anthropic', label: 'Anthropic API' },
 ];
 
+export const CONFIRM_POLICIES = [
+  { value: '', label: 'Default (a new folder)' },
+  { value: 'new-folder', label: 'When a project uses a folder for the first time' },
+  { value: 'always', label: 'Every time one starts' },
+  { value: 'never', label: 'Never' },
+];
+
 export const DISPLAYS = [
   { value: '', label: 'Default (tooltip)' },
   { value: 'tooltip', label: 'Tooltip' },
@@ -99,6 +106,7 @@ export interface FormValues {
   notifyFinished: Toggle;
   projectsDir: string;
   maxSubagents: string;
+  confirmSubagents: string;
   projectsIndexDir: string;
   apiKeyMode: 'op' | 'direct';
   apiKeyInput: string;
@@ -199,6 +207,7 @@ export function initialValues(view: SettingsView): FormValues {
     notifyFinished: toggle(notifications.finished),
     projectsDir: str(obj(v.projects).dir),
     projectsIndexDir: str(obj(v.projects).indexDir),
+    confirmSubagents: str(obj(v.projects).confirmSubagents),
     maxSubagents: typeof obj(v.projects).maxSubagents === 'number' ? String(obj(v.projects).maxSubagents) : '',
     // People who keep the key in the file are shown that state; everyone else is pointed to 1Password first
     apiKeyMode: apiKeySet ? 'direct' : 'op',
@@ -340,6 +349,7 @@ export function buildChanges(values: FormValues, initial: FormValues, overridden
     flag('notifications.finished', values.notifyFinished, initial.notifyFinished),
     text('projects.dir', values.projectsDir, initial.projectsDir),
     text('projects.indexDir', values.projectsIndexDir, initial.projectsIndexDir),
+    text('projects.confirmSubagents', values.confirmSubagents, initial.confirmSubagents),
     flag('tabSummary.enabled', values.summaryEnabled, initial.summaryEnabled),
     text('tabSummary.provider', values.summaryProvider, initial.summaryProvider),
     text('tabSummary.display', values.summaryDisplay, initial.summaryDisplay),
