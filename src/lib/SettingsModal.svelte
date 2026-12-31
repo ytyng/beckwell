@@ -369,6 +369,11 @@
             <input class={input} placeholder="~/beckwell-projects" data-annotate="input-projects-dir" disabled={locked('projects.dir')} value={values.projectsDir} oninput={(e) => values && (values.projectsDir = e.currentTarget.value)} />
           </label>
           {@render notes('projects.dir')}
+          <label class="flex flex-col gap-1">
+            <span>Sub-agents working at the same time <span class={muted}>(projects.maxSubagents)</span></span>
+            <input class={`${input} max-w-28`} placeholder="4" inputmode="numeric" data-annotate="input-projects-max-subagents" disabled={locked('projects.maxSubagents')} value={values.maxSubagents} oninput={(e) => values && (values.maxSubagents = e.currentTarget.value)} />
+          </label>
+          {@render notes('projects.maxSubagents')}
         </section>
 
         <!-- Panes -->

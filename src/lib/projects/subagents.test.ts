@@ -1,0 +1,223 @@
+import { describe, expect, it } from 'vitest';
+import { firstPrompt, reportMessage, SubagentManager, type StartRequest, type SubagentInfo, type SubagentTab, type TurnEnd } from './subagents';
+
+const PROJECT = '20261231-x';
+const MAIN = 'draft-main';
+
+function setup(max = 4) {
+  const tabs: SubagentTab[] = [];
+  const calls: string[] = [];
+  const told: { text: string; hold: boolean }[] = [];
+  const sent: { tabId: number; text: string }[] = [];
+  const state = { held: false, turnGoing: true, mainOpen: true, saveError: null as string | null };
+  const manager = new SubagentManager({
+    async invoke(command, args: any) {
+      calls.push(command);
+      if (command === 'project_workplace') return { cwd: args.cwd ?? `/p/${PROJECT}`, tree: args.cwd?.split('/src')[0] ?? `/p/${PROJECT}`, maxSubagents: max };
+      if (command === 'project_subagent_add') return { id: tabs.length + 1, title: args.subagent.title };
+      if (command === 'project_subagent_report') {
+        if (state.saveError) throw state.saveError;
+        return `/p/${PROJECT}/subagents/${args.id}-1.md`;
+      }
+      if (command === 'project_subagent_read') return { report: 'saved' };
+      if (command === 'project_subagent_list') return [1, 2].map((id) => ({ id, agent: 'codex', title: `t${id}`, cwd: '/r', readOnly: false, outcome: null }));
+    },
+    tabs: () => tabs,
+    open: (agent, info, prompt) => {
+      tabs.push({ tabId: 10 + info.id, agent, info, state: undefined });
+      sent.push({ tabId: 10 + info.id, text: prompt });
+    },
+    chat: (tabId) => ({
+      enqueue: (text) => (sent.push({ tabId, text }), state.held ? 'held' : 'queued'),
+      stopTurn: async () => state.turnGoing,
+      recentText: () => 'recent',
+    }),
+    mainChat: (parent) =>
+      state.mainOpen && parent === MAIN
+        ? { enqueue: (text, options) => (told.push({ text, hold: options?.hold ?? false }), 'queued'), stopTurn: async () => false, recentText: () => '' }
+        : undefined,
+    now: () => new Date(2026, 11, 31),
+  });
+  return { manager, tools: manager.toolsFor(MAIN), tabs, calls, told, sent, state };
+}
+
+const request = (extra: Partial<StartRequest> = {}): StartRequest => ({ project: PROJECT, agent: 'codex', title: 'Fix', prompt: 'Do it', cwd: '/repo', readOnly: false, ...extra });
+const turn = (extra: Partial<TurnEnd> = {}): TurnEnd => ({ outcome: 'finished', text: 'All done', sessionId: 't-1', backgroundTasks: 0, ...extra });
+
+describe('starting a sub-agent', () => {
+  it('returns at once with a name and gives the task to a new tab', async () => {
+    const { tools, tabs, sent } = setup();
+    expect(await tools.start(request())).toMatchObject({ subagent: `${PROJECT}/1`, cwd: '/repo' });
+    expect(tabs[0].info).toMatchObject({ parent: MAIN, tree: '/repo', running: true });
+    expect(sent[0].text).toContain('Do it');
+    expect(sent[0].text).toContain(`/p/${PROJECT}`);
+  });
+
+  it('refuses a second one changing the same working tree, also when both are asked for at once', async () => {
+    const { tools, tabs } = setup();
+    const results = await Promise.allSettled([tools.start(request()), tools.start(request({ cwd: '/repo/src' }))]);
+    expect(results.map((r) => r.status)).toEqual(['fulfilled', 'rejected']);
+    expect(String((results[1] as PromiseRejectedResult).reason)).toContain('separate git worktree');
+    expect(tabs).toHaveLength(1);
+
+    await tools.start(request({ readOnly: true }));
+    await tools.start(request({ cwd: '/repo-worktree' }));
+    expect(tabs).toHaveLength(3);
+  });
+
+  it('allows the same tree again once the first one has ended its turn', async () => {
+    const { manager, tools, tabs } = setup();
+    await tools.start(request());
+    await manager.turnEnded(11, turn());
+    await tools.start(request());
+    expect(tabs).toHaveLength(2);
+  });
+
+  it('stops at the limit, and counts one waiting for the user', async () => {
+    const { manager, tools, tabs } = setup(1);
+    await tools.start(request());
+    await manager.turnEnded(11, turn());
+    tabs[0].state = 'needs-answer';
+    await expect(tools.start(request({ cwd: '/other' }))).rejects.toThrow('the limit is 1');
+    tabs[0].state = 'needs-prompt';
+    await expect(tools.start(request({ cwd: '/other' }))).resolves.toBeDefined();
+  });
+});
+
+describe('the end of a turn', () => {
+  it('saves the answer before telling the main session', async () => {
+    const { manager, tools, calls, told, tabs } = setup();
+    await tools.start(request());
+    await manager.turnEnded(11, turn({ backgroundTasks: 2 }));
+    expect(calls.at(-1)).toBe('project_subagent_report');
+    expect(told).toHaveLength(1);
+    expect(told[0].text).toContain('All done');
+    expect(told[0].text).toContain('2 background task(s)');
+    expect(told[0].text).toContain('subagents/1-1.md');
+    expect(tabs[0].info.running).toBe(false);
+  });
+
+  it('keeps the answer when the main tab is closed, and tells it when saving fails', async () => {
+    const { manager, tools, calls, told, state } = setup();
+    await tools.start(request());
+    state.mainOpen = false;
+    await manager.turnEnded(11, turn());
+    expect(calls).toContain('project_subagent_report');
+    expect(told).toEqual([]);
+
+    state.mainOpen = true;
+    state.saveError = 'disk full';
+    manager.turnStarted(11);
+    await manager.turnEnded(11, turn());
+    expect(told[0].text).toContain('disk full');
+    expect(told[0].text).toContain('All done');
+  });
+
+  it('tells the end of the process once, and a turn the agent began by itself', async () => {
+    const { manager, tools, told } = setup();
+    await tools.start(request());
+    await manager.turnEnded(11, turn({ outcome: 'failed' }));
+    await manager.turnEnded(11, turn({ outcome: 'failed' }));
+    expect(told).toHaveLength(1);
+    await manager.turnEnded(11, turn({ text: 'background done' }));
+    expect(told).toHaveLength(2);
+  });
+
+  it('tells a stop by the user but not one the main session asked for', async () => {
+    const { manager, tools, told, calls } = setup();
+    await tools.start(request());
+    await manager.turnEnded(11, turn({ outcome: 'stopped' }));
+    expect(told[0].text).toContain('stopped by the user');
+
+    manager.turnStarted(11);
+    await tools.stop(`${PROJECT}/1`);
+    await manager.turnEnded(11, turn({ outcome: 'stopped' }));
+    expect(told).toHaveLength(1);
+    expect(calls.filter((c) => c === 'project_subagent_report')).toHaveLength(2);
+  });
+
+  it('frees one that is stopped before its turn began', async () => {
+    const { tools, tabs, state } = setup();
+    await tools.start(request());
+    state.turnGoing = false;
+    await tools.stop(`${PROJECT}/1`);
+    expect(tabs[0].info.running).toBe(false);
+  });
+
+  it('tells when the user closes a working tab, not an idle one', async () => {
+    const { manager, tools, told } = setup();
+    await tools.start(request());
+    await manager.tabClosed(11);
+    await manager.tabClosed(11);
+    expect(told).toHaveLength(1);
+    expect(told[0].text).toContain('closed the tab');
+  });
+});
+
+describe('sending, reading and listing', () => {
+  it('sends to the same conversation and says when the user has stopped it', async () => {
+    const { manager, tools, sent, tabs, state } = setup();
+    await tools.start(request());
+    await manager.turnEnded(11, turn());
+    await tools.send(`${PROJECT}/1`, 'More');
+    expect(sent.at(-1)).toMatchObject({ tabId: 11, text: expect.stringContaining('More') });
+    expect(tabs[0].info.running).toBe(true);
+
+    await manager.turnEnded(11, turn());
+    state.held = true;
+    expect(JSON.stringify(await tools.send(`${PROJECT}/1`, 'Again'))).toContain('The user stopped');
+    expect(tabs[0].info.running).toBe(false);
+  });
+
+  it('checks the working tree again before an idle one goes on', async () => {
+    const { manager, tools } = setup();
+    await tools.start(request());
+    await manager.turnEnded(11, turn());
+    await tools.start(request());
+    await expect(tools.send(`${PROJECT}/1`, 'More')).rejects.toThrow('already changing files');
+    // One that is working takes the message into its queue
+    await expect(tools.send(`${PROJECT}/2`, 'More')).resolves.toBeDefined();
+  });
+
+  it('refuses names it does not know and closed tabs', async () => {
+    const { tools } = setup();
+    await expect(tools.send('nothing', 'x')).rejects.toThrow('Unknown sub-agent');
+    await expect(tools.send(`${PROJECT}/9`, 'x')).rejects.toThrow('closed');
+  });
+
+  it('shows the live state next to what is on disk', async () => {
+    const { tools, tabs } = setup();
+    await tools.start(request());
+    expect(await tools.read(`${PROJECT}/1`)).toMatchObject({ state: 'working', report: 'saved', recentConversation: 'recent' });
+    tabs[0].state = 'needs-answer';
+    expect(await tools.list(PROJECT)).toMatchObject([{ subagent: `${PROJECT}/1`, state: expect.stringContaining('waiting for the user') }, { state: 'closed' }]);
+  });
+});
+
+describe('after a restart of the app', () => {
+  it('tells the main session, held, about the ones that were cut off', async () => {
+    const { manager, tools, tabs, told } = setup();
+    await tools.start(request());
+    await tools.start(request({ cwd: '/other' }));
+    tabs[1].info.running = false;
+    manager.tellInterrupted();
+    expect(told).toEqual([{ text: expect.stringContaining(`${PROJECT}/1`), hold: true }]);
+    expect(tabs[0].info.running).toBe(false);
+  });
+});
+
+describe('texts', () => {
+  const info: SubagentInfo = { id: 1, project: PROJECT, parent: MAIN, title: 'Fix', cwd: '/r', tree: '/r', readOnly: true, running: true };
+
+  it('cuts a long answer and points to the file', () => {
+    const text = reportMessage(info, turn({ text: 'a'.repeat(10_000) }), { path: '/f.md' });
+    expect(text.length).toBeLessThan(5_000);
+    expect(text).toContain('cut here');
+    expect(text).toContain('/f.md');
+  });
+
+  it('tells a read-only one not to change files', () => {
+    expect(firstPrompt(info, '/p', 'x')).toContain('read-only');
+    expect(firstPrompt({ ...info, readOnly: false }, '/p', 'x')).not.toContain('read-only');
+  });
+});

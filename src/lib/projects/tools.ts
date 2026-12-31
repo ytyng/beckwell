@@ -1,7 +1,8 @@
 // The app's tools for the main session of a project tab. The engine runs them inside the page (hostTools),
 // so the records are written by the app, which knows the session ID, not by the model
 import type { HostToolResult, HostToolSpec, HostTools } from '$ai-chat/types.ts';
-import type { ChatAgent } from '$lib/tab-spec';
+import { CHAT_AGENTS, isChatAgent, type ChatAgent } from '$lib/tab-spec';
+import type { SubagentTools } from './subagents';
 
 // Claude: the MCP server name (tools are mcp__beckwell_projects__<tool>). Codex: the tool namespace.
 // The start options allow this server without a permission prompt, so the name must not be one a user would give their own server
@@ -13,6 +14,8 @@ export type ProjectToolsContext = {
   invoke: (command: string, args: Record<string, unknown>) => Promise<unknown>;
   // The session calling the tool. null while its ID is not known
   session: () => SessionRef | null;
+  // Absent where sub-agents cannot be opened
+  subagents?: SubagentTools;
   now?: () => Date;
 };
 
@@ -52,6 +55,47 @@ const TOOLS: HostToolSpec[] = [
   },
 ];
 
+const SUBAGENT = text('The sub-agent name returned by start_subagent or list_subagents');
+
+const SUBAGENT_TOOLS: HostToolSpec[] = [
+  {
+    name: 'start_subagent',
+    description: 'Start another agent in its own tab for a part of the work, in the folder where that work is. Returns at once; its report arrives as a message when it ends its turn.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        project: text('The project name'),
+        agent: { type: 'string', enum: CHAT_AGENTS, description: 'claude: Claude Code, codex: Codex, opencode: OpenCode' },
+        title: text('A short title for its tab'),
+        prompt: text('The task. It knows nothing of this conversation, so give the goal, the background, what to check and what to report'),
+        cwd: text('The absolute path of the repository or folder to work in. The project folder when omitted'),
+        read_only: { type: 'boolean', description: 'The task changes no file (research, review). Several of these can work in the same repository' },
+      },
+      required: ['project', 'agent', 'title', 'prompt'],
+    },
+  },
+  {
+    name: 'send_to_subagent',
+    description: 'Send a further instruction to a sub-agent. It continues in the same conversation.',
+    inputSchema: { type: 'object', properties: { subagent: SUBAGENT, message: text('The instruction') }, required: ['subagent', 'message'] },
+  },
+  {
+    name: 'read_subagent',
+    description: 'Read the state of a sub-agent and the whole report of its last turn.',
+    inputSchema: { type: 'object', properties: { subagent: SUBAGENT }, required: ['subagent'] },
+  },
+  {
+    name: 'list_subagents',
+    description: 'List the sub-agents of a project and whether they are working, idle, waiting for the user, or closed.',
+    inputSchema: { type: 'object', properties: { project: text('The project name') }, required: ['project'] },
+  },
+  {
+    name: 'stop_subagent',
+    description: 'Stop the current turn of a sub-agent. Its tab and conversation stay.',
+    inputSchema: { type: 'object', properties: { subagent: SUBAGENT }, required: ['subagent'] },
+  },
+];
+
 /** Local time with its offset, e.g. 2026-12-31T09:05:00+09:00 (the folder name uses the local date) */
 export function localIsoTime(date: Date): string {
   const pad = (value: number) => String(Math.trunc(value)).padStart(2, '0');
@@ -71,10 +115,11 @@ function required(args: Record<string, unknown>, name: string): string {
 export function createProjectTools(context: ProjectToolsContext): HostTools {
   const now = () => localIsoTime(context.now?.() ?? new Date());
   const json = (value: unknown): HostToolResult => ({ content: [{ type: 'text', text: JSON.stringify(value, null, 2) }] });
+  const { subagents } = context;
   return {
     name: PROJECT_TOOL_SERVER,
-    description: 'Tools of the Beckwell app for keeping records of projects',
-    tools: TOOLS,
+    description: 'Tools of the Beckwell app for keeping records of projects and handing work to sub-agents',
+    tools: context.subagents ? [...TOOLS, ...SUBAGENT_TOOLS] : TOOLS,
     async call(tool, args) {
       switch (tool) {
         case 'search_projects':
@@ -101,9 +146,35 @@ export function createProjectTools(context: ProjectToolsContext): HostTools {
               now: now(),
             }),
           );
-        default:
-          throw new Error(`Unknown tool: ${tool}`);
+        case 'start_subagent': {
+          if (!subagents) break;
+          const agent = args.agent;
+          if (!isChatAgent(agent)) throw new Error(`agent must be one of ${CHAT_AGENTS.join(', ')}`);
+          return json(
+            await subagents.start({
+              project: required(args, 'project'),
+              agent,
+              title: required(args, 'title'),
+              prompt: required(args, 'prompt'),
+              cwd: args.cwd === undefined || args.cwd === null ? null : required(args, 'cwd'),
+              readOnly: args.read_only === true,
+            }),
+          );
+        }
+        case 'send_to_subagent':
+          if (!subagents) break;
+          return json(await subagents.send(required(args, 'subagent'), required(args, 'message')));
+        case 'read_subagent':
+          if (!subagents) break;
+          return json(await subagents.read(required(args, 'subagent')));
+        case 'list_subagents':
+          if (!subagents) break;
+          return json(await subagents.list(required(args, 'project')));
+        case 'stop_subagent':
+          if (!subagents) break;
+          return json(await subagents.stop(required(args, 'subagent')));
       }
+      throw new Error(`Unknown tool: ${tool}`);
     },
   };
 }

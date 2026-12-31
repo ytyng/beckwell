@@ -312,6 +312,10 @@ A project tab is for asking without first choosing a repository or folder. On th
 - The agent runs in the projects folder (`~/beckwell-projects`, or `projects.dir`). For work worth keeping, it creates `<YYYYMMDD>-<topic>/` there and keeps a summary of the conversation in `PROJECT.md`. Small questions are just answered
 - `beckwell.json` in the same folder is written by the app: the machine, the start date, the status and the sessions the work was done in
 - Ask "have we done this before?" and the agent searches the records of past projects
+- For a large part of the work, or one that belongs in a repository, the agent starts sub-agents (Claude, Codex or OpenCode; local only). Each one is an ordinary chat tab in the right folder: watch it, answer its permission requests, or write to it. The bar at the top of the project tab lists them
+- When a sub-agent ends its turn, its answer is saved in `subagents/` in the project folder and sent to the project tab. If you have stopped the project tab, it waits in the queue until you press Resume
+- Up to 4 sub-agents work at a time (`projects.maxSubagents`), and two of them cannot change files in the same git working tree at once. Sub-agents use your own permission settings. A read-only one cannot write at all in Codex; in Claude the edit tools are off, but a shell command can still write if your rules allow it; OpenCode is only told not to
+- Quitting Beckwell cuts off the sub-agents that are working. On the next launch their tabs reopen, and the project tab shows a held message about each
 - If you edit `PROJECT.md` yourself, the agent has to carry your edits over before it can replace the file
 - `AGENTS.md` and `CLAUDE.md` in the projects folder explain the layout to agents opened there outside Beckwell. They are created once and never overwritten
 - OpenCode and targets other than local cannot be used. A session that was not started in a project tab does not get the tools in Codex when it is continued in one
@@ -525,6 +529,7 @@ tabSummary:
   - `finished`: the reply ended (default `true`)
 - `projects`: project tabs (optional). See "Project tab"
   - `dir`: the folder for the records (default `~/beckwell-projects`). An absolute path or one starting with `~/`. Existing records are not moved when it is changed
+  - `maxSubagents`: how many sub-agents may work at the same time (default 4, 1 to 16)
 - `panes`: split panes (optional). See "Split panes"
   - `columnBreakpoints`: add a column each time the width goes past one of these (default `[1100]`). Up to 3 ascending whole numbers greater than 0. `[]` never splits side by side
   - `rowBreakpoints`: add a row each time the height goes past one of these (default `[]`). The same rules as `columnBreakpoints`

@@ -1,0 +1,193 @@
+// @vitest-environment jsdom
+import { flushSync, mount, unmount } from 'svelte';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import Page from '../../routes/+page.svelte';
+
+// From the main session's tool call to the sub-agent's tab and the report back, through the page, with Tauri's IPC and ACE mocked
+
+const ipc = vi.hoisted(() => ({
+  listeners: new Map<string, Set<(event: { payload: unknown }) => void>>(),
+  calls: [] as { cmd: string; args: any }[],
+  state: null as string | null,
+}));
+
+vi.mock('@tauri-apps/api/core', () => ({
+  async invoke(cmd: string, args?: any) {
+    ipc.calls.push({ cmd, args });
+    switch (cmd) {
+      case 'reset_shells':
+        return { nextTabId: 1, generation: 1 };
+      case 'agent_reset':
+        return { highestId: 0, generation: 1 };
+      case 'get_targets':
+        return { targets: [{ name: 'local', kind: 'local', agents: ['claude', 'codex', 'opencode'], skipPermissions: false }], error: null };
+      case 'get_startup_settings':
+        return { tab: null, restoreTabs: true };
+      case 'tab_state_load':
+        return ipc.state;
+      case 'take_cli_requests':
+        return [];
+      case 'session_summaries_load':
+        return {};
+      case 'projects_prepare':
+        return '/projects';
+      case 'project_workplace':
+        return { cwd: args.cwd ?? '/projects/20261231-x', tree: args.cwd ?? '/projects/20261231-x', maxSubagents: 4 };
+      case 'project_subagent_add':
+        return { id: 1, title: args.subagent.title };
+      case 'project_subagent_report':
+        return '/projects/20261231-x/subagents/1-1.md';
+      case 'agent_start':
+        return { cwd: args.cwd };
+      case 'claude_sessions':
+        return '';
+      default:
+        return null;
+    }
+  },
+}));
+vi.mock('@tauri-apps/api/event', () => ({
+  async listen(name: string, fn: (event: { payload: unknown }) => void) {
+    const subscribers = ipc.listeners.get(name) ?? new Set();
+    ipc.listeners.set(name, subscribers.add(fn));
+    return () => subscribers.delete(fn);
+  },
+}));
+vi.mock('@tauri-apps/api/window', () => ({
+  getCurrentWindow: () => ({
+    isFocused: async () => true,
+    onDragDropEvent: async () => () => {},
+  }),
+}));
+vi.mock('$lib/show-window', () => ({ showWindowAfterFirstPaint: () => {} }));
+vi.mock('$lib/terminal-session', () => ({ TERMINAL_BG_COLOR: '#141414', TerminalSession: class {} }));
+vi.mock('ace-builds', () => {
+  const noop = () => {};
+  const session = { setMode: noop, setUseWrapMode: noop, on: noop, destroy: noop, getValue: () => '' };
+  return {
+    createEditSession: () => session,
+    edit: () => ({
+      session, getSession: () => session, getValue: () => '', setReadOnly: noop, setTheme: noop, setKeyboardHandler: noop,
+      setOptions: noop, setSession: noop, setValue: noop, focus: () => undefined, destroy: noop,
+      renderer: { setScrollMargin: noop }, commands: { addCommand: noop },
+    }),
+  };
+});
+vi.mock('ace-builds/src-noconflict/mode-markdown', () => ({}));
+vi.mock('ace-builds/src-noconflict/theme-monokai', () => ({}));
+vi.mock('ace-builds/src-noconflict/keybinding-vscode', () => ({}));
+vi.mock('ace-builds/src-noconflict/ext-language_tools', () => ({}));
+
+let target: HTMLDivElement;
+let page: Record<string, unknown> | undefined;
+
+beforeEach(() => {
+  target = document.createElement('div');
+  document.body.append(target);
+  HTMLElement.prototype.scrollTo = () => {};
+  globalThis.ResizeObserver = class {
+    observe() {}
+    unobserve() {}
+    disconnect() {}
+  } as unknown as typeof ResizeObserver;
+  ipc.calls = [];
+});
+
+afterEach(async () => {
+  if (page) await unmount(page);
+  page = undefined;
+  target.remove();
+  ipc.listeners.clear();
+  localStorage.clear();
+});
+
+const starts = () => ipc.calls.filter((c) => c.cmd === 'agent_start').map((c) => c.args);
+const writes = (id: number) => ipc.calls.filter((c) => c.cmd === 'agent_write' && c.args.id === id).map((c) => JSON.parse(c.args.line));
+const users = (id: number) => writes(id).filter((m) => m.type === 'user').map((m) => JSON.stringify(m));
+
+function emit(name: string, payload: unknown) {
+  for (const listener of ipc.listeners.get(name) ?? []) listener({ payload });
+  flushSync();
+}
+const output = (id: number, message: unknown) => emit('agent_event', { id, line: JSON.stringify(message) });
+const result = (text: string) => ({ type: 'result', subtype: 'success', num_turns: 1, duration_ms: 1, result: text });
+
+const mainTab = { kind: 'chat', target: 'local', agent: 'claude', project: true, draftId: 'd-main' };
+const subInfo = { id: 1, project: '20261231-x', parent: 'd-main', title: 'Fix it', cwd: '/repo', tree: '/repo', readOnly: false, running: true };
+
+async function openPage(tabs: unknown[]) {
+  ipc.state = JSON.stringify({ version: 1, active: 0, tabs });
+  page = mount(Page, { target });
+  await vi.waitFor(() => expect(starts()).toHaveLength(tabs.length));
+  await vi.waitFor(() => expect(writes(1).length).toBeGreaterThan(0));
+  output(1, { type: 'system', subtype: 'init', session_id: 's-main', model: 'm', tools: [] });
+}
+
+function callTool(name: string, args: unknown) {
+  const message = { jsonrpc: '2.0', id: 5, method: 'tools/call', params: { name, arguments: args } };
+  output(1, { type: 'control_request', request_id: `r-${name}`, request: { subtype: 'mcp_message', server_name: 'beckwell_projects', message } });
+}
+
+async function startSubagent() {
+  await openPage([mainTab]);
+  callTool('start_subagent', { project: '20261231-x', agent: 'claude', title: 'Fix it', prompt: 'Fix the bug', cwd: '/repo' });
+  await vi.waitFor(() => expect(starts()).toHaveLength(2));
+  await vi.waitFor(() => expect(writes(2).length).toBeGreaterThan(0));
+  output(2, { type: 'system', subtype: 'init', session_id: 's-sub', model: 'm', tools: [] });
+  await vi.waitFor(() => expect(users(2)).toHaveLength(1));
+}
+
+const frontTab = () => target.querySelector('[data-annotate="subagent-bar"]')?.closest<HTMLElement>('[style*="visibility"]')?.style.visibility;
+
+describe('sub-agents through the page', () => {
+  it('opens behind the main tab without the tools, and its answer goes back to the main session', async () => {
+    await startSubagent();
+    expect(starts()[1]).toMatchObject({ cwd: '/repo', agent: 'claude', project: null, readOnly: false });
+    expect(users(2)[0]).toContain('Fix the bug');
+    expect(frontTab()).toBe('visible');
+    expect(target.querySelector('[data-annotate="subagent-bar"]')!.textContent).toContain('working');
+
+    output(2, result('Fixed in a.ts'));
+
+    await vi.waitFor(() => expect(users(1)).toHaveLength(1));
+    expect(users(1)[0]).toContain('Fixed in a.ts');
+    const report = ipc.calls.find((c) => c.cmd === 'project_subagent_report')!;
+    expect(report.args).toMatchObject({ project: '20261231-x', id: 1, report: { outcome: 'finished', text: 'Fixed in a.ts', sessionId: 's-sub' } });
+  });
+
+  it('keeps the report waiting while the user has stopped the main session', async () => {
+    await startSubagent();
+    // The main session gets a first report and is stopped while it answers
+    output(2, result('First'));
+    await vi.waitFor(() => expect(users(1)).toHaveLength(1));
+    target.querySelector<HTMLButtonElement>('button[aria-label="Stop"]')!.click();
+    await vi.waitFor(() => expect(JSON.stringify(writes(1).at(-1))).toContain('interrupt'));
+    output(1, { type: 'result', subtype: 'error_during_execution', is_error: true });
+
+    output(2, result('Second'));
+
+    await vi.waitFor(() => expect(target.querySelector('[data-annotate="message-queue"]')?.textContent).toContain('held'));
+    expect(users(1)).toHaveLength(1);
+    target.querySelector<HTMLButtonElement>('button[aria-label="Resume"]')!.click();
+    await vi.waitFor(() => expect(users(1)).toHaveLength(2));
+    expect(users(1)[1]).toContain('Second');
+  });
+
+  it('tells the main session when the process of a sub-agent ends in the middle of a turn', async () => {
+    await startSubagent();
+    emit('agent_exit', { id: 2, code: 1 });
+    await vi.waitFor(() => expect(users(1)).toHaveLength(1));
+    expect(users(1)[0]).toContain('ended without completing its turn');
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(ipc.calls.filter((c) => c.cmd === 'project_subagent_report')).toHaveLength(1);
+  });
+
+  it('reopens the link after a restart and does not go on by itself', async () => {
+    await openPage([mainTab, { kind: 'chat', target: 'local', agent: 'claude', cwd: '/repo', resume: 's-sub', draftId: 'd-sub', userTitle: 'Fix it', subagent: subInfo }]);
+    await vi.waitFor(() => expect(target.querySelector('[data-annotate="message-queue"]')?.textContent).toContain('held'));
+    expect(target.querySelector<HTMLTextAreaElement>('[data-annotate="message-queue"] textarea')!.value).toContain('was cut off');
+    expect(target.querySelector('[data-annotate="subagent-bar"]')!.textContent).toContain('Fix it');
+    expect(target.querySelector('[data-annotate="subagent-badge"]')).not.toBeNull();
+    expect(users(1)).toEqual([]);
+  });
+});

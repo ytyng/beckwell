@@ -98,6 +98,7 @@ export interface FormValues {
   notifyWaiting: Toggle;
   notifyFinished: Toggle;
   projectsDir: string;
+  maxSubagents: string;
   apiKeyMode: 'op' | 'direct';
   apiKeyInput: string;
   removeApiKey: boolean;
@@ -196,6 +197,7 @@ export function initialValues(view: SettingsView): FormValues {
     notifyWaiting: toggle(notifications.waiting),
     notifyFinished: toggle(notifications.finished),
     projectsDir: str(obj(v.projects).dir),
+    maxSubagents: typeof obj(v.projects).maxSubagents === 'number' ? String(obj(v.projects).maxSubagents) : '',
     // People who keep the key in the file are shown that state; everyone else is pointed to 1Password first
     apiKeyMode: apiKeySet ? 'direct' : 'op',
     apiKeyInput: '',
@@ -287,6 +289,12 @@ export function validate(values: FormValues, initial: FormValues, overridden: st
     // C:\\ and the like are absolute on Windows. The backend checks it again for the platform it runs on
     projectsDir === '' || /^(\/|~\/|[A-Za-z]:[\\/])/.test(projectsDir) ? null : 'Use an absolute path or one starting with ~/',
   );
+  const maxSubagents = values.maxSubagents.trim();
+  add(
+    'projects.maxSubagents',
+    maxSubagents !== initial.maxSubagents.trim(),
+    maxSubagents === '' || (/^\d+$/.test(maxSubagents) && Number(maxSubagents) >= 1 && Number(maxSubagents) <= 16) ? null : 'Enter a number from 1 to 16',
+  );
   const interval = values.summaryInterval.trim();
   add(
     'tabSummary.intervalSeconds',
@@ -335,6 +343,10 @@ export function buildChanges(values: FormValues, initial: FormValues, overridden
     text('tabSummary.model', values.summaryModel, initial.summaryModel),
     text('tabSummary.command', values.summaryCommand, initial.summaryCommand),
   ];
+  const maxSubagents = values.maxSubagents.trim();
+  if (maxSubagents !== initial.maxSubagents.trim()) {
+    changes.push(maxSubagents === '' ? { key: 'projects.maxSubagents', op: 'unset' } : { key: 'projects.maxSubagents', op: 'set', value: Number(maxSubagents) });
+  }
   const interval = values.summaryInterval.trim();
   if (interval !== initial.summaryInterval.trim()) {
     changes.push(

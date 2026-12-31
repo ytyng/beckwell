@@ -7,6 +7,16 @@
 // The page (+page.svelte) depends on Tauri and cannot be mounted in vitest, so this file depends on neither Tauri nor the DOM
 
 import { agentChoices, isAgent, isChatAgent, LOCAL_TARGET, projectAvailable, type Agent, type ChatAgent, type TargetInfo } from './tab-spec';
+import type { SubagentInfo } from './projects/subagents';
+
+function parseSubagent(value: unknown): SubagentInfo | undefined {
+  if (!value || typeof value !== 'object') return undefined;
+  const { id, project, parent, title, cwd, tree, readOnly, running } = value as Record<string, unknown>;
+  if (typeof id !== 'number' || typeof project !== 'string' || typeof parent !== 'string' || typeof title !== 'string') return undefined;
+  if (typeof cwd !== 'string' || typeof tree !== 'string') return undefined;
+  // When unsure, keep it read-only
+  return { id, project, parent, title, cwd, tree, readOnly: readOnly !== false, running: running === true };
+}
 
 export const TAB_STATE_VERSION = 1;
 
@@ -36,6 +46,8 @@ export type SavedChatTab = {
   attach?: string;
   // The main session of a project tab
   project?: boolean;
+  // A sub-agent of a project tab
+  subagent?: SubagentInfo;
   model?: string;
   draft?: string;
   // A per-tab ID used to pair with open in the draft record (chat/drafts.ts)
@@ -99,6 +111,7 @@ function parseTab(value: unknown): SavedTab | null {
       askPermissions: tab.askPermissions === true ? true : undefined,
       attach: optionalString(tab.attach),
       project: tab.project === true ? true : undefined,
+      subagent: parseSubagent(tab.subagent),
       model: optionalString(tab.model),
       draft: optionalString(tab.draft),
       draftId: optionalString(tab.draftId),

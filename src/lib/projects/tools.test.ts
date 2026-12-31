@@ -54,6 +54,18 @@ describe('createProjectTools', () => {
     expect(calls).toEqual([]);
   });
 
+  it('hands sub-agent calls over only where sub-agents exist', async () => {
+    const { tools } = setup();
+    await expect(tools.call('start_subagent', {})).rejects.toThrow('Unknown tool');
+    const started: unknown[] = [];
+    const done = async (...args: unknown[]) => void started.push(args);
+    const withSubagents = createProjectTools({ invoke: async () => null, session: () => null, subagents: { start: done, send: done, read: done, list: done, stop: done } });
+    await withSubagents.call('start_subagent', { project: 'p', agent: 'codex', title: 't', prompt: 'x' });
+    expect(started).toEqual([[{ project: 'p', agent: 'codex', title: 't', prompt: 'x', cwd: null, readOnly: false }]]);
+    await expect(withSubagents.call('start_subagent', { project: 'p', agent: 'shell', title: 't', prompt: 'x' })).rejects.toThrow('agent must be one of');
+    expect(withSubagents.tools.length).toBeGreaterThan(tools.tools.length);
+  });
+
   it('describes every tool it can run', async () => {
     const { tools } = setup();
     for (const tool of tools.tools) {

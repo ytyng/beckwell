@@ -20,6 +20,7 @@ describe('parseSavedState', () => {
         { kind: 'terminal', target: 'local', agent: 'shell', cwd: '/Users/me', draft: 'ls', autoTitle: 'Build', userTitle: 'Builds', summary: 'Building', userSummary: 'Given too', side: { cwd: null } },
         { kind: 'chat', target: 'amedeo', agent: 'opencode', resume: 'ses_1', model: 'openai/gpt-5' },
         { kind: 'chat', target: 'local', agent: 'codex', resume: 't-1', project: true },
+        { kind: 'chat', target: 'local', agent: 'codex', draftId: 'd-2', subagent: { id: 1, project: '20261231-x', parent: 'd-1', title: 'Fix', cwd: '/r', tree: '/r', readOnly: false, running: true } },
       ],
     };
 
