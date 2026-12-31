@@ -424,6 +424,7 @@
     },
     chat: chatHandle,
     mainChat: (parent) => chatHandle(mainTabId(parent)),
+    asksPermissions: (parent) => tabs.find((t) => t.id === mainTabId(parent))?.askPermissions ?? false,
     mainSession: (parent) => chatTabs[mainTabId(parent)]?.sessionKey() ?? null,
   });
 

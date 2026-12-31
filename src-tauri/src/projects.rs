@@ -736,6 +736,8 @@ pub struct Workplace {
     confirm: ConfirmPolicy,
     // Whether the user has allowed this project to use cwd (for changing files, unless read-only)
     allowed: bool,
+    // The target starts agents without permission prompts (told on the card)
+    skip_permissions: bool,
 }
 
 // Whether a is b, whatever the paths look like (macOS shows the same folders under /System/Volumes/Data too)
@@ -1144,7 +1146,7 @@ pub async fn project_workplace(target: Option<String>, project: String, cwd: Opt
         let place = find_place(&target, &config, &project, cwd.as_deref())?;
         let request = Request { target: &target.name, session: session.as_deref().unwrap_or_default(), project: &place.owner, cwd: &place.cwd, write: !read_only };
         let allowed = config.confirm_subagents != ConfirmPolicy::Never && Approvals::open(Some(&config.root()))?.allows(request);
-        Ok(Workplace { tree: place.tree, max_subagents: place.max_subagents, confirm: config.confirm_subagents, allowed, cwd: place.cwd })
+        Ok(Workplace { tree: place.tree, max_subagents: place.max_subagents, confirm: config.confirm_subagents, allowed, skip_permissions: target.skip_permissions, cwd: place.cwd })
     })
     .await
     .map_err(|e| e.to_string())?

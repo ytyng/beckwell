@@ -1,7 +1,7 @@
 // Sub-agents of a project tab: ordinary chat tabs that the main session starts and hears back from.
 // This decides whether one may start and what is told to whom. The page gives it the tabs (SubagentPort),
 // so it depends on neither Tauri nor the DOM
-import type { ChatAgent } from '$lib/tab-spec';
+import { SKIP_PERMISSIONS_AGENTS, type ChatAgent } from '$lib/tab-spec';
 import type { AgentState } from '$lib/chat/waiting';
 import { localIsoTime } from './tools';
 
@@ -57,6 +57,8 @@ export type PendingApproval = {
   readOnly: boolean;
   // Whether read-only is enforced. In Claude only the edit tools are off, so it is asked about, and remembered, as one that can change files
   enforced: boolean;
+  // It will run commands and change files without any permission prompt (skipPermissions of the target)
+  unasked: boolean;
   // What the main session wrote
   prompt: string;
   // Whether allowing it also allows this folder from now on (only not with the policy "always")
@@ -72,6 +74,8 @@ export type SubagentPort = {
   mainChat(parent: string): ChatHandle | undefined;
   // The ID of the session in the main tab. null before its first message
   mainSession(parent: string): string | null;
+  // Whether the main tab asks for permissions even on a target that skips them (--ask-permissions). Its sub-agents do the same
+  asksPermissions(parent: string): boolean;
   // The list of what the user is asked has changed
   showApprovals(approvals: PendingApproval[]): void;
   // Keeps the reports that could not be saved, for the next run of the app
@@ -96,7 +100,7 @@ const REPORT_CHARS = 4000;
 // Enough for one plan. More would only bury the user in cards
 const MAX_PENDING = 8;
 
-type Workplace = { cwd: string; tree: string; maxSubagents: number; confirm: 'new-folder' | 'always' | 'never'; allowed: boolean };
+type Workplace = { cwd: string; tree: string; maxSubagents: number; confirm: 'new-folder' | 'always' | 'never'; allowed: boolean; skipPermissions?: boolean };
 type SubagentRecord = { id: number; agent: string; title: string; cwd: string; readOnly: boolean; outcome: string | null; turns: number };
 
 // Codex is held to read-only by its sandbox. Claude's edit tools are off, but Bash can write if the user's rules allow it
@@ -196,6 +200,11 @@ export class SubagentManager {
     return this.port.invoke('project_workplace', { session, target, project, cwd, agent, readOnly: isEnforced(agent, readOnly) }) as Promise<Workplace>;
   }
 
+  // The same rule as agent_start: read-only takes skipPermissions away, and OpenCode follows its own settings
+  #isUnasked(place: Workplace, parent: string, agent: ChatAgent, readOnly: boolean): boolean {
+    return Boolean(place.skipPermissions) && !readOnly && SKIP_PERMISSIONS_AGENTS.includes(agent) && !this.port.asksPermissions(parent);
+  }
+
   #showApprovals() {
     this.port.showApprovals(this.#approvals.map(({ run: _, ...approval }) => approval));
   }
@@ -274,7 +283,7 @@ export class SubagentManager {
     const place = await this.#workplace(session, target, project, request.cwd, agent, readOnly);
     this.#checkLimits({ target, tree: place.tree, readOnly }, place.maxSubagents);
     if (place.confirm !== 'never' && (place.confirm === 'always' || !place.allowed)) {
-      return this.#ask({ session, target, parent, action: 'start', agent, title, project, cwd: place.cwd, readOnly, enforced: isEnforced(agent, readOnly), prompt: request.prompt, remember: place.confirm === 'new-folder' }, async () => {
+      return this.#ask({ session, target, parent, action: 'start', agent, title, project, cwd: place.cwd, readOnly, enforced: isEnforced(agent, readOnly), unasked: this.#isUnasked(place, parent, agent, readOnly), prompt: request.prompt, remember: place.confirm === 'new-folder' }, async () => {
         this.#checkLimits({ target, tree: place.tree, readOnly }, place.maxSubagents);
         await this.#launch(session, parent, target, request, place);
       });
@@ -316,7 +325,7 @@ export class SubagentManager {
     const known = `${session}\n${target}\n${subagentName(info)}`;
     if (!answered && place.confirm !== 'never' && !place.allowed && !this.#allowed.has(known)) {
       const { title, project, cwd, readOnly } = info;
-      return this.#ask({ session, target, parent, action: 'send', agent: tab.agent, title, project, cwd, readOnly, enforced: isEnforced(tab.agent, readOnly), prompt: message, remember: place.confirm === 'new-folder' }, async () => {
+      return this.#ask({ session, target, parent, action: 'send', agent: tab.agent, title, project, cwd, readOnly, enforced: isEnforced(tab.agent, readOnly), unasked: this.#isUnasked(place, parent, tab.agent, readOnly), prompt: message, remember: place.confirm === 'new-folder' }, async () => {
         this.#allowed.add(known);
         await this.#send(parent, target, name, message, true);
       });

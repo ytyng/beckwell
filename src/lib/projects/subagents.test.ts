@@ -13,11 +13,11 @@ function setup(max = 4) {
   const allowed = new Set<string>();
   const reports: any[] = [];
   const kept: UnsavedReport[][] = [];
-  const state = { session: 's-1' as string | null, confirm: 'never' as 'never' | 'always' | 'new-folder', movedTo: null as string | null, held: false, turnGoing: true, mainOpen: true, saveError: null as string | null };
+  const state = { skip: false, asks: false, session: 's-1' as string | null, confirm: 'never' as 'never' | 'always' | 'new-folder', movedTo: null as string | null, held: false, turnGoing: true, mainOpen: true, saveError: null as string | null };
   const manager = new SubagentManager({
     async invoke(command, args: any) {
       calls.push(command);
-      if (command === 'project_workplace') return { cwd: state.movedTo ?? args.cwd ?? `/p/${PROJECT}`, confirm: state.confirm, allowed: [args.readOnly, false].some((readOnly) => allowed.has(`${args.session} ${args.project} ${args.cwd} ${readOnly}`)), tree: args.cwd?.split('/src')[0] ?? `/p/${PROJECT}`, maxSubagents: max };
+      if (command === 'project_workplace') return { cwd: state.movedTo ?? args.cwd ?? `/p/${PROJECT}`, confirm: state.confirm, skipPermissions: state.skip, allowed: [args.readOnly, false].some((readOnly) => allowed.has(`${args.session} ${args.project} ${args.cwd} ${readOnly}`)), tree: args.cwd?.split('/src')[0] ?? `/p/${PROJECT}`, maxSubagents: max };
       if (command === 'project_subagent_report') reports.push(args);
       if (command === 'project_folder_allow') allowed.add(`${args.session} ${args.project} ${args.cwd} ${args.readOnly}`);
       if (command === 'project_subagent_add') return { id: tabs.length + 1, title: args.subagent.title };
@@ -44,6 +44,7 @@ function setup(max = 4) {
         : undefined,
     showApprovals: (next) => approvals.splice(0, approvals.length, ...next),
     mainSession: () => state.session,
+    asksPermissions: () => state.asks,
     keepUnsaved: (list) => kept.push(list),
     now: () => new Date(2026, 11, 31),
   });
@@ -184,6 +185,18 @@ describe('asking the user first', () => {
     expect(tabs).toEqual([]);
     expect(allowed.size).toBe(0);
     expect(told[0].text).toContain('another session');
+  });
+
+  it('says on the card when nothing will be asked any more', async () => {
+    const { tools, approvals, state } = setup();
+    state.confirm = 'new-folder';
+    state.skip = true;
+    await tools.start(request());
+    await tools.start(request({ readOnly: true }));
+    await tools.start(request({ agent: 'opencode' }));
+    state.asks = true;
+    await tools.start(request({ prompt: 'From a tab that asks' }));
+    expect(approvals.map((a) => a.unasked)).toEqual([true, false, false, false]);
   });
 
   it('drops the request when the main tab closes', async () => {

@@ -20,7 +20,11 @@
         ({approval.enforced ? 'read-only' : approval.readOnly ? 'told to change nothing, but its shell commands can if your permission settings allow it' : 'can change files'})
       </div>
       <div class="mt-1 text-[#999]">
-        It follows your own permission settings, not the ones of this tab.
+        {#if approval.unasked}
+          <span class="font-semibold text-red-300" data-annotate="approval-unasked">{approval.target} skips permission prompts (skipPermissions): it will run commands and change files there without asking you again.</span>
+        {:else}
+          It follows your own permission settings, not the ones of this tab.
+        {/if}
         {approval.remember ? `Allowing it also lets this session use this folder for project ${approval.project}${approval.enforced ? ' read-only' : ''} later without asking.` : ''}
       </div>
     </div>

@@ -34,7 +34,7 @@ vi.mock('@tauri-apps/api/core', () => ({
       case 'projects_prepare':
         return '/projects';
       case 'project_workplace':
-        return { cwd: args.cwd ?? '/projects/20261231-x', tree: args.cwd ?? '/projects/20261231-x', maxSubagents: 4, confirm: 'new-folder', allowed: ipc.allowed };
+        return { cwd: args.cwd ?? '/projects/20261231-x', tree: args.cwd ?? '/projects/20261231-x', maxSubagents: 4, confirm: 'new-folder', allowed: ipc.allowed, skipPermissions: args.target === 'server' };
       case 'project_subagent_add':
         return { id: 1, title: args.subagent.title };
       case 'project_subagent_report':
@@ -177,6 +177,13 @@ describe('sub-agents through the page', () => {
     expect(ipc.calls.find((c) => c.cmd === 'project_folder_allow')!.args).toEqual({ session: 's-main', target: 'local', project: '20261231-x', cwd: '/repo', readOnly: false });
     expect(target.querySelector('[data-annotate="subagent-approval"]')).toBeNull();
     expect(target.querySelector('[data-tab-id]')!.textContent).not.toContain('!');
+  });
+
+  it('warns on the card about a target that skips permission prompts', async () => {
+    ipc.allowed = false;
+    await openPage([{ ...mainTab, target: 'server' }]);
+    callTool('start_subagent', { project: '20261231-x', agent: 'claude', title: 'Fix it', prompt: 'x', cwd: '/repo' });
+    await vi.waitFor(() => (flushSync(), expect(target.querySelector('[data-annotate="approval-unasked"]')?.textContent).toContain('server skips permission prompts')));
   });
 
   it('does not start the thread of a read-only Codex while an MCP server offers tools', async () => {
