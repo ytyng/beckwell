@@ -1852,7 +1852,7 @@
           {@const diff = editDiff(item.name, item.input)}
           <details class="rounded border border-[#3a3a3a] bg-[#1a1a1a] text-xs">
             <summary class="flex items-start gap-2 px-3 py-1.5 cursor-pointer select-none">
-              <span class="shrink-0 font-semibold text-[#e0b36a]">{item.name}</span>
+              <span class="shrink-0 max-w-[60%] wrap-anywhere font-semibold text-[#e0b36a]">{item.name}</span>
               <!-- Wrap up to 3 lines if it does not fit on 1 line, and truncate only what goes beyond that -->
               <span class="min-w-0 line-clamp-3 wrap-anywhere font-mono text-[#aaa]">{summarizeInput(item.name, item.input, diff)}</span>
               {#if diff}<DiffCounts files={diff} />{/if}
@@ -1911,7 +1911,7 @@
             {item.summary}{#if item.at !== null && itemIndex === lastResultIndex}<span data-find-ignore title={new Date(item.at).toLocaleString()}>{' · '}{formatElapsed(item.at, now)}</span>{/if}
           </div>
         {:else if item.kind === 'note'}
-          <div class="text-xs font-mono {item.level === 'error' ? 'text-red-400' : 'text-[#777]'}">{item.text}</div>
+          <div class="text-xs font-mono wrap-anywhere {item.level === 'error' ? 'text-red-400' : 'text-[#777]'}">{item.text}</div>
         {:else if item.kind === 'command'}
           <div class="rounded border border-[#3a3a3a] bg-[#1b1b1b] px-3 py-2 text-xs" data-annotate="command-result">
             <div class="font-mono text-[#9ab]">{item.command}{item.output === null ? ' …' : ''}</div>

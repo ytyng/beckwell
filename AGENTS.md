@@ -202,7 +202,7 @@ A chat tab with `project` (`TabSpec.project`, `TabInfo.project`, saved in `tabs.
 - The index (`Index`, `projects.indexDir`) is a one-way copy: `<indexDir>/<machine>/<project>.md`, YAML header and summary. It is written after each create / update, and `catch_up` (each start of a project tab) writes the missing and the changed ones. A failure is returned as `indexError` and does not fail the tool. The folder above `indexDir` is not created (with iCloud Drive off, that would leave a folder nothing syncs). Search reads the other machines' files on a thread with a time limit, because reading a file iCloud has evicted waits for the download; what could not be read is told in `incomplete`
 - The file explorer (`projects/FileExplorer.svelte`) shows only what is inside a project, without following symlinks (`explorer_path`). Files are made by agents, and the WebView can call the app's commands, so nothing is ever shown as a web page: HTML is text, SVG goes through `<img>`, and the MIME type of a blob is set by us. "Open" passes only document types to the default app (`OPENABLE`); programs and scripts can only be revealed, and so can a file that has an execute bit or names its own app in an extended attribute. The WebView may go nowhere but the app and blobs (`is_app_url`), so a link in a PDF cannot replace the app's page
 - `projects/xlsx.ts` is our own small reader instead of a library: a preview needs only the values, and the file is parsed inside the WebView, not in the app's process. The size of each unpacked part is limited
-- PDFs use the WebView's own viewer in an `<iframe>` with a blob URL. **Not checked on a real machine**
+- PDFs use the WebView's own viewer in an `<iframe>` with a blob URL
 - The machine name is macOS's `LocalHostName`, since the host name can change with the network
 - Sub-agents (`projects/subagents.ts`, `SubagentManager`) are chat tabs with `TabInfo.subagent` (`SubagentInfo`, saved in `tabs.json`). `parent` is the main tab's `draftId`, because tab IDs start over on each launch. They get no app tools (no nesting), and their context is in the first message (`firstPrompt`), which every agent takes
 - `ChatTab` tells the end of a turn with `onTurnEnd`, once: by the `result` item, or by `busy` dropping without one. A `result` without a turn from us is one Claude began by itself after a background task; it is reported too. When the agent could not start at all, the page tells it (`setTabAgentState`)
@@ -219,7 +219,7 @@ A chat tab with `project` (`TabSpec.project`, `TabInfo.project`, saved in `tabs.
 - Reports that could not be saved (`UnsavedReport`) are kept in localStorage and tried again every minute and when an agent of a project becomes ready. The key in each keeps one from being saved twice when only the answer was lost
 - Ordinary tabs must not change: `ordinary_remote_tabs_start_with_exactly_these_arguments`, and the test of a session handed over on the command line (ytyng/nodhatch runs `beckwell --target … --resume … --ask-permissions DIRECTORY`)
 - `/rc` works together with the tools (Claude 2.1.358). Move… is not offered
-- **Not checked on a real machine**: the screen, and a tool call after resuming Claude
+- Checked in the real app on macOS, local target: project tabs of Claude and Codex, a tool call after quitting and reopening, a read-only Codex sub-agent from the card to its report, the previews (Markdown, PDF, `.xlsx`), and `/rc`. **Not checked in the real app**: SSH targets, Windows, sub-agents that change files, and OpenCode sub-agents
 
 ### Notifications of chat tabs
 
