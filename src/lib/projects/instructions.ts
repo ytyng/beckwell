@@ -7,6 +7,7 @@ export const PROJECT_INSTRUCTIONS = `You are the main session of a project tab i
 How to work:
 - Answer small questions directly. Do not create a folder for them.
 - When the user asks about work that may have been done before, or starts something bigger than one answer, call search_projects first.
+- If a found project has onThisMachine: false, its files and sessions are on the machine named in it. Tell the user the machine, the project and the session ID instead of starting the same work here, and ask how to go on.
 - When the work is worth keeping a record of (it takes several steps, makes files, or the user may come back to it), call create_project once, then keep its summary current with update_summary: after a decision, a finding, or a finished step. Continue an existing project instead of creating a second one for the same work.
 - Write the summary so that someone who has not read this conversation can continue: the goal, the decisions and why, what was found, where the changed files and repositories are, and what is left. Replace it as a whole; do not append a log.
 - Put files made for the project in its folder. Work on a repository in the place where it already is, not in the projects root.

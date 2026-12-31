@@ -314,6 +314,7 @@ A project tab is for asking without first choosing a repository or folder. On th
 - Ask "have we done this before?" and the agent searches the records of past projects
 - For a large part of the work, or one that belongs in a repository, the agent starts sub-agents (Claude, Codex or OpenCode; local only). Each one is an ordinary chat tab in the right folder: watch it, answer its permission requests, or write to it. The bar at the top of the project tab lists them
 - When a sub-agent ends its turn, its answer is saved in `subagents/` in the project folder and sent to the project tab. If you have stopped the project tab, it waits in the queue until you press Resume
+- With `projects.indexDir` set to a folder your machines share (for example `~/Library/Mobile Documents/com~apple~CloudDocs/beckwell-index` in iCloud Drive), the summary of each project is also copied to `<indexDir>/<machine>/<project>.md`. An agent on another machine then answers "we are already doing this, on that machine, in that session". It is off by default, because the summaries leave the machine. Only summaries are shared, not the files or the conversation, and each machine writes only its own folder, so the machines need different names
 - Up to 4 sub-agents work at a time (`projects.maxSubagents`), and two of them cannot change files in the same git working tree at once. Sub-agents use your own permission settings. A read-only one cannot write at all in Codex; in Claude the edit tools are off, but a shell command can still write if your rules allow it; OpenCode is only told not to
 - Quitting Beckwell cuts off the sub-agents that are working. On the next launch their tabs reopen, and the project tab shows a held message about each
 - If you edit `PROJECT.md` yourself, the agent has to carry your edits over before it can replace the file
@@ -530,6 +531,7 @@ tabSummary:
 - `projects`: project tabs (optional). See "Project tab"
   - `dir`: the folder for the records (default `~/beckwell-projects`). An absolute path or one starting with `~/`. Existing records are not moved when it is changed
   - `maxSubagents`: how many sub-agents may work at the same time (default 4, 1 to 16)
+  - `indexDir`: a folder shared between machines, to which the summaries are copied (default: none). The folder above it must exist
 - `panes`: split panes (optional). See "Split panes"
   - `columnBreakpoints`: add a column each time the width goes past one of these (default `[1100]`). Up to 3 ascending whole numbers greater than 0. `[]` never splits side by side
   - `rowBreakpoints`: add a row each time the height goes past one of these (default `[]`). The same rules as `columnBreakpoints`

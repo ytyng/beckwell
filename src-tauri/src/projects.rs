@@ -8,6 +8,10 @@
 //! <root>/<YYYYMMDD>-<topic>/subagents/<id>-<turn>.md   what a sub-agent answered at the end of a turn
 //! ```
 //!
+//! With `projects.indexDir` (off by default; meant for a folder in iCloud Drive), one file per project is
+//! also written to `<indexDir>/<machine>/<project>.md`, so that another machine can find it. Each
+//! machine writes only its own folder, and reads the others.
+//!
 //! Agents can write in these folders, some of them only here (their sandbox), while the app can write
 //! anywhere. So symlinks are never followed: writes go to a new file that is renamed into place, and
 //! reads take only regular files.
@@ -17,6 +21,7 @@
 
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
+use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 
@@ -32,6 +37,7 @@ const SUMMARY_MAX_BYTES: usize = 256 * 1024;
 const READ_MAX_BYTES: u64 = 4 * 1024 * 1024;
 const REPORT_MAX_BYTES: usize = 1024 * 1024;
 const DEFAULT_MAX_SUBAGENTS: u32 = 4;
+const INDEX_TIMEOUT: Duration = Duration::from_secs(10);
 const SEARCH_LIMIT: usize = 10;
 const SNIPPET_CHARS: usize = 240;
 
@@ -48,6 +54,8 @@ pub struct ProjectsConfig {
     pub dir: Option<String>,
     /// How many sub-agents may work at the same time. 4 when omitted
     pub max_subagents: Option<u32>,
+    /// The folder shared between machines. Nothing is written there when omitted
+    pub index_dir: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -55,29 +63,35 @@ pub struct ProjectsConfig {
 struct RawProjects {
     dir: Option<String>,
     max_subagents: Option<u32>,
+    index_dir: Option<String>,
 }
 
 impl TryFrom<RawProjects> for ProjectsConfig {
     type Error = String;
 
     fn try_from(raw: RawProjects) -> Result<Self, Self::Error> {
-        let dir = raw.dir.filter(|dir| !dir.trim().is_empty());
-        if let Some(dir) = &dir {
+        let path = |key: &str, dir: Option<String>| match dir.filter(|dir| !dir.trim().is_empty()) {
             // A relative path would depend on where the app was started
-            if !Path::new(&crate::target::expand_home(dir)).is_absolute() {
-                return Err("projects.dir: use an absolute path or one starting with ~/".into());
-            }
-        }
+            Some(dir) if !Path::new(&crate::target::expand_home(&dir)).is_absolute() => Err(format!("{key}: use an absolute path or one starting with ~/")),
+            dir => Ok(dir),
+        };
+        let dir = path("projects.dir", raw.dir)?;
+        let index_dir = path("projects.indexDir", raw.index_dir)?;
         if raw.max_subagents.is_some_and(|max| !(1..=16).contains(&max)) {
             return Err("projects.maxSubagents: use a number from 1 to 16".into());
         }
-        Ok(Self { dir, max_subagents: raw.max_subagents })
+        Ok(Self { dir, max_subagents: raw.max_subagents, index_dir })
     }
 }
 
 impl ProjectsConfig {
     fn root(&self) -> PathBuf {
         PathBuf::from(crate::target::expand_home(self.dir.as_deref().unwrap_or(DEFAULT_ROOT)))
+    }
+
+    fn index(&self) -> Option<Index> {
+        let root = PathBuf::from(crate::target::expand_home(self.index_dir.as_deref()?));
+        Some(Index { root, machine: machine_name() })
     }
 }
 
@@ -146,6 +160,9 @@ pub struct ProjectInfo {
     project: String,
     path: String,
     title: String,
+    // Why the shared index could not be written. The project itself is saved
+    #[serde(skip_serializing_if = "Option::is_none")]
+    index_error: Option<String>,
 }
 
 #[derive(Debug, Serialize, PartialEq)]
@@ -156,18 +173,48 @@ pub struct ProjectMatch {
     title: String,
     status: String,
     machine: String,
+    // false: found in the shared index, so path is the index file and the project's files are not here
+    on_this_machine: bool,
     started_at: String,
     updated_at: String,
     sessions: Vec<SessionRef>,
     snippet: String,
 }
 
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SearchResult {
+    matches: Vec<ProjectMatch>,
+    // Why the records of other machines may be missing
+    #[serde(skip_serializing_if = "Option::is_none")]
+    incomplete: Option<String>,
+}
+
 fn describe(action: &str, path: &Path, error: impl std::fmt::Display) -> String {
     format!("Failed to {action} {}: {error}", path.display())
 }
 
-/// The name of this machine, as it appears in the records.
+/// The name of this machine, as it appears in the records and as its folder in the index.
 pub fn machine_name() -> String {
+    static NAME: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    NAME.get_or_init(|| {
+        let name = system_name();
+        // The host name can carry the domain of the network it is in
+        let name: String = name.split('.').next().unwrap_or_default().chars().filter(|c| c.is_alphanumeric() || matches!(c, '-' | '_')).collect();
+        if name.is_empty() { "unknown".into() } else { name }
+    })
+    .clone()
+}
+
+fn system_name() -> String {
+    // On macOS the host name follows what the network's DHCP says; this one does not
+    #[cfg(target_os = "macos")]
+    if let Ok(output) = std::process::Command::new("/usr/sbin/scutil").args(["--get", "LocalHostName"]).output() {
+        let name = String::from_utf8_lossy(&output.stdout).trim().to_string();
+        if output.status.success() && !name.is_empty() {
+            return name;
+        }
+    }
     #[cfg(unix)]
     let name = {
         let mut buffer = [0u8; 256];
@@ -178,8 +225,176 @@ pub fn machine_name() -> String {
     };
     #[cfg(not(unix))]
     let name = std::env::var("COMPUTERNAME").unwrap_or_default();
-    let name = name.strip_suffix(".local").unwrap_or(&name).trim();
-    if name.is_empty() { "unknown".into() } else { name.into() }
+    name
+}
+
+struct Index {
+    root: PathBuf,
+    machine: String,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct IndexHeader {
+    app: String,
+    machine: String,
+    project: String,
+    title: String,
+    status: String,
+    started_at: String,
+    updated_at: String,
+    // Where the project is on that machine
+    path: String,
+    #[serde(default)]
+    sessions: Vec<SessionRef>,
+}
+
+fn session_refs(sessions: &[SessionRecord]) -> Vec<SessionRef> {
+    sessions.iter().map(|s| SessionRef { agent: s.agent.clone(), session_id: s.session_id.clone() }).collect()
+}
+
+impl Index {
+    fn file(&self, project: &str) -> PathBuf {
+        self.root.join(&self.machine).join(format!("{project}.md"))
+    }
+
+    fn write(&self, directory: &Path, project: &str) -> Result<(), String> {
+        // The parent is not created: if iCloud Drive is off, that would make an ordinary folder in its
+        // place which nothing ever syncs
+        for path in [self.root.clone(), self.root.join(&self.machine)] {
+            match std::fs::create_dir(&path) {
+                Err(e) if e.kind() != std::io::ErrorKind::AlreadyExists => return Err(describe("create", &path, e)),
+                _ => {}
+            }
+        }
+        let record = read_record(directory)?;
+        let summary = read_plain(&directory.join(SUMMARY_FILE)).map_err(|e| describe("read", &directory.join(SUMMARY_FILE), e))?;
+        let header = IndexHeader {
+            app: record.app,
+            machine: self.machine.clone(),
+            project: project.into(),
+            title: record.title,
+            status: record.status,
+            started_at: record.started_at,
+            updated_at: record.updated_at,
+            path: directory.to_string_lossy().into_owned(),
+            sessions: session_refs(&record.sessions),
+        };
+        let header = serde_yaml::to_string(&header).map_err(|e| e.to_string())?;
+        write_file_atomically(&self.file(project), &format!("---\n{header}---\n\n{summary}"))
+    }
+
+    // Writes the projects that are missing or changed since: ones from before the index was turned on,
+    // and summaries the user edited
+    fn catch_up(&self, root: &Path) {
+        let modified = |path: &Path| std::fs::metadata(path).and_then(|meta| meta.modified()).ok();
+        for (project, directory) in project_dirs(root).unwrap_or_default() {
+            let changed = modified(&directory.join(SUMMARY_FILE)).max(modified(&directory.join(RECORD_FILE)));
+            if modified(&self.file(&project)) >= changed {
+                continue;
+            }
+            if let Err(e) = self.write(&directory, &project) {
+                eprintln!("[projects] {e}");
+            }
+        }
+    }
+
+    // The files of the other machines
+    fn files(&self) -> Result<Vec<PathBuf>, String> {
+        let machines = match std::fs::read_dir(&self.root) {
+            Ok(entries) => entries,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+            Err(e) => return Err(describe("read", &self.root, e)),
+        };
+        let mut files = Vec::new();
+        for machine in machines.flatten() {
+            if machine.file_name().to_string_lossy() == self.machine.as_str() || !machine.file_type().is_ok_and(|t| t.is_dir()) {
+                continue;
+            }
+            let Ok(entries) = std::fs::read_dir(machine.path()) else { continue };
+            files.extend(entries.flatten().map(|entry| entry.path()).filter(|path| path.extension().is_some_and(|e| e == "md")));
+        }
+        // The names start with the date. Newest first, in case the time runs out
+        files.sort_by(|a, b| b.file_name().cmp(&a.file_name()));
+        Ok(files)
+    }
+
+    // Reading a file iCloud has moved out of this machine waits for the download, for ever when offline.
+    // So it is done on a thread that is left behind when the time is up
+    fn search(&self, words: &[String], timeout: Duration) -> (Vec<(usize, ProjectMatch)>, Option<String>) {
+        let files = match self.files() {
+            Ok(files) => files,
+            Err(e) => return (Vec::new(), Some(e)),
+        };
+        let total = files.len();
+        let (sender, receiver) = std::sync::mpsc::channel();
+        let words = words.to_vec();
+        std::thread::spawn(move || {
+            for path in files {
+                if sender.send(match_index_file(&path, &words)).is_err() {
+                    break;
+                }
+            }
+        });
+        let deadline = Instant::now() + timeout;
+        let mut found = Vec::new();
+        let mut unread = 0;
+        for done in 0..total {
+            match receiver.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
+                Ok(Ok(item)) => found.extend(item),
+                Ok(Err(())) => unread += 1,
+                Err(_) => {
+                    unread += total - done;
+                    break;
+                }
+            }
+        }
+        let incomplete = (unread > 0).then(|| format!("{unread} of {total} records of other machines could not be read (iCloud may still be downloading them)"));
+        (found, incomplete)
+    }
+}
+
+// None: it does not match. Err: it could not be read
+fn match_index_file(path: &Path, words: &[String]) -> Result<Option<(usize, ProjectMatch)>, ()> {
+    let text = read_plain(path).map_err(|_| ())?;
+    let (header, summary) = text.strip_prefix("---\n").and_then(|rest| rest.split_once("\n---\n")).ok_or(())?;
+    let header: IndexHeader = serde_yaml::from_str(header).map_err(|_| ())?;
+    let Some(score) = score(&header.project, &header.title, summary, words) else { return Ok(None) };
+    let item = ProjectMatch {
+        project: header.project,
+        path: path.to_string_lossy().into_owned(),
+        title: header.title,
+        status: header.status,
+        machine: header.machine,
+        on_this_machine: false,
+        started_at: header.started_at,
+        updated_at: header.updated_at,
+        sessions: header.sessions,
+        snippet: snippet(summary, words),
+    };
+    Ok(Some((score, item)))
+}
+
+// How many of the words are in it. None when there are words and none is
+fn score(project: &str, title: &str, summary: &str, words: &[String]) -> Option<usize> {
+    let text = format!("{project}\n{title}\n{summary}").to_lowercase();
+    let score = words.iter().filter(|word| text.contains(word.as_str())).count();
+    (score > 0 || words.is_empty()).then_some(score)
+}
+
+fn project_dirs(root: &Path) -> Result<Vec<(String, PathBuf)>, String> {
+    let entries = match std::fs::read_dir(root) {
+        Ok(entries) => entries,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(e) => return Err(describe("read", root, e)),
+    };
+    Ok(entries
+        .flatten()
+        .filter_map(|entry| {
+            let project = entry.file_name().to_string_lossy().into_owned();
+            project_dir(root, &project).ok().map(|directory| (project, directory))
+        })
+        .collect())
 }
 
 // FNV-1a. It only detects edits, and unlike std's hasher the value is the same in every build
@@ -349,7 +564,7 @@ fn create(root: &Path, topic: &str, title: &str, session: Option<SessionRef>, no
     add_session(&mut record, session, now);
     write_file_atomically(&directory.join(SUMMARY_FILE), &text)?;
     write_record(&directory, &record)?;
-    Ok(ProjectInfo { project, path: directory.to_string_lossy().into_owned(), title })
+    Ok(ProjectInfo { project, path: directory.to_string_lossy().into_owned(), title, index_error: None })
 }
 
 fn update_summary(root: &Path, project: &str, update: SummaryUpdate, session: Option<SessionRef>, now: &str) -> Result<ProjectInfo, String> {
@@ -387,7 +602,7 @@ fn update_summary(root: &Path, project: &str, update: SummaryUpdate, session: Op
     record.updated_at = now.into();
     add_session(&mut record, session, now);
     write_record(&directory, &record)?;
-    Ok(ProjectInfo { project: project.into(), path: directory.to_string_lossy().into_owned(), title: record.title })
+    Ok(ProjectInfo { project: project.into(), path: directory.to_string_lossy().into_owned(), title: record.title, index_error: None })
 }
 
 // The part of the summary around the first matching word
@@ -410,40 +625,32 @@ fn snippet(text: &str, words: &[String]) -> String {
 
 /// The projects containing the most of the words in `query`, newest first among equals. An empty
 /// query lists the latest ones.
-fn search(root: &Path, query: &str) -> Result<Vec<ProjectMatch>, String> {
+fn search(root: &Path, index: Option<&Index>, query: &str) -> Result<SearchResult, String> {
     let words: Vec<String> = query.to_lowercase().split_whitespace().map(String::from).collect();
-    let entries = match std::fs::read_dir(root) {
-        Ok(entries) => entries,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
-        Err(e) => return Err(describe("read", root, e)),
-    };
     let mut found = Vec::new();
-    for entry in entries.flatten() {
-        let project = entry.file_name().to_string_lossy().into_owned();
+    for (project, directory) in project_dirs(root)? {
         // One broken record must not hide the others
-        let Ok(directory) = project_dir(root, &project) else { continue };
         let Ok(record) = read_record(&directory) else { continue };
         let summary = read_plain(&directory.join(SUMMARY_FILE)).unwrap_or_default();
-        let text = format!("{project}\n{}\n{summary}", record.title).to_lowercase();
-        let score = words.iter().filter(|word| text.contains(word.as_str())).count();
-        if score == 0 && !words.is_empty() {
-            continue;
-        }
+        let Some(score) = score(&project, &record.title, &summary, &words) else { continue };
         let item = ProjectMatch {
             path: directory.to_string_lossy().into_owned(),
             project,
             title: record.title,
             status: record.status,
             machine: record.machine,
+            on_this_machine: true,
             started_at: record.started_at,
             updated_at: record.updated_at,
-            sessions: record.sessions.into_iter().map(|s| SessionRef { agent: s.agent, session_id: s.session_id }).collect(),
+            sessions: session_refs(&record.sessions),
             snippet: snippet(&summary, &words),
         };
         found.push((score, item));
     }
+    let (others, incomplete) = index.map(|index| index.search(&words, INDEX_TIMEOUT)).unwrap_or_default();
+    found.extend(others);
     found.sort_by(|(a_score, a), (b_score, b)| b_score.cmp(a_score).then_with(|| b.updated_at.cmp(&a.updated_at)).then_with(|| b.project.cmp(&a.project)));
-    Ok(found.into_iter().take(SEARCH_LIMIT).map(|(_, item)| item).collect())
+    Ok(SearchResult { matches: found.into_iter().take(SEARCH_LIMIT).map(|(_, item)| item).collect(), incomplete })
 }
 
 /// Where a sub-agent would work.
@@ -596,24 +803,36 @@ async fn with_root<T: Send + 'static>(task: impl FnOnce(&Path) -> Result<T, Stri
 pub async fn projects_prepare() -> Result<String, String> {
     with_root(|root| {
         prepare(root)?;
+        if let Some(index) = crate::load_config()?.projects.index() {
+            let root = root.to_path_buf();
+            std::thread::spawn(move || index.catch_up(&root));
+        }
         Ok(root.to_string_lossy().into_owned())
     })
     .await
 }
 
+// The index is a copy, so a failure is told but does not undo what was saved
+fn with_index(mut info: ProjectInfo) -> Result<ProjectInfo, String> {
+    if let Some(index) = crate::load_config()?.projects.index() {
+        info.index_error = index.write(Path::new(&info.path), &info.project).err();
+    }
+    Ok(info)
+}
+
 #[tauri::command]
 pub async fn project_create(topic: String, title: String, session: Option<SessionRef>, now: String) -> Result<ProjectInfo, String> {
-    with_root(move |root| create(root, &topic, &title, session, &now)).await
+    with_root(move |root| with_index(create(root, &topic, &title, session, &now)?)).await
 }
 
 #[tauri::command]
 pub async fn project_update_summary(project: String, update: SummaryUpdate, session: Option<SessionRef>, now: String) -> Result<ProjectInfo, String> {
-    with_root(move |root| update_summary(root, &project, update, session, &now)).await
+    with_root(move |root| with_index(update_summary(root, &project, update, session, &now)?)).await
 }
 
 #[tauri::command]
-pub async fn project_search(query: String) -> Result<Vec<ProjectMatch>, String> {
-    with_root(move |root| search(root, &query)).await
+pub async fn project_search(query: String) -> Result<SearchResult, String> {
+    with_root(move |root| search(root, crate::load_config()?.projects.index().as_ref(), &query)).await
 }
 
 /// Checks where a sub-agent is to work, before it is recorded and started.
@@ -673,6 +892,10 @@ mod tests {
 
     fn session(id: &str) -> Option<SessionRef> {
         Some(SessionRef { agent: "claude".into(), session_id: id.into() })
+    }
+
+    fn find(root: &Path, query: &str) -> Vec<ProjectMatch> {
+        search(root, None, query).unwrap().matches
     }
 
     fn update(summary: &str) -> SummaryUpdate {
@@ -768,7 +991,7 @@ mod tests {
         let info = create(&root.0, "x", "X", None, NOW).unwrap();
         std::os::unix::fs::symlink(&info.path, root.0.join("20261231-link")).unwrap();
         assert!(project_dir(&root.0, "20261231-link").is_err());
-        assert_eq!(search(&root.0, "").unwrap().len(), 1);
+        assert_eq!(find(&root.0, "").len(), 1);
     }
 
     #[test]
@@ -780,16 +1003,16 @@ mod tests {
         let broken = create(&root.0, "broken", "Cookie", None, LATER).unwrap();
         std::fs::write(Path::new(&broken.path).join(RECORD_FILE), "{").unwrap();
 
-        let names = |query: &str| search(&root.0, query).unwrap().into_iter().map(|m| m.project).collect::<Vec<_>>();
+        let names = |query: &str| find(&root.0, query).into_iter().map(|m| m.project).collect::<Vec<_>>();
 
         assert_eq!(names("session COOKIE"), [login.project.clone(), cookie.project.clone()]);
         assert_eq!(names("cookie"), [cookie.project.clone(), login.project.clone()]);
         assert_eq!(names(""), [cookie.project, login.project]);
         assert!(names("nothing").is_empty());
-        let found = search(&root.0, "expired").unwrap();
+        let found = find(&root.0, "expired");
         assert!(found[0].snippet.contains("cookie expired"));
         assert_eq!(found[0].sessions, [SessionRef { agent: "claude".into(), session_id: "s-1".into() }]);
-        assert!(search(&root.0.join("missing"), "x").unwrap().is_empty());
+        assert!(find(&root.0.join("missing"), "x").is_empty());
     }
 
     #[cfg(unix)]
@@ -810,7 +1033,7 @@ mod tests {
         let summary = directory.join(SUMMARY_FILE);
         std::fs::remove_file(&summary).unwrap();
         std::os::unix::fs::symlink(&secret, &summary).unwrap();
-        assert!(search(&root.0, "cookie").unwrap().is_empty());
+        assert!(find(&root.0, "cookie").is_empty());
         assert!(update_summary(&root.0, &info.project, update("b"), None, NOW).is_err());
 
         std::os::unix::fs::symlink(&root.0, directory.join(SUBAGENTS_DIR)).unwrap();
@@ -882,6 +1105,78 @@ mod tests {
         assert!(workplace(&root.0, "20261231-missing", None, 4).is_err());
     }
 
+    fn index(root: &Root, machine: &str) -> Index {
+        std::fs::create_dir_all(&root.0).unwrap();
+        Index { root: root.0.join("index"), machine: machine.into() }
+    }
+
+    #[test]
+    fn a_project_of_another_machine_is_found_with_its_machine_and_session() {
+        // Arrange: two machines sharing one index
+        let shared = Root::new("index-shared");
+        let (there, here) = (Root::new("index-there"), Root::new("index-here"));
+        let (there_index, here_index) = (index(&shared, "desk-mac"), index(&shared, "travel-mac"));
+        let info = create(&there.0, "wiki", "Move: the wiki", session("s-1"), NOW).unwrap();
+        update_summary(&there.0, &info.project, update("Export from Confluence\n---\nmore"), None, LATER).unwrap();
+        there_index.write(Path::new(&info.path), &info.project).unwrap();
+        let own = create(&here.0, "wiki notes", "Wiki notes", None, NOW).unwrap();
+        here_index.write(Path::new(&own.path), &own.project).unwrap();
+
+        // Act
+        let result = search(&here.0, Some(&here_index), "confluence wiki").unwrap();
+
+        // Assert: its own project comes from the folder, not a second time from the index
+        assert_eq!(result.matches.len(), 2);
+        let other = &result.matches[0];
+        assert_eq!((other.machine.as_str(), other.on_this_machine, other.title.as_str()), ("desk-mac", false, "Move: the wiki"));
+        assert_eq!(other.sessions[0].session_id, "s-1");
+        assert!(other.snippet.contains("more"));
+        assert!(result.matches[1].on_this_machine);
+        assert!(result.incomplete.is_none());
+    }
+
+    #[test]
+    fn an_unreadable_index_file_is_told_and_does_not_hide_the_others() {
+        let root = Root::new("index-broken");
+        let shared = index(&root, "here");
+        std::fs::create_dir_all(shared.root.join("there")).unwrap();
+        std::fs::write(shared.root.join("there/20261231-x.md"), "no header").unwrap();
+        let result = search(&root.0, Some(&shared), "").unwrap();
+        assert!(result.matches.is_empty());
+        assert!(result.incomplete.unwrap().starts_with("1 of 1"));
+    }
+
+    #[test]
+    fn the_index_does_not_make_the_folder_above_it() {
+        let root = Root::new("index-parent");
+        let info = create(&root.0, "x", "X", None, NOW).unwrap();
+        let shared = Index { root: root.0.join("missing/index"), machine: "here".into() };
+        assert!(shared.write(Path::new(&info.path), &info.project).is_err());
+        assert!(!root.0.join("missing").exists());
+    }
+
+    #[test]
+    fn catch_up_writes_projects_from_before_the_index_and_later_edits() {
+        let root = Root::new("index-catch-up");
+        let info = create(&root.0, "x", "X", None, NOW).unwrap();
+        let shared = index(&root, "here");
+        shared.catch_up(&root.0);
+        let file = shared.file(&info.project);
+        assert!(std::fs::read_to_string(&file).unwrap().contains("title: X"));
+
+        let old = std::time::SystemTime::now() - Duration::from_secs(3600);
+        std::fs::File::options().write(true).open(&file).unwrap().set_modified(old).unwrap();
+        std::fs::write(Path::new(&info.path).join(SUMMARY_FILE), "edited by hand").unwrap();
+        shared.catch_up(&root.0);
+        assert!(std::fs::read_to_string(&file).unwrap().contains("edited by hand"));
+    }
+
+    #[test]
+    fn machine_name_is_usable_as_a_folder_name() {
+        let name = machine_name();
+        assert!(!name.is_empty() && !name.contains(['/', '.', ' ']), "{name}");
+    }
+
     #[test]
     fn config_accepts_only_absolute_or_home_paths() {
         let read = |yaml: &str| serde_yaml::from_str::<ProjectsConfig>(yaml);
@@ -893,5 +1188,7 @@ mod tests {
         assert!(read("folder: /tmp").is_err());
         assert_eq!(read("maxSubagents: 2").unwrap().max_subagents, Some(2));
         assert!(read("maxSubagents: 0").is_err());
+        assert!(read("indexDir: here").is_err());
+        assert!(ProjectsConfig::default().index().is_none());
     }
 }

@@ -24,7 +24,7 @@ const text = (description: string) => ({ type: 'string', description });
 const TOOLS: HostToolSpec[] = [
   {
     name: 'search_projects',
-    description: 'Search the records of past and current projects by words in their title and summary. An empty query lists the latest ones.',
+    description: 'Search the records of past and current projects by words in their title and summary. An empty query lists the latest ones. Records of the user\'s other machines are included if they share an index.',
     inputSchema: { type: 'object', properties: { query: text('Words to look for, separated by spaces') }, required: ['query'] },
   },
   {

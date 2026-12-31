@@ -374,6 +374,12 @@
             <input class={`${input} max-w-28`} placeholder="4" inputmode="numeric" data-annotate="input-projects-max-subagents" disabled={locked('projects.maxSubagents')} value={values.maxSubagents} oninput={(e) => values && (values.maxSubagents = e.currentTarget.value)} />
           </label>
           {@render notes('projects.maxSubagents')}
+          <label class="flex flex-col gap-1">
+            <span>Folder shared between your machines <span class={muted}>(projects.indexDir; empty: off)</span></span>
+            <input class={input} placeholder="~/Library/Mobile Documents/com~apple~CloudDocs/beckwell-index" data-annotate="input-projects-index-dir" disabled={locked('projects.indexDir')} value={values.projectsIndexDir} oninput={(e) => values && (values.projectsIndexDir = e.currentTarget.value)} />
+            <span class={muted}>The summary of every project is copied there, so that an agent on another machine can find it. In iCloud Drive this uploads the summaries.</span>
+          </label>
+          {@render notes('projects.indexDir')}
         </section>
 
         <!-- Panes -->
