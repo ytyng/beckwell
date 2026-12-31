@@ -34,7 +34,7 @@ use crate::config_override::CONFIG_OVERRIDE_COMMAND_KEY;
 static CONFIG_WRITE_LOCK: Mutex<()> = Mutex::new(());
 
 /// Keys that can be changed from the Settings screen (dot-separated).
-pub const EDITABLE_KEYS: [&str; 18] = [
+pub const EDITABLE_KEYS: [&str; 19] = [
     "startupCommand",
     "workingDirectory",
     "restoreTabs",
@@ -52,6 +52,7 @@ pub const EDITABLE_KEYS: [&str; 18] = [
     "notifications.waiting",
     "notifications.finished",
     "projects.dir",
+    "projects.maxSubagents",
     CONFIG_OVERRIDE_COMMAND_KEY,
 ];
 
@@ -411,7 +412,7 @@ fn unique_temp_path(target: &Path) -> PathBuf {
 /// Writes the content in full to a temporary file and then renames it. Permissions are always 600
 /// (an API key may be in it in plain text). The temporary file is created with `create_new`
 /// (O_EXCL).
-fn write_file_atomically(target: &Path, content: &str) -> Result<(), String> {
+pub(crate) fn write_file_atomically(target: &Path, content: &str) -> Result<(), String> {
     let temp = unique_temp_path(target);
     let result = (|| -> std::io::Result<()> {
         use std::io::Write;

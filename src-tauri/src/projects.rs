@@ -5,7 +5,12 @@
 //! <root>/AGENTS.md, CLAUDE.md          how the folder is laid out, for sessions opened outside Beckwell
 //! <root>/<YYYYMMDD>-<topic>/beckwell.json   the app's record (sessions). Written only by the app
 //! <root>/<YYYYMMDD>-<topic>/PROJECT.md      the summary of the conversation, given by the agent
+//! <root>/<YYYYMMDD>-<topic>/subagents/<id>-<turn>.md   what a sub-agent answered at the end of a turn
 //! ```
+//!
+//! Agents can write in these folders, some of them only here (their sandbox), while the app can write
+//! anywhere. So symlinks are never followed: writes go to a new file that is renamed into place, and
+//! reads take only regular files.
 //!
 //! The summary is not named AGENTS.md: Codex loads that as instructions, so text collected during
 //! the work would turn into instructions.
@@ -15,12 +20,18 @@ use std::sync::Mutex;
 
 use serde::{Deserialize, Serialize};
 
+use crate::settings::write_file_atomically;
+
 const RECORD_FILE: &str = "beckwell.json";
 const SUMMARY_FILE: &str = "PROJECT.md";
+const SUBAGENTS_DIR: &str = "subagents";
 const DEFAULT_ROOT: &str = "~/beckwell-projects";
 const TOPIC_MAX_CHARS: usize = 40;
 const TITLE_MAX_CHARS: usize = 200;
 const SUMMARY_MAX_BYTES: usize = 256 * 1024;
+const READ_MAX_BYTES: u64 = 4 * 1024 * 1024;
+const REPORT_MAX_BYTES: usize = 1024 * 1024;
+const DEFAULT_MAX_SUBAGENTS: u32 = 4;
 const SEARCH_LIMIT: usize = 10;
 const SNIPPET_CHARS: usize = 240;
 
@@ -35,12 +46,15 @@ static WRITE_LOCK: Mutex<()> = Mutex::new(());
 pub struct ProjectsConfig {
     /// The projects root. `~/beckwell-projects` when omitted
     pub dir: Option<String>,
+    /// How many sub-agents may work at the same time. 4 when omitted
+    pub max_subagents: Option<u32>,
 }
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct RawProjects {
     dir: Option<String>,
+    max_subagents: Option<u32>,
 }
 
 impl TryFrom<RawProjects> for ProjectsConfig {
@@ -54,7 +68,10 @@ impl TryFrom<RawProjects> for ProjectsConfig {
                 return Err("projects.dir: use an absolute path or one starting with ~/".into());
             }
         }
-        Ok(Self { dir })
+        if raw.max_subagents.is_some_and(|max| !(1..=16).contains(&max)) {
+            return Err("projects.maxSubagents: use a number from 1 to 16".into());
+        }
+        Ok(Self { dir, max_subagents: raw.max_subagents })
     }
 }
 
@@ -80,6 +97,27 @@ struct SessionRecord {
     started_at: String,
 }
 
+/// A session the main session handed a part of the work to.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SubagentRecord {
+    id: u32,
+    agent: String,
+    title: String,
+    cwd: String,
+    read_only: bool,
+    // Unknown until its first turn has ended
+    #[serde(default)]
+    session_id: Option<String>,
+    // How its last turn ended. None while the first one is going
+    #[serde(default)]
+    outcome: Option<String>,
+    #[serde(default)]
+    turns: u32,
+    started_at: String,
+    updated_at: String,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct ProjectRecord {
@@ -92,6 +130,8 @@ struct ProjectRecord {
     updated_at: String,
     #[serde(default)]
     sessions: Vec<SessionRecord>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    subagents: Vec<SubagentRecord>,
     // Tells whether PROJECT.md was edited by someone else since the app wrote it
     #[serde(default, skip_serializing_if = "Option::is_none")]
     summary_hash: Option<String>,
@@ -184,7 +224,7 @@ fn project_dir(root: &Path, project: &str) -> Result<PathBuf, String> {
     }
     let path = root.join(project);
     let is_directory = std::fs::symlink_metadata(&path).is_ok_and(|meta| meta.is_dir());
-    if !is_directory || !path.join(RECORD_FILE).is_file() {
+    if !is_directory || !is_plain_file(&path.join(RECORD_FILE)) {
         return Err(unknown());
     }
     Ok(path)
@@ -192,13 +232,13 @@ fn project_dir(root: &Path, project: &str) -> Result<PathBuf, String> {
 
 fn read_record(directory: &Path) -> Result<ProjectRecord, String> {
     let path = directory.join(RECORD_FILE);
-    let text = std::fs::read_to_string(&path).map_err(|e| describe("read", &path, e))?;
+    let text = read_plain(&path).map_err(|e| describe("read", &path, e))?;
     serde_json::from_str(&text).map_err(|e| describe("parse", &path, e))
 }
 
 fn write_record(directory: &Path, record: &ProjectRecord) -> Result<(), String> {
     let text = serde_json::to_string_pretty(record).map_err(|e| e.to_string())?;
-    crate::tab_state::save_to(&directory.join(RECORD_FILE), &format!("{text}\n"))
+    write_file_atomically(&directory.join(RECORD_FILE), &format!("{text}\n"))
 }
 
 fn add_session(record: &mut ProjectRecord, session: Option<SessionRef>, now: &str) {
@@ -207,6 +247,37 @@ fn add_session(record: &mut ProjectRecord, session: Option<SessionRef>, now: &st
         return;
     }
     record.sessions.push(SessionRecord { agent: session.agent, session_id: session.session_id, started_at: now.into() });
+}
+
+// Reads a file an agent could have replaced. Opening a FIFO would wait forever, and a symlink could
+// lead to a file the agent itself may not read
+fn read_plain(path: &Path) -> std::io::Result<String> {
+    use std::io::Read;
+    let mut options = std::fs::OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+    }
+    #[cfg(not(unix))]
+    if std::fs::symlink_metadata(path)?.is_symlink() {
+        return Err(std::io::Error::other("it is a symbolic link"));
+    }
+    let file = options.open(path)?;
+    if !file.metadata()?.is_file() {
+        return Err(std::io::Error::other("it is not a regular file"));
+    }
+    let mut bytes = Vec::new();
+    file.take(READ_MAX_BYTES + 1).read_to_end(&mut bytes)?;
+    if bytes.len() as u64 > READ_MAX_BYTES {
+        return Err(std::io::Error::other("it is too large"));
+    }
+    Ok(String::from_utf8_lossy(&bytes).into_owned())
+}
+
+fn is_plain_file(path: &Path) -> bool {
+    std::fs::symlink_metadata(path).is_ok_and(|meta| meta.is_file())
 }
 
 // Creates the file only if nothing is there, so a file the user edited is never overwritten
@@ -271,11 +342,12 @@ fn create(root: &Path, topic: &str, title: &str, session: Option<SessionRef>, no
         started_at: now.into(),
         updated_at: now.into(),
         sessions: Vec::new(),
+        subagents: Vec::new(),
         summary_hash: Some(content_hash(&text)),
         extra: Default::default(),
     };
     add_session(&mut record, session, now);
-    crate::tab_state::save_to(&directory.join(SUMMARY_FILE), &text)?;
+    write_file_atomically(&directory.join(SUMMARY_FILE), &text)?;
     write_record(&directory, &record)?;
     Ok(ProjectInfo { project, path: directory.to_string_lossy().into_owned(), title })
 }
@@ -294,7 +366,7 @@ fn update_summary(root: &Path, project: &str, update: SummaryUpdate, session: Op
     let directory = project_dir(root, project)?;
     let mut record = read_record(&directory)?;
     let path = directory.join(SUMMARY_FILE);
-    let current = match std::fs::read_to_string(&path) {
+    let current = match read_plain(&path) {
         Ok(text) => Some(text),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
         Err(e) => return Err(describe("read", &path, e)),
@@ -307,7 +379,7 @@ fn update_summary(root: &Path, project: &str, update: SummaryUpdate, session: Op
         ));
     }
     let text = summary_text(&record.title, &update.summary);
-    crate::tab_state::save_to(&path, &text)?;
+    write_file_atomically(&path, &text)?;
     record.summary_hash = Some(content_hash(&text));
     if let Some(status) = update.status {
         record.status = status;
@@ -351,7 +423,7 @@ fn search(root: &Path, query: &str) -> Result<Vec<ProjectMatch>, String> {
         // One broken record must not hide the others
         let Ok(directory) = project_dir(root, &project) else { continue };
         let Ok(record) = read_record(&directory) else { continue };
-        let summary = std::fs::read_to_string(directory.join(SUMMARY_FILE)).unwrap_or_default();
+        let summary = read_plain(&directory.join(SUMMARY_FILE)).unwrap_or_default();
         let text = format!("{project}\n{}\n{summary}", record.title).to_lowercase();
         let score = words.iter().filter(|word| text.contains(word.as_str())).count();
         if score == 0 && !words.is_empty() {
@@ -372,6 +444,136 @@ fn search(root: &Path, query: &str) -> Result<Vec<ProjectMatch>, String> {
     }
     found.sort_by(|(a_score, a), (b_score, b)| b_score.cmp(a_score).then_with(|| b.updated_at.cmp(&a.updated_at)).then_with(|| b.project.cmp(&a.project)));
     Ok(found.into_iter().take(SEARCH_LIMIT).map(|(_, item)| item).collect())
+}
+
+/// Where a sub-agent would work.
+#[derive(Debug, Serialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct Workplace {
+    cwd: String,
+    // The git working tree cwd is in (a linked worktree is its own), or cwd itself outside git. Two
+    // sub-agents changing files in the same one would mix up their changes
+    tree: String,
+    max_subagents: u32,
+}
+
+fn workplace(root: &Path, project: &str, cwd: Option<&str>, max_subagents: u32) -> Result<Workplace, String> {
+    let directory = match cwd.map(str::trim).filter(|cwd| !cwd.is_empty()) {
+        Some(cwd) => PathBuf::from(crate::target::expand_home(cwd)),
+        None => project_dir(root, project)?,
+    };
+    project_dir(root, project)?;
+    if !directory.is_absolute() {
+        return Err("cwd must be an absolute path or start with ~/".into());
+    }
+    let physical = directory.canonicalize().map_err(|e| describe("open", &directory, e))?;
+    if !physical.is_dir() {
+        return Err(format!("{} is not a directory", physical.display()));
+    }
+    let tree = physical.ancestors().find(|d| std::fs::symlink_metadata(d.join(".git")).is_ok()).unwrap_or(&physical);
+    let text = |path: &Path| crate::target::plain_path(path.to_path_buf()).to_string_lossy().into_owned();
+    Ok(Workplace { tree: text(tree), cwd: text(&physical), max_subagents })
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NewSubagent {
+    agent: crate::target::Agent,
+    title: String,
+    cwd: String,
+    read_only: bool,
+}
+
+fn add_subagent(root: &Path, project: &str, new: NewSubagent, now: &str) -> Result<SubagentRecord, String> {
+    let _lock = WRITE_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+    let directory = project_dir(root, project)?;
+    let mut record = read_record(&directory)?;
+    let title = one_line(&new.title, TITLE_MAX_CHARS);
+    if title.is_empty() {
+        return Err("The title is empty".into());
+    }
+    let agent = serde_json::to_value(new.agent).ok().and_then(|v| v.as_str().map(String::from)).ok_or("Unknown agent")?;
+    let subagent = SubagentRecord {
+        id: record.subagents.iter().map(|s| s.id).max().unwrap_or(0) + 1,
+        agent,
+        title,
+        cwd: new.cwd,
+        read_only: new.read_only,
+        session_id: None,
+        outcome: None,
+        turns: 0,
+        started_at: now.into(),
+        updated_at: now.into(),
+    };
+    record.subagents.push(subagent.clone());
+    record.updated_at = now.into();
+    write_record(&directory, &record)?;
+    Ok(subagent)
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TurnReport {
+    outcome: String,
+    text: String,
+    session_id: Option<String>,
+}
+
+fn report_path(directory: &Path, id: u32, turn: u32) -> PathBuf {
+    directory.join(SUBAGENTS_DIR).join(format!("{id}-{turn}.md"))
+}
+
+// One file per turn, so an earlier answer is never lost
+fn save_report(root: &Path, project: &str, id: u32, report: TurnReport, now: &str) -> Result<String, String> {
+    let _lock = WRITE_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+    let directory = project_dir(root, project)?;
+    let mut record = read_record(&directory)?;
+    let subagent = record.subagents.iter_mut().find(|s| s.id == id).ok_or_else(|| format!("Unknown sub-agent: {id}"))?;
+    let reports = directory.join(SUBAGENTS_DIR);
+    match std::fs::create_dir(&reports) {
+        Err(e) if e.kind() != std::io::ErrorKind::AlreadyExists => return Err(describe("create", &reports, e)),
+        _ if !std::fs::symlink_metadata(&reports).is_ok_and(|meta| meta.is_dir()) => return Err(format!("{} is not a directory", reports.display())),
+        _ => {}
+    }
+    let mut text = report.text;
+    if text.len() > REPORT_MAX_BYTES {
+        let end = (0..=REPORT_MAX_BYTES).rev().find(|i| text.is_char_boundary(*i)).unwrap_or(0);
+        text.truncate(end);
+        text.push_str("\n\n(cut here: too long)");
+    }
+    subagent.turns += 1;
+    subagent.outcome = Some(one_line(&report.outcome, 40));
+    subagent.updated_at = now.into();
+    if report.session_id.is_some() {
+        subagent.session_id = report.session_id;
+    }
+    let path = report_path(&directory, id, subagent.turns);
+    let header = format!("# {}\n\n- Agent: {}\n- Folder: {}\n- Turn {} ended: {now} ({})\n", subagent.title, subagent.agent, subagent.cwd, subagent.turns, report.outcome);
+    write_file_atomically(&path, &format!("{header}\n---\n\n{}\n", text.trim()))?;
+    record.updated_at = now.into();
+    write_record(&directory, &record)?;
+    Ok(path.to_string_lossy().into_owned())
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SubagentReport {
+    #[serde(flatten)]
+    record: SubagentRecord,
+    // The answer of its last turn. None before the first one has ended
+    report: Option<String>,
+    report_path: Option<String>,
+}
+
+fn read_subagent(root: &Path, project: &str, id: u32) -> Result<SubagentReport, String> {
+    let directory = project_dir(root, project)?;
+    let record = read_record(&directory)?.subagents.into_iter().find(|s| s.id == id).ok_or_else(|| format!("Unknown sub-agent: {id}"))?;
+    if record.turns == 0 {
+        return Ok(SubagentReport { record, report: None, report_path: None });
+    }
+    let path = report_path(&directory, id, record.turns);
+    let report = read_plain(&path).map_err(|e| describe("read", &path, e))?;
+    Ok(SubagentReport { record, report: Some(report), report_path: Some(path.to_string_lossy().into_owned()) })
 }
 
 #[derive(Debug, Deserialize)]
@@ -412,6 +614,38 @@ pub async fn project_update_summary(project: String, update: SummaryUpdate, sess
 #[tauri::command]
 pub async fn project_search(query: String) -> Result<Vec<ProjectMatch>, String> {
     with_root(move |root| search(root, &query)).await
+}
+
+/// Checks where a sub-agent is to work, before it is recorded and started.
+#[tauri::command]
+pub async fn project_workplace(project: String, cwd: Option<String>) -> Result<Workplace, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let config = crate::load_config()?.projects;
+        workplace(&config.root(), &project, cwd.as_deref(), config.max_subagents.unwrap_or(DEFAULT_MAX_SUBAGENTS))
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+pub async fn project_subagent_add(project: String, subagent: NewSubagent, now: String) -> Result<SubagentRecord, String> {
+    with_root(move |root| add_subagent(root, &project, subagent, &now)).await
+}
+
+/// Saves what a sub-agent answered at the end of a turn and returns the path of the file.
+#[tauri::command]
+pub async fn project_subagent_report(project: String, id: u32, report: TurnReport, now: String) -> Result<String, String> {
+    with_root(move |root| save_report(root, &project, id, report, &now)).await
+}
+
+#[tauri::command]
+pub async fn project_subagent_read(project: String, id: u32) -> Result<SubagentReport, String> {
+    with_root(move |root| read_subagent(root, &project, id)).await
+}
+
+#[tauri::command]
+pub async fn project_subagent_list(project: String) -> Result<Vec<SubagentRecord>, String> {
+    with_root(move |root| Ok(read_record(&project_dir(root, &project)?)?.subagents)).await
 }
 
 #[cfg(test)]
@@ -558,6 +792,96 @@ mod tests {
         assert!(search(&root.0.join("missing"), "x").unwrap().is_empty());
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn links_planted_by_an_agent_are_neither_written_through_nor_read() {
+        let root = Root::new("planted");
+        let info = create(&root.0, "x", "X", None, NOW).unwrap();
+        let directory = PathBuf::from(&info.path);
+        let secret = root.0.join("secret");
+        std::fs::write(&secret, "secret cookie").unwrap();
+        // The names a predictable temporary file would have
+        for name in ["PROJECT.json.tmp", "beckwell.json.tmp", "PROJECT.md.tmp"] {
+            std::os::unix::fs::symlink(&secret, directory.join(name)).unwrap();
+        }
+        update_summary(&root.0, &info.project, update("a"), None, NOW).unwrap();
+        assert_eq!(std::fs::read_to_string(&secret).unwrap(), "secret cookie");
+
+        let summary = directory.join(SUMMARY_FILE);
+        std::fs::remove_file(&summary).unwrap();
+        std::os::unix::fs::symlink(&secret, &summary).unwrap();
+        assert!(search(&root.0, "cookie").unwrap().is_empty());
+        assert!(update_summary(&root.0, &info.project, update("b"), None, NOW).is_err());
+
+        std::os::unix::fs::symlink(&root.0, directory.join(SUBAGENTS_DIR)).unwrap();
+        add_subagent(&root.0, &info.project, subagent("/tmp"), NOW).unwrap();
+        assert!(save_report(&root.0, &info.project, 1, turn("a"), NOW).is_err());
+
+        std::fs::remove_file(directory.join(RECORD_FILE)).unwrap();
+        std::os::unix::fs::symlink(&secret, directory.join(RECORD_FILE)).unwrap();
+        assert!(project_dir(&root.0, &info.project).is_err());
+        assert_eq!(std::fs::read_to_string(&secret).unwrap(), "secret cookie");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_fifo_does_not_block_reading() {
+        let root = Root::new("fifo");
+        std::fs::create_dir_all(&root.0).unwrap();
+        let path = root.0.join("fifo");
+        let name = std::ffi::CString::new(path.to_str().unwrap()).unwrap();
+        assert_eq!(unsafe { libc::mkfifo(name.as_ptr(), 0o600) }, 0);
+        assert!(read_plain(&path).is_err());
+    }
+
+    fn subagent(cwd: &str) -> NewSubagent {
+        NewSubagent { agent: crate::target::Agent::Codex, title: "Fix\nit".into(), cwd: cwd.into(), read_only: false }
+    }
+
+    fn turn(text: &str) -> TurnReport {
+        TurnReport { outcome: "finished".into(), text: text.into(), session_id: Some("t-1".into()) }
+    }
+
+    #[test]
+    fn subagents_are_numbered_and_every_turn_keeps_its_own_report() {
+        let root = Root::new("subagents");
+        let info = create(&root.0, "x", "X", None, NOW).unwrap();
+        assert_eq!(add_subagent(&root.0, &info.project, subagent("/a"), NOW).unwrap().id, 1);
+        let second = add_subagent(&root.0, &info.project, subagent("/b"), NOW).unwrap();
+        assert_eq!((second.id, second.agent.as_str(), second.title.as_str()), (2, "codex", "Fix it"));
+        assert!(read_subagent(&root.0, &info.project, 2).unwrap().report.is_none());
+
+        let first_path = save_report(&root.0, &info.project, 2, turn("first answer"), NOW).unwrap();
+        save_report(&root.0, &info.project, 2, TurnReport { session_id: None, ..turn("second answer") }, LATER).unwrap();
+
+        let read = read_subagent(&root.0, &info.project, 2).unwrap();
+        assert!(read.report.unwrap().contains("second answer"));
+        assert!(std::fs::read_to_string(first_path).unwrap().contains("first answer"));
+        assert_eq!((read.record.turns, read.record.session_id.as_deref()), (2, Some("t-1")));
+        assert!(save_report(&root.0, &info.project, 9, turn("a"), NOW).is_err());
+    }
+
+    #[test]
+    fn workplace_finds_the_git_working_tree_and_keeps_linked_worktrees_apart() {
+        let root = Root::new("workplace");
+        let info = create(&root.0, "x", "X", None, NOW).unwrap();
+        let base = root.0.canonicalize().unwrap();
+        let repository = base.join("repo");
+        let worktree = repository.join("trees/one");
+        std::fs::create_dir_all(repository.join("src")).unwrap();
+        std::fs::create_dir_all(repository.join(".git")).unwrap();
+        std::fs::create_dir_all(&worktree).unwrap();
+        std::fs::write(worktree.join(".git"), "gitdir: x").unwrap();
+        let tree = |cwd: &Path| workplace(&root.0, &info.project, Some(cwd.to_str().unwrap()), 4).map(|w| PathBuf::from(w.tree));
+
+        assert_eq!(tree(&repository.join("src")).unwrap(), repository);
+        assert_eq!(tree(&worktree).unwrap(), worktree);
+        assert_eq!(workplace(&root.0, &info.project, None, 4).unwrap().cwd, base.join(&info.project).to_string_lossy());
+        assert!(tree(Path::new("src")).is_err());
+        assert!(tree(&base.join("missing")).is_err());
+        assert!(workplace(&root.0, "20261231-missing", None, 4).is_err());
+    }
+
     #[test]
     fn config_accepts_only_absolute_or_home_paths() {
         let read = |yaml: &str| serde_yaml::from_str::<ProjectsConfig>(yaml);
@@ -567,5 +891,7 @@ mod tests {
         assert!(ProjectsConfig::default().root().ends_with("beckwell-projects"));
         assert!(read("dir: projects").is_err());
         assert!(read("folder: /tmp").is_err());
+        assert_eq!(read("maxSubagents: 2").unwrap().max_subagents, Some(2));
+        assert!(read("maxSubagents: 0").is_err());
     }
 }

@@ -232,7 +232,7 @@ pub struct ProjectRequest {
 // to continue (only Claude uses it; for Codex the frontend sends thread/resume). ask_permissions
 // turns off the target's skipPermissions for this tab. If persistent is
 // set, starts an agent that runs detached on the target, or attaches to one that is running
-// (persistent_session.rs). project is set for a project tab (local only)
+// (persistent_session.rs). read_only is set for a sub-agent that must not change files. project is set for a project tab (local only)
 #[tauri::command]
 pub async fn agent_start(
     id: u32,
@@ -243,6 +243,7 @@ pub async fn agent_start(
     model: Option<String>,
     resume: Option<String>,
     ask_permissions: Option<bool>,
+    read_only: Option<bool>,
     persistent: Option<crate::persistent_session::PersistentRequest>,
     project: Option<ProjectRequest>,
     app_handle: AppHandle,
@@ -253,6 +254,11 @@ pub async fn agent_start(
     let mut cwd = resolve_cwd(&target, cwd)?;
 
     let mut argv = agent_argv(agent, target.is_local(), Permissions::of(&target, ask_permissions.unwrap_or(false)), model, resume)?;
+    if read_only.unwrap_or(false) && agent == Agent::Claude {
+        // It keeps the edit tools away; Bash still asks by the user's own rules. Codex gets a
+        // read-only sandbox through thread/start, sent by the frontend
+        argv.extend(["--disallowedTools".into(), "Edit,Write,NotebookEdit".into()]);
+    }
     if let Some(project) = &project {
         if !target.is_local() || agent == Agent::OpenCode {
             return Err("Project tabs are only available for local Claude and Codex".into());
