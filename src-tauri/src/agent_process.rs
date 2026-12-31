@@ -254,10 +254,8 @@ pub async fn agent_start(
     let mut cwd = resolve_cwd(&target, cwd)?;
 
     let mut argv = agent_argv(agent, target.is_local(), Permissions::of(&target, ask_permissions.unwrap_or(false)), model, resume)?;
-    if read_only.unwrap_or(false) && agent == Agent::Claude {
-        // It keeps the edit tools away; Bash still asks by the user's own rules. Codex gets a
-        // read-only sandbox through thread/start, sent by the frontend
-        argv.extend(["--disallowedTools".into(), "Edit,Write,NotebookEdit".into()]);
+    if read_only.unwrap_or(false) {
+        argv.extend(read_only_args(agent)?);
     }
     if let Some(project) = &project {
         if !target.is_local() || agent == Agent::OpenCode {
@@ -440,6 +438,17 @@ fn agent_argv(
     Ok(argv)
 }
 
+// What keeps a read-only sub-agent from changing files. An agent that cannot be kept from it is refused
+fn read_only_args(agent: Agent) -> Result<Vec<String>, String> {
+    match agent {
+        // It keeps the edit tools away; Bash still asks by the user's own rules
+        Agent::Claude => Ok(vec!["--disallowedTools".into(), "Edit,Write,NotebookEdit".into()]),
+        // A read-only sandbox through thread/start, sent by the frontend
+        Agent::Codex => Ok(Vec::new()),
+        _ => Err("Read-only sub-agents are only available for Claude and Codex".into()),
+    }
+}
+
 // The app's tools are an `sdk` MCP server: Claude Code sends its calls over stdout instead of starting
 // a process. Only that server's tools run without a permission prompt
 fn claude_project_args(project: &ProjectRequest) -> Result<Vec<String>, String> {
@@ -546,6 +555,13 @@ mod tests {
         assert_eq!(&claude[claude.len() - 4..], ["--permission-mode", "default", "--resume", "abc"]);
         assert_eq!(codex, ["codex", "app-server", "-c", "approval_policy=\"on-request\"", "-c", "sandbox_mode=\"read-only\""]);
         assert!(matches!(Permissions::of(&target, false), Permissions::Skip));
+    }
+
+    #[test]
+    fn read_only_is_refused_for_an_agent_that_cannot_be_kept_to_it() {
+        assert_eq!(read_only_args(Agent::Claude).unwrap(), ["--disallowedTools", "Edit,Write,NotebookEdit"]);
+        assert!(read_only_args(Agent::Codex).unwrap().is_empty());
+        assert!(read_only_args(Agent::OpenCode).is_err());
     }
 
     #[test]

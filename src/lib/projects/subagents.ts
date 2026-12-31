@@ -160,6 +160,8 @@ export class SubagentManager {
   async #start(parent: string, request: StartRequest) {
     const { project, agent, title, readOnly } = request;
     if (!request.prompt.trim()) throw new Error('The prompt is empty');
+    // Nothing would hold it to read-only, and read-only ones may share a working tree
+    if (readOnly && agent === 'opencode') throw new Error('OpenCode cannot be started read-only. Use claude or codex, or start it without read_only');
     const place = (await this.port.invoke('project_workplace', { project, cwd: request.cwd })) as { cwd: string; tree: string; maxSubagents: number };
     this.#checkLimits({ tree: place.tree, readOnly }, place.maxSubagents);
     const folder = (await this.port.invoke('project_workplace', { project, cwd: null })) as { cwd: string };

@@ -208,7 +208,8 @@ A chat tab with `project` (`TabSpec.project`, `TabInfo.project`, saved in `tabs.
 - `ChatTab` tells the end of a turn with `onTurnEnd`, once: by the `result` item, or by `busy` dropping without one. A `result` without a turn from us is one Claude began by itself after a background task; it is reported too. When the agent could not start at all, the page tells it (`setTabAgentState`)
 - The answer is saved (`subagents/<id>-<turn>.md`) before the main session is told, through its queue (`ChatTab.enqueue`). The queue is held after Stop and after every start. `heldByStart` tells the two apart: only the latter is released by the app. A report never restarts an agent the user stopped; it waits, visible, for Resume
 - Permission requests of a sub-agent are answered only by the user. The main agent is told that one is waiting, and has no tool for it
-- Read-only: Codex gets `sandbox: read-only` with `approvalPolicy: never`. The sandbox alone is not enough: with `approvals_reviewer = "auto_review"` in the user's config, Codex approves its own escalation and writes (seen with 0.180). Claude gets `--disallowedTools Edit,Write,NotebookEdit`; Bash follows the user's rules
+- Read-only: Codex gets `sandbox: read-only` with `approvalPolicy: never`. The sandbox alone is not enough: with `approvals_reviewer = "auto_review"` in the user's config, Codex approves its own escalation and writes (seen with 0.180). Claude gets `--disallowedTools Edit,Write,NotebookEdit`; Bash follows the user's rules. OpenCode is refused
+- **Sub-agents start without asking the user.** So a main session in a sandbox can have work done outside it, by an agent that follows the user's own permission rules for that folder. The home folder and the ones above it are refused as `cwd` (`workplace`)
 - `/rc` works together with the tools (Claude 2.1.358). Move… is not offered
 - **Not checked on a real machine**: the screen, and a tool call after resuming Claude
 

@@ -687,6 +687,10 @@ fn workplace(root: &Path, project: &str, cwd: Option<&str>, max_subagents: u32) 
     if !physical.is_dir() {
         return Err(format!("{} is not a directory", physical.display()));
     }
+    // An agent there could reach everything of the user's, which no single task needs
+    if dirs::home_dir().and_then(|home| home.canonicalize().ok()).is_some_and(|home| home.starts_with(&physical)) {
+        return Err(format!("{} is too wide. Choose the repository or folder the task is about", physical.display()));
+    }
     let tree = physical.ancestors().find(|d| std::fs::symlink_metadata(d.join(".git")).is_ok()).unwrap_or(&physical);
     let text = |path: &Path| crate::target::plain_path(path.to_path_buf()).to_string_lossy().into_owned();
     Ok(Workplace { tree: text(tree), cwd: text(&physical), max_subagents })
@@ -1205,6 +1209,10 @@ mod tests {
         assert_eq!(workplace(&root.0, &info.project, None, 4).unwrap().cwd, base.join(&info.project).to_string_lossy());
         assert!(tree(Path::new("src")).is_err());
         assert!(tree(&base.join("missing")).is_err());
+        let home = dirs::home_dir().unwrap();
+        for wide in [Path::new("/"), home.parent().unwrap(), &home] {
+            assert!(tree(wide).unwrap_err().contains("too wide"), "{}", wide.display());
+        }
         assert!(workplace(&root.0, "20261231-missing", None, 4).is_err());
     }
 

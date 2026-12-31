@@ -73,6 +73,12 @@ describe('starting a sub-agent', () => {
     expect(tabs).toHaveLength(2);
   });
 
+  it('refuses a read-only OpenCode, which nothing would hold to it', async () => {
+    const { tools, calls } = setup();
+    await expect(tools.start(request({ agent: 'opencode', readOnly: true }))).rejects.toThrow('cannot be started read-only');
+    expect(calls).toEqual([]);
+  });
+
   it('stops at the limit, and counts one waiting for the user', async () => {
     const { manager, tools, tabs } = setup(1);
     await tools.start(request());
