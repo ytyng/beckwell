@@ -3,7 +3,7 @@
 // The backend (src-tauri/src/settings.rs) limits the keys that may be changed with `EDITABLE_KEYS`, and before saving
 // it validates the whole config again with Config and build_targets. The validation here is for showing errors next to fields before sending.
 
-import { ALL_AGENTS, CHAT_AGENTS, type Agent } from './tab-spec';
+import { ALL_AGENTS, CHAT_AGENTS, LOCAL_TARGET, projectUnavailable, type Agent } from './tab-spec';
 import { DEFAULT_PANE_BREAKPOINTS, MAX_SPLITS } from './pane-layout';
 
 export const CONFIG_OVERRIDE_COMMAND_KEY = 'config_override_command';
@@ -99,6 +99,7 @@ export interface FormValues {
   startupTabTarget: string;
   startupTabMode: 'chat' | 'terminal';
   startupTabAgent: Agent;
+  startupTabProject: boolean;
   targets: TargetForm[];
   summaryEnabled: Toggle;
   summaryProvider: string;
@@ -188,6 +189,18 @@ export function emptyTarget(): TargetForm {
   return targetFromConfig({ name: '' });
 }
 
+/// Why the startup tab cannot be a project tab; '' when it can
+export function startupProjectUnavailable(values: FormValues): string {
+  const name = values.startupTabTarget;
+  const kind = name === LOCAL_TARGET ? 'local' : values.targets.find((t) => t.name.trim() === name)?.kind;
+  return projectUnavailable(values.startupTabMode, values.startupTabAgent, kind && { name, kind, agents: [], skipPermissions: false });
+}
+
+/// `project` is written only when it is turned off: versions before it refuse a startupTab with an unknown key
+function startupTabToConfig(values: FormValues): Record<string, unknown> {
+  return { target: values.startupTabTarget, mode: values.startupTabMode, agent: values.startupTabAgent, ...(values.startupTabProject ? {} : { project: false }) };
+}
+
 export function initialValues(view: SettingsView): FormValues {
   const v = view.local.values ?? {};
   const startupTab = obj(v.startupTab);
@@ -202,6 +215,7 @@ export function initialValues(view: SettingsView): FormValues {
     startupTabTarget: str(startupTab.target) || 'local',
     startupTabMode: startupTab.mode === 'terminal' ? 'terminal' : 'chat',
     startupTabAgent: AGENTS.includes(startupTab.agent as Agent) ? (startupTab.agent as Agent) : 'claude',
+    startupTabProject: startupTab.project !== false,
     targets: Array.isArray(v.targets) ? v.targets.map(targetFromConfig) : [],
     summaryEnabled: toggle(summary.enabled),
     summaryProvider: str(summary.provider),
@@ -385,15 +399,14 @@ export function buildChanges(values: FormValues, initial: FormValues, overridden
     const parsed = parseBreakpoints(now);
     if (now.trim() !== before.trim() && parsed.ok) changes.push({ key, op: 'set', value: parsed.value });
   }
-  const tab = (v: FormValues) =>
-    v.startupTabEnabled ? JSON.stringify({ target: v.startupTabTarget, mode: v.startupTabMode, agent: v.startupTabAgent }) : '';
+  const tab = (v: FormValues) => (v.startupTabEnabled ? JSON.stringify(startupTabToConfig(v)) : '');
   if (tab(values) !== tab(initial)) {
     changes.push(
       values.startupTabEnabled
         ? {
             key: 'startupTab',
             op: 'set',
-            value: { target: values.startupTabTarget, mode: values.startupTabMode, agent: values.startupTabAgent },
+            value: startupTabToConfig(values),
           }
         : { key: 'startupTab', op: 'unset' },
     );

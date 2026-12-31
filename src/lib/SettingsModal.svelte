@@ -18,6 +18,7 @@
     emptyTarget,
     initialValues,
     isOverridden,
+    startupProjectUnavailable,
     validate,
     type FormValues,
     type SaveOutcome,
@@ -321,7 +322,7 @@
           <div class="flex flex-col gap-1">
             <label class="flex items-center gap-2">
               <input type="checkbox" data-annotate="checkbox-startup-tab" disabled={locked('startupTab')} checked={values.startupTabEnabled} onchange={(e) => values && (values.startupTabEnabled = e.currentTarget.checked)} />
-              Choose the tab opened at startup <span class={muted}>(startupTab; default: a local Claude chat)</span>
+              Choose the tab opened at startup <span class={muted}>(startupTab; default: a local Claude project tab)</span>
             </label>
             {#if values.startupTabEnabled}
               <div class="ml-5 flex gap-2">
@@ -339,6 +340,10 @@
                     <option value={agent}>{AGENT_LABELS[agent]}</option>
                   {/each}
                 </select>
+                <label class="flex items-center gap-2" title={startupProjectUnavailable(values)}>
+                  <input type="checkbox" data-annotate="checkbox-startup-tab-project" disabled={locked('startupTab') || startupProjectUnavailable(values) !== ''} checked={values.startupTabProject && startupProjectUnavailable(values) === ''} onchange={(e) => values && (values.startupTabProject = e.currentTarget.checked)} />
+                  Project
+                </label>
               </div>
             {/if}
           </div>

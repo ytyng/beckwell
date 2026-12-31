@@ -2,7 +2,7 @@
 
 A Tauri app for using CLI agents such as Claude Code comfortably. It has one window, and each tab is one of the following.
 
-- Chat tab: a chat screen that starts an agent (Claude Code's stream-json, or Codex's app-server) and talks to it in JSON. At startup, if there is no setting, one local Claude chat tab opens
+- Chat tab: a chat screen that starts an agent (Claude Code's stream-json, or Codex's app-server) and talks to it in JSON. At startup, if there is no setting, one local Claude project tab opens
 - Terminal tab: an xterm.js terminal at the top and an ACE input area at the bottom; Command + Enter sends the input to the terminal
 
 Both kinds of tab can use, besides local, an SSH server or a Kubernetes deployment as the target. On the new tab screen (Cmd+T), you choose the target, the view (Chat / Terminal) and what to start (Claude / Codex / OpenCode / Shell).
@@ -191,7 +191,7 @@ At the bottom right of a chat tab's input field, an unobtrusive `+` (and the tab
 
 ### Project tabs
 
-A chat tab with `project` (`TabSpec.project`, `TabInfo.project`, saved in `tabs.json`) is the main session of a project tab: Claude or Codex, on this machine or an SSH target (`projectUnavailable` gives the reason otherwise), always started in the projects root (`projects_prepare`, asked on every start), with the app's tools and instructions.
+A chat tab with `project` (`TabSpec.project`, `TabInfo.project`, saved in `tabs.json`) is the main session of a project tab: Claude or Codex, on this machine or an SSH target (`projectUnavailable` gives the reason otherwise), always started in the projects root (`projects_prepare`, asked on every start), with the app's tools and instructions. The new tab screen starts with it chosen every time (the last session kind is not remembered). On the command line, a new chat without `DIRECTORY` is one (`project` in `resolve_request`); `DIRECTORY` and `--resume` name where to work, so they open ordinary tabs.
 
 - **The app writes the records, not the model**: the tools (`projects/tools.ts`) run in the page through the engine's `hostTools`, and pass the session ID the tab knows. `beckwell.json` is changed only by `projects.rs`, under a lock, and fields it does not know are kept
 - Claude gets `--mcp-config` (an `sdk` server), `--allowedTools mcp__beckwell_projects` and `--append-system-prompt` on every start (`claude_project_args`). Only that server's tools skip the permission prompt. Codex gets `dynamicTools` and `developerInstructions` in `thread/start`
@@ -632,7 +632,7 @@ Only one of Settings / About / Third-Party Licenses is in front. About and Licen
 - They are passed as arguments, so the message, name and summary together can be up to about ARG_MAX (1MB on macOS). Beyond that, `open` fails with E2BIG
 - The receiving side (`cli::request_from_args`) accumulates the requests in `CliState` and announces them with the `cli_request` event. The frontend takes them out with `take_cli_requests` and opens them (taking them removes them, so overlapping notifications do not open them twice). Arguments at startup go through the same path; at initialization, if there are requests, the frontend opens them instead of the startup tab (`startupTab`)
 - When the target is `local`, config.yaml is not read (local can be opened even if the settings are broken; same as the new tab screen)
-- When `--target` and the others are omitted, `local` / `chat` / `claude` (it does not follow startupTab or the new tab screen's previous choice, so results do not change when used from scripts)
+- When `--target` and the others are omitted, `local` / `chat` / `claude`, as a project tab when there is no `DIRECTORY` (it does not follow startupTab or the new tab screen's previous choice, so results do not change when used from scripts)
 - When a request arrives from a second process, a hidden app is also shown (`app.show()` + the window's `unminimize` / `show` / `set_focus`)
 - When a development build (outside a `.app`) is run through the symlink, the executable is started directly instead of `open`
 - `pnpm tauri dev` runs the executable directly, so it does not act as a client. To try it, make a symlink to `target/release/bundle/macos/Beckwell.app/Contents/MacOS/beckwell` in a temporary directory and run that
@@ -681,7 +681,7 @@ Both `@xterm/addon-web-links` and `linkHandler` (OSC 8) open links with `openUrl
 
 ### Tabs at startup
 
-`startupTab` (`target` / `mode` / `agent`) in `config.yaml` chooses the tab opened at startup. If none, a local Claude chat. A target not in `targets` falls back to local, and an agent not available on that target falls back to one that is. When checking on a real machine, this lets you open the tab you want without operating the new tab screen with keys, so use it.
+`startupTab` (`target` / `mode` / `agent` / `project`) in `config.yaml` chooses the tab opened at startup. If none, a local Claude project tab. A target not in `targets` falls back to local, and an agent not available on that target falls back to one that is. It is a project tab where the combination has one, unless `project: false`. When checking on a real machine, this lets you open the tab you want without operating the new tab screen with keys, so use it.
 
 ### Command+Q asks before quitting (macOS, `src-tauri/src/quit.rs`)
 

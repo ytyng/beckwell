@@ -15,8 +15,9 @@ const USAGE: &str = "\
 Usage: beckwell [options] [DIRECTORY]
 
 Without options, brings the window to the front.
-DIRECTORY opens a new tab in that working directory: relative to the caller for the local
-target, an absolute path on the target for the others.
+DIRECTORY opens an ordinary tab in that working directory (a new Claude or Codex chat
+without it is a project tab). The path is relative to the caller for the local target,
+and an absolute path on the target for the others.
 
 Options:
   -p, --preset-message <TEXT>  Open a new tab with TEXT in the message input
@@ -93,6 +94,8 @@ pub struct TabRequest {
     #[serde(skip)]
     pub notify: bool,
     pub cwd: Option<String>,
+    // Open a project tab: a new chat for which no directory was given
+    pub project: bool,
     // ID of the past session to continue
     pub resume: Option<String>,
     // Show all of that session's conversation, from the beginning
@@ -214,12 +217,15 @@ pub fn resolve_request(
         }
         crate::claude_sessions::check_session_id(session_id)?;
     }
+    // The same as the new tab screen. The frontend's projectUnavailable has the reasons
+    let mut project = agent_chat && options.resume.is_none() && options.cwd.is_none();
     if target_name != target::LOCAL_TARGET {
         let found = targets()?
             .into_iter()
             .find(|t| t.name == target_name)
             .ok_or_else(|| format!("Target \"{}\" is not defined in config.yaml", target_name))?;
         found.check_agent(agent)?;
+        project &= !matches!(found.connection, target::Connection::Kubernetes(_));
     }
     let cwd = options
         .cwd
@@ -248,6 +254,7 @@ pub fn resolve_request(
         submit: options.submit,
         notify: options.notify,
         cwd,
+        project,
         resume: options.resume.clone(),
         from_top: options.from_top,
         ask_permissions: options.ask_permissions,
@@ -703,6 +710,7 @@ mod tests {
                 submit: false,
                 notify: false,
                 cwd: None,
+                project: true,
                 resume: None,
                 ask_permissions: false,
                 from_top: false,
@@ -710,6 +718,22 @@ mod tests {
                 summary: None,
             })
         );
+    }
+
+    #[test]
+    fn a_new_chat_without_a_directory_is_a_project_tab() {
+        let project = |values: &[&str]| {
+            let nereid = Target { name: "nereid".to_string(), connection: Connection::Ssh("nereid".to_string()), ..york(vec![Agent::Claude, Agent::Codex]) };
+            resolve_request(&parse_args(args(values)).unwrap(), || Ok(vec![york(vec![Agent::Claude]), nereid])).unwrap().unwrap().project
+        };
+
+        assert!(project(&["-p", "hi"]));
+        assert!(project(&["-t", "--agent", "codex", "--target", "nereid", "--ask-permissions"]));
+        assert!(!project(&["-p", "hi", "."]));
+        assert!(!project(&["--resume", "abc"]));
+        assert!(!project(&["-t", "--mode", "terminal"]));
+        assert!(!project(&["-t", "--agent", "opencode"]));
+        assert!(!project(&["-t", "--target", "york"]));
     }
 
     #[test]
@@ -743,6 +767,7 @@ mod tests {
             submit: false,
             notify: true,
             cwd: None,
+            project: false,
             resume: None,
             ask_permissions: false,
             from_top: false,

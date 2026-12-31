@@ -174,6 +174,7 @@ mod tests {
             submit: true,
             notify: true,
             cwd: Some("/work/app".to_string()),
+            project: false,
             resume: None,
             ask_permissions: false,
             from_top: false,

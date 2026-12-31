@@ -72,6 +72,18 @@ describe('settings form', () => {
     ]);
   });
 
+  it('writes project for the startup tab only when it is turned off', () => {
+    const initial = initialValues(view({ targets: sample.targets }));
+    const change = (patch: Partial<typeof initial>) => buildChanges({ ...structuredClone(initial), startupTabEnabled: true, ...patch }, initial, [])[0];
+    const local = { target: 'local', mode: 'chat', agent: 'claude' };
+    expect(change({})).toEqual({ key: 'startupTab', op: 'set', value: local });
+    expect(change({ startupTabTarget: 'amedeo', startupTabAgent: 'codex' })).toEqual({ key: 'startupTab', op: 'set', value: { target: 'amedeo', mode: 'chat', agent: 'codex' } });
+    expect(change({ startupTabProject: false })).toEqual({ key: 'startupTab', op: 'set', value: { ...local, project: false } });
+    const saved = initialValues(view({ startupTab: { ...local, project: false } }));
+    expect(saved.startupTabProject).toBe(false);
+    expect(buildChanges(structuredClone(saved), saved, [])).toEqual([]);
+  });
+
   it('edits the projects folder and refuses a relative path', () => {
     const initial = initialValues(view({ projects: { dir: '~/p' } }));
     expect(initial.projectsDir).toBe('~/p');

@@ -138,6 +138,9 @@ struct StartupTab {
     target: String,
     mode: TabMode,
     agent: target::Agent,
+    // Open it as a project tab. The frontend ignores it for a combination that has none
+    #[serde(default = "default_true")]
+    project: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
@@ -145,6 +148,10 @@ struct StartupTab {
 pub(crate) enum TabMode {
     Chat,
     Terminal,
+}
+
+fn default_true() -> bool {
+    true
 }
 
 fn default_target_name() -> String {
@@ -1291,6 +1298,14 @@ fn is_app_url(url: &tauri::Url, dev: bool) -> bool {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn the_startup_tab_is_a_project_tab_unless_turned_off() {
+        let project = |yaml: &str| serde_yaml::from_str::<super::StartupTab>(yaml).map(|tab| tab.project);
+        assert!(project("{mode: chat, agent: claude}").unwrap());
+        assert!(!project("{mode: chat, agent: codex, project: false}").unwrap());
+        assert!(project("{mode: chat, agent: codex, project: 1}").is_err());
+    }
+
     #[test]
     fn the_webview_stays_in_the_app() {
         let goes = |url: &str, dev| super::is_app_url(&url.parse().unwrap(), dev);

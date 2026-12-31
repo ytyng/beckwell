@@ -160,7 +160,7 @@ beckwell/
 
 ## Usage
 
-At startup, the app reopens the tabs that were open when it last quit (see "Tab restore"). If no tabs were open, one local Claude chat tab opens (configurable with `startupTab`).
+At startup, the app reopens the tabs that were open when it last quit (see "Tab restore"). If no tabs were open, one local Claude project tab opens (configurable with `startupTab`).
 
 ### New tab
 
@@ -320,7 +320,7 @@ Choosing Persistent for Session on the new tab screen starts claude on the targe
 
 ### Project tab
 
-A project tab is for asking without first choosing a repository or folder. On the new tab screen, choose `local` or an SSH target, Chat, Claude or Codex, and **Project** in the Session row.
+A project tab is for asking without first choosing a repository or folder. On the new tab screen, choose `local` or an SSH target, Chat, and Claude or Codex. **Project** in the Session row is chosen from the start; choose **Normal** for a chat in the working directory.
 
 - The agent runs in the projects folder (`~/beckwell-projects`, or `projects.dir`). For work worth keeping, it creates `<YYYYMMDD>-<topic>/` there and keeps a summary of the conversation in `PROJECT.md`. Small questions are just answered
 - `beckwell.json` in the same folder is written by the app: the machine, the start date, the status and the sessions the work was done in
@@ -338,7 +338,7 @@ A project tab is for asking without first choosing a repository or folder. On th
 - **When the SSH target is a Mac**: for an `indexDir` in iCloud Drive, or work in Documents or Desktop, turn on "Allow full disk access for remote users" in System Settings > General > Sharing > Remote Login on that Mac; otherwise macOS refuses access over SSH, and Beckwell says that the index cannot be read or written. Claude may also say `Not logged in` there, because its login is in the Keychain, which SSH sessions cannot read until it is unlocked (`security unlock-keychain`)
 - If a report cannot be saved because the connection is lost, Beckwell keeps it and tries again every minute, also after a restart. A change that could not be saved is always told to the agent as an error
 - A project tab cannot be **Persistent** as well (while disconnected, nobody would answer the agent's tool calls), and is not available on Kubernetes (the records would be lost with the pod). OpenCode can only be a sub-agent
-- The `beckwell` command always opens ordinary tabs, never project tabs
+- The `beckwell` command opens a project tab too, unless it is given a `DIRECTORY` or `--resume`
 - A session that was not started in a project tab does not get the tools in Codex when it is continued in one
 
 ### Terminal tab
@@ -396,7 +396,7 @@ beckwell -p "ls -la" --mode terminal --agent shell
 | `--notify` | Show an OS notification when opening the tab. The title is `--title`, the body `--summary` |
 | `--license` | Prints Beckwell's license and the third-party notices to stdout and exits (does not start or contact the app). The Windows release build is a GUI-subsystem program and shows nothing in a console, so redirect it there: `beckwell.exe --license > licenses.txt` |
 
-- Giving `DIRECTORY` opens a new tab with that directory as cwd (`-t` is not needed). Local relative paths are resolved from the directory where the CLI was run, so `beckwell .` is the same as `beckwell "${PWD}"`. Without `-t`, it can be combined with a message from standard input (`git diff | beckwell .`). Works for both local chats and terminals. For a remote target, `DIRECTORY` is an absolute path on the target (it is not looked up on this machine); without it, the target's `workingDirectory` is used
+- Giving `DIRECTORY` opens a new tab with that directory as cwd (`-t` is not needed). Local relative paths are resolved from the directory where the CLI was run, so `beckwell .` is the same as `beckwell "${PWD}"`. Without `-t`, it can be combined with a message from standard input (`git diff | beckwell .`). Works for both local chats and terminals. For a remote target, `DIRECTORY` is an absolute path on the target (it is not looked up on this machine); without it, a terminal or OpenCode tab uses the target's `workingDirectory`, and a new Claude or Codex chat is a project tab
 - When neither `-p` nor `-t` is given and standard input is a pipe or a file, its contents become the message. Input from a terminal is not read
 - `--target` / `--mode` / `--agent` / `--ask-permissions` / `--title` / `--summary` / `--notify` are used only when opening a new tab (if none of `-p` / `-t` / `--resume` / `DIRECTORY` / standard input is given, they are ignored with a warning)
 - `--title` and `--summary` are joined into one line (newlines become spaces), and the name is cut at 100 characters and the summary at 500. A value of only whitespace is treated as not given. They can be set on both chat and terminal tabs
@@ -487,11 +487,12 @@ workingDirectory: ~/workspace/my-project
 # Reopen the tabs that were open at quit on the next launch (default true)
 restoreTabs: true
 
-# Tab opened at startup (default: a local Claude chat; only when there are no tabs to reopen)
+# Tab opened at startup (default: a local Claude project tab; only when there are no tabs to reopen)
 startupTab:
   target: local    # default local
   mode: chat       # chat / terminal
   agent: claude    # claude / codex / shell (shell is terminal only)
+  project: true    # Optional. A project tab, where there is one (default true); false for an ordinary chat
 
 # Targets other than local
 targets:
@@ -533,7 +534,7 @@ tabSummary:
 - `startupCommand`: a command run automatically in the shell when a local shell terminal tab is opened (optional)
 - `workingDirectory`: the working directory used when a local chat tab's `cwd` field is empty (optional). If not given, the home directory
 - `restoreTabs`: reopen the tabs that were open at quit on the next launch (optional; default `true`). The state is kept in `tabs.json` (the same directory as the configuration file). With `false`, it is not even written. See "Tab restore"
-- `startupTab`: the tab opened at startup (optional). Opened when there are no tabs to reopen (first launch, quitting after closing all tabs, `restoreTabs: false`). A target that is not in `targets` opens as `local`
+- `startupTab`: the tab opened at startup (optional). Opened when there are no tabs to reopen (first launch, quitting after closing all tabs, `restoreTabs: false`). A target that is not in `targets` opens as `local`. It is a project tab (see "Project tab") unless `project: false`; where there is none (Terminal, OpenCode, Kubernetes), an ordinary tab opens. Versions before 0.73.0 refuse the configuration file when it has `project`
 - `targets`: the list of targets other than local (optional)
   - `name`: the name shown on the new tab screen. `local` cannot be used
   - Write exactly one of `ssh` or `kubernetes`

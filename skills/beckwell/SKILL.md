@@ -47,7 +47,7 @@ beckwell [-p TEXT | -t] [-s] [--target NAME] [--mode chat|terminal]
 | `--summary <TEXT>` | Summary of the tab (summary bar, tab tooltip, session list). It stays until the tab is closed |
 | `--notify` | Show an OS notification when the tab opens: `--title` as its title, `--summary` as its text |
 | `--license` | Print Beckwell's license and the third-party notices to stdout and exit. Opens no tab and does not contact the app. On Windows, redirect it (`beckwell.exe --license > licenses.txt`): the release build is a GUI program and shows no console output |
-| `DIRECTORY` | Working directory of the tab. For the local target, a relative path is resolved from where you run the command. For other targets, an absolute path on the target |
+| `DIRECTORY` | Working directory of the tab. For the local target, a relative path is resolved from where you run the command. For other targets, an absolute path on the target. Without it, a new Claude or Codex chat is a project tab (see "Project tabs") |
 
 A tab is opened only when `-p`, `-t`, `--resume`, `DIRECTORY` or a message on standard input is
 given. With none of them, `beckwell` only brings the window to the front, and
@@ -105,6 +105,17 @@ keep the prompt in a file):
   not replace them. The user can rename the tab by double-clicking it; the summary
   cannot be changed in the app.
 - Give both when you open a tab for a task, so the user can tell the tabs apart.
+
+## Project tabs
+
+From 0.73, a new Claude or Codex chat opened without `DIRECTORY` or `--resume` is a project
+tab (not on Kubernetes). The agent runs in `~/beckwell-projects` on the target, keeps a record
+of the work there, can search past ones, and starts sub-agents in the folders it needs.
+
+- Work in one known repository: give `DIRECTORY`. The tab is an ordinary chat in it.
+- A question or a task that belongs to no single folder: leave `DIRECTORY` out, and write the
+  absolute paths it concerns in the message.
+- Older versions open an ordinary chat in `workingDirectory` instead.
 
 ## Notification
 
