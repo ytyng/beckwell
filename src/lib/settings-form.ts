@@ -97,6 +97,7 @@ export interface FormValues {
   paneRows: string;
   notifyWaiting: Toggle;
   notifyFinished: Toggle;
+  projectsDir: string;
   apiKeyMode: 'op' | 'direct';
   apiKeyInput: string;
   removeApiKey: boolean;
@@ -194,6 +195,7 @@ export function initialValues(view: SettingsView): FormValues {
     paneRows: breakpointsText(obj(v.panes).rowBreakpoints, DEFAULT_PANE_BREAKPOINTS.rowBreakpoints),
     notifyWaiting: toggle(notifications.waiting),
     notifyFinished: toggle(notifications.finished),
+    projectsDir: str(obj(v.projects).dir),
     // People who keep the key in the file are shown that state; everyone else is pointed to 1Password first
     apiKeyMode: apiKeySet ? 'direct' : 'op',
     apiKeyInput: '',
@@ -278,6 +280,13 @@ export function validate(values: FormValues, initial: FormValues, overridden: st
     values.overrideCommand.trim() !== initial.overrideCommand.trim(),
     validateCommand(values.overrideCommand),
   );
+  const projectsDir = values.projectsDir.trim();
+  add(
+    'projects.dir',
+    projectsDir !== initial.projectsDir.trim(),
+    // C:\\ and the like are absolute on Windows. The backend checks it again for the platform it runs on
+    projectsDir === '' || /^(\/|~\/|[A-Za-z]:[\\/])/.test(projectsDir) ? null : 'Use an absolute path or one starting with ~/',
+  );
   const interval = values.summaryInterval.trim();
   add(
     'tabSummary.intervalSeconds',
@@ -319,6 +328,7 @@ export function buildChanges(values: FormValues, initial: FormValues, overridden
     flag('restoreTabs', values.restoreTabs, initial.restoreTabs),
     flag('notifications.waiting', values.notifyWaiting, initial.notifyWaiting),
     flag('notifications.finished', values.notifyFinished, initial.notifyFinished),
+    text('projects.dir', values.projectsDir, initial.projectsDir),
     flag('tabSummary.enabled', values.summaryEnabled, initial.summaryEnabled),
     text('tabSummary.provider', values.summaryProvider, initial.summaryProvider),
     text('tabSummary.display', values.summaryDisplay, initial.summaryDisplay),

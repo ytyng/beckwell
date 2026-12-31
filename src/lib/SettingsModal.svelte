@@ -361,6 +361,16 @@
           {@render notes('notifications.finished')}
         </section>
 
+        <!-- Projects -->
+        <section class="flex flex-col gap-2">
+          <div role="heading" aria-level="3" class={heading}>Projects</div>
+          <label class="flex flex-col gap-1">
+            <span>Folder for the records of project tabs <span class={muted}>(projects.dir)</span></span>
+            <input class={input} placeholder="~/beckwell-projects" data-annotate="input-projects-dir" disabled={locked('projects.dir')} value={values.projectsDir} oninput={(e) => values && (values.projectsDir = e.currentTarget.value)} />
+          </label>
+          {@render notes('projects.dir')}
+        </section>
+
         <!-- Panes -->
         <section class="flex flex-col gap-2">
           <div role="heading" aria-level="3" class={heading}>Panes</div>

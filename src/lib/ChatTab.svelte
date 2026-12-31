@@ -23,6 +23,8 @@
   import { canDispatch, createQueued, mergeUp, takeNext, type QueuedMessage } from '$lib/chat/queue';
   import { isExternalLink, LINK_ATTRIBUTE } from '$ai-chat/markdown.ts';
   import { COPY_BUTTON_CLASS, handleCopyClick } from '$ai-chat/copy.ts';
+  import { PROJECT_INSTRUCTIONS } from '$lib/projects/instructions';
+  import { createProjectTools, PROJECT_TOOL_SERVER } from '$lib/projects/tools';
   import { ruleText } from '$lib/chat/rule-text';
   import ToolInput from '$lib/chat/ToolInput.svelte';
   import DiffCounts from '$lib/chat/DiffCounts.svelte';
@@ -79,6 +81,8 @@
     persistent?: boolean;
     // Ask for permissions even if the target skips them (a session handed over by another program)
     askPermissions?: boolean;
+    // The main session of a project tab: runs in the projects root with the app's tools (src/lib/projects/)
+    project?: boolean;
     // Show all of the initialResume session's conversation from the beginning (the --from-top command-line option)
     initialFromTop?: boolean;
     // Called when the conversation grows or a response ends (schedules generation of the tab name and summary; tab-summary.ts)
@@ -93,7 +97,7 @@
     // Tab names and summaries remembered per session. Shown in the list of sessions to resume
     sessionSummaries?: SavedSessionSummaries;
   };
-  let { active, visible, rect, target, avatar, agent, presetMessage, initialSubmit, initialCwd, initialResume, initialAttach, initialNotes, initialModel, persistent = false, askPermissions = false, initialFromTop = false, generation, allocateProcessId, onTitleChange, onAgentStateChange, onAttention, onMoveSession, terminalOpen = false, onToggleTerminal, onActivity, onStateChange, summaryBar = false, summaryAvailable = false, onToggleSummaryBar, sessionSummaries }: Props = $props();
+  let { active, visible, rect, target, avatar, agent, presetMessage, initialSubmit, initialCwd, initialResume, initialAttach, initialNotes, initialModel, persistent = false, askPermissions = false, project = false, initialFromTop = false, generation, allocateProcessId, onTitleChange, onAgentStateChange, onAttention, onMoveSession, terminalOpen = false, onToggleTerminal, onActivity, onStateChange, summaryBar = false, summaryAvailable = false, onToggleSummaryBar, sessionSummaries }: Props = $props();
   const remote = target !== LOCAL_TARGET;
   const agentLabel = AGENT_LABELS[agent];
   // Replaced by the list the agent reports once it launches (Claude)
@@ -519,6 +523,9 @@
       processResume = resume;
       // Do not let the sub-terminal use the working directory reported by the previous process as its cwd
       reportedCwd = '';
+      // The root can be moved in the settings between launches, so ask every time
+      if (project) cwdInput = await invoke<string>('projects_prepare');
+      if (destroyed) return;
       const cwd = cwdInput || null;
       // Output can arrive before the launch response, so create it first
       protocol = createProtocol(agent, createHost(id), {
@@ -528,6 +535,7 @@
         fullHistory: fromTop,
         persistent,
         model: model || null,
+        ...(project ? { hostTools: createProjectTools({ invoke, session: projectSession }), threadParams: { developerInstructions: PROJECT_INSTRUCTIONS } } : {}),
       });
       commands = withAppCommands(protocol.hostCommands ?? []);
       const startedProtocol = protocol;
@@ -542,6 +550,7 @@
         resume,
         askPermissions,
         persistent: nextPersistentId ? { id: nextPersistentId, attach: attach !== null } : null,
+        project: project ? { instructions: PROJECT_INSTRUCTIONS, toolServer: PROJECT_TOOL_SERVER } : null,
       });
       if (destroyed) {
         await invoke('agent_stop', { id });
@@ -574,6 +583,12 @@
       starting = false;
       launching = false;
     }
+  }
+
+  // The session recorded in a project (the one calling the tool). A call can only come from a session that has started
+  function projectSession() {
+    const sessionId = session?.sessionId;
+    return sessionId ? { agent, sessionId } : null;
   }
 
   // Reattach to a persistent session whose connection dropped. The screen is rebuilt from the replay of the output so far
@@ -634,8 +649,9 @@
   let moving = $state(false);
   let moveError = $state('');
   // Session that can be moved. A resumed session that has not been sent anything gets no init event and session stays empty
+  // Project tabs work with the records on this machine, so they are not moved either.
   // Persistent sessions are not moved (copying the record leaves the agent running on the target where it was)
-  const movableSessionId = $derived(agent === 'claude' && !persistent ? session?.sessionId || processResume : null);
+  const movableSessionId = $derived(agent === 'claude' && !persistent && !project ? session?.sessionId || processResume : null);
 
   async function openMove() {
     moveOpen = true;
@@ -1522,6 +1538,9 @@
           data-annotate="persistent-badge"
         >Persistent{persistentId ? ` ${persistentId.slice(0, 8)}` : ''}</span>
       {/if}
+      {#if project}
+        <span class="shrink-0 px-1.5 py-0.5 rounded bg-[#2f4f7d] text-[#eee]" title="Project tab. The agent keeps records of the work in the projects folder" data-annotate="project-badge">Project</span>
+      {/if}
       {#if sandbox === true}
         <button
           type="button"
@@ -1553,8 +1572,9 @@
         <input
           class="flex-1 min-w-0 bg-[#1e1e1e] border border-[#333] rounded px-2 py-1 text-[#ddd] focus:outline-none focus:border-[#666]"
           bind:value={cwdInput}
+          readonly={project}
           placeholder={remote ? `directory on ${target}` : '~/workspace/...'}
-          onkeydown={(e) => e.key === 'Enter' && !persistentLive && startSession()}
+          onkeydown={(e) => e.key === 'Enter' && !persistentLive && !project && startSession()}
         />
       </label>
     </div>

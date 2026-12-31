@@ -72,6 +72,15 @@ describe('settings form', () => {
     ]);
   });
 
+  it('edits the projects folder and refuses a relative path', () => {
+    const initial = initialValues(view({ projects: { dir: '~/p' } }));
+    expect(initial.projectsDir).toBe('~/p');
+    expect(buildChanges({ ...initial, projectsDir: ' /tmp/p ' }, initial, [])).toEqual([{ key: 'projects.dir', op: 'set', value: '/tmp/p' }]);
+    expect(buildChanges({ ...initial, projectsDir: '' }, initial, [])).toEqual([{ key: 'projects.dir', op: 'unset' }]);
+    expect(validate({ ...initial, projectsDir: 'p' }, initial, [])).toHaveProperty(['projects.dir']);
+    expect(validate({ ...initial, projectsDir: 'C:\\p' }, initial, [])).toEqual({});
+  });
+
   it('switches the two notifications separately', () => {
     const initial = initialValues(view({ notifications: { waiting: true, finished: false } }));
     expect([initial.notifyWaiting, initial.notifyFinished]).toEqual(['true', 'false']);

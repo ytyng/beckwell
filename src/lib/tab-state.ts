@@ -6,7 +6,7 @@
 //
 // The page (+page.svelte) depends on Tauri and cannot be mounted in vitest, so this file depends on neither Tauri nor the DOM
 
-import { agentChoices, isAgent, isChatAgent, LOCAL_TARGET, type Agent, type ChatAgent, type TargetInfo } from './tab-spec';
+import { agentChoices, isAgent, isChatAgent, LOCAL_TARGET, projectAvailable, type Agent, type ChatAgent, type TargetInfo } from './tab-spec';
 
 export const TAB_STATE_VERSION = 1;
 
@@ -34,6 +34,8 @@ export type SavedChatTab = {
   // Ask for permissions even on a target with skipPermissions
   askPermissions?: boolean;
   attach?: string;
+  // The main session of a project tab
+  project?: boolean;
   model?: string;
   draft?: string;
   // A per-tab ID used to pair with open in the draft record (chat/drafts.ts)
@@ -96,6 +98,7 @@ function parseTab(value: unknown): SavedTab | null {
       persistent: tab.persistent === true ? true : undefined,
       askPermissions: tab.askPermissions === true ? true : undefined,
       attach: optionalString(tab.attach),
+      project: tab.project === true ? true : undefined,
       model: optionalString(tab.model),
       draft: optionalString(tab.draft),
       draftId: optionalString(tab.draftId),
@@ -160,6 +163,7 @@ function openable(tab: SavedTab, targets: TargetInfo[]): SavedTab | null {
   if (tab.kind === 'chat' && tab.persistent && !(tab.agent === 'claude' && target.kind === 'ssh')) {
     return { ...tab, persistent: undefined, attach: undefined };
   }
+  if (tab.kind === 'chat' && tab.project && !projectAvailable('chat', tab.agent, target)) return { ...tab, project: undefined };
   return tab;
 }
 

@@ -83,4 +83,22 @@ describe('NewTab.svelte', () => {
     expect(button('Persistent').disabled).toBe(true);
     unmount(component);
   });
+
+  it('offers Project only for chat with Claude or Codex on the local target', async () => {
+    const { component, button, choose } = await mountNewTab();
+    choose('Project');
+    expect(button('Project').className).toContain('border-[#b8862f]');
+
+    choose('Codex');
+    expect(button('Project').className).toContain('border-[#b8862f]');
+
+    // A bare shell or a remote target cannot use it, and the choice is dropped
+    choose('nereid');
+    expect(button('Project').disabled).toBe(true);
+    choose('local');
+    expect(button('Normal').className).toContain('border-[#b8862f]');
+    choose('Terminal');
+    expect(button('Project').disabled).toBe(true);
+    unmount(component);
+  });
 });

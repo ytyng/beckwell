@@ -1,7 +1,7 @@
 // The backend of chat tabs. Starts an agent (Claude Code's stream-json, Codex's app-server) as a
 // child process and relays JSON lines on stdin / stdout to and from the frontend. The JSON content
 // is not interpreted
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Write};
 use std::process::{Child, ChildStdin, ExitStatus, Stdio};
@@ -218,11 +218,21 @@ impl Permissions {
     }
 }
 
+// What a project tab adds to the start of the agent (src/lib/projects/)
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProjectRequest {
+    // How to work with projects, added to the agent's own system prompt
+    instructions: String,
+    // The name of the app's tool server. The frontend answers its calls (hostTools)
+    tool_server: String,
+}
+
 // Starts an agent. target is the target's name (local when omitted). resume is the ID of a session
 // to continue (only Claude uses it; for Codex the frontend sends thread/resume). ask_permissions
 // turns off the target's skipPermissions for this tab. If persistent is
 // set, starts an agent that runs detached on the target, or attaches to one that is running
-// (persistent_session.rs)
+// (persistent_session.rs). project is set for a project tab (local only)
 #[tauri::command]
 pub async fn agent_start(
     id: u32,
@@ -234,6 +244,7 @@ pub async fn agent_start(
     resume: Option<String>,
     ask_permissions: Option<bool>,
     persistent: Option<crate::persistent_session::PersistentRequest>,
+    project: Option<ProjectRequest>,
     app_handle: AppHandle,
 ) -> Result<AgentStarted, String> {
     let agent = agent.unwrap_or(Agent::Claude);
@@ -242,6 +253,15 @@ pub async fn agent_start(
     let mut cwd = resolve_cwd(&target, cwd)?;
 
     let mut argv = agent_argv(agent, target.is_local(), Permissions::of(&target, ask_permissions.unwrap_or(false)), model, resume)?;
+    if let Some(project) = &project {
+        if !target.is_local() || agent == Agent::OpenCode {
+            return Err("Project tabs are only available for local Claude and Codex".into());
+        }
+        // Codex receives both through thread/start, sent by the frontend
+        if agent == Agent::Claude {
+            argv.extend(claude_project_args(project)?);
+        }
+    }
     if let Some(persistent) = &persistent {
         if agent != Agent::Claude {
             return Err("Persistent sessions are only available for Claude".into());
@@ -414,6 +434,31 @@ fn agent_argv(
     Ok(argv)
 }
 
+// The app's tools are an `sdk` MCP server: Claude Code sends its calls over stdout instead of starting
+// a process. Only that server's tools run without a permission prompt
+fn claude_project_args(project: &ProjectRequest) -> Result<Vec<String>, String> {
+    let name = &project.tool_server;
+    if name.is_empty() || !name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
+        return Err("Invalid tool server name".into());
+    }
+    let instructions = project.instructions.trim();
+    if instructions.is_empty() || instructions.starts_with('-') || instructions.contains('\0') {
+        return Err("Invalid project instructions".into());
+    }
+    // An npm-installed claude is a .cmd on Windows, and cmd.exe takes no newline in an argument
+    let instructions = if cfg!(windows) { instructions.replace(['\r', '\n'], " ") } else { instructions.to_string() };
+    let servers = serde_json::json!({ "mcpServers": { name.as_str(): { "type": "sdk", "name": name } } });
+    // --mcp-config and --allowedTools take several values, so an option must follow each of them
+    Ok(vec![
+        "--mcp-config".into(),
+        servers.to_string(),
+        "--allowedTools".into(),
+        format!("mcp__{name}"),
+        "--append-system-prompt".into(),
+        instructions,
+    ])
+}
+
 // A value placed in the startup arguments. A value starting with `-` would be read as an option, so
 // it is refused. The refused value is not included in the error (so that an API key or the like
 // entered by mistake is not shown on screen as is)
@@ -495,6 +540,31 @@ mod tests {
         assert_eq!(&claude[claude.len() - 4..], ["--permission-mode", "default", "--resume", "abc"]);
         assert_eq!(codex, ["codex", "app-server", "-c", "approval_policy=\"on-request\"", "-c", "sandbox_mode=\"read-only\""]);
         assert!(matches!(Permissions::of(&target, false), Permissions::Skip));
+    }
+
+    #[test]
+    fn claude_project_args_allow_only_the_tools_of_the_app() {
+        // Arrange
+        let project = |tool_server: &str, instructions: &str| ProjectRequest { tool_server: tool_server.into(), instructions: instructions.into() };
+
+        // Act
+        let args = claude_project_args(&project("beckwell_projects", "Line 1")).unwrap();
+
+        // Assert
+        assert_eq!(
+            args,
+            [
+                "--mcp-config",
+                r#"{"mcpServers":{"beckwell_projects":{"name":"beckwell_projects","type":"sdk"}}}"#,
+                "--allowedTools",
+                "mcp__beckwell_projects",
+                "--append-system-prompt",
+                "Line 1"
+            ]
+        );
+        assert!(claude_project_args(&project("x Bash", "a")).is_err());
+        assert!(claude_project_args(&project("x", "--dangerously-skip-permissions")).is_err());
+        assert!(claude_project_args(&project("x", " ")).is_err());
     }
 
     #[test]

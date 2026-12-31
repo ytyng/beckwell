@@ -21,6 +21,7 @@ mod notices;
 mod notify;
 mod panes;
 mod persistent_session;
+mod projects;
 #[cfg(target_os = "macos")]
 mod quit;
 mod session_summaries;
@@ -111,6 +112,9 @@ struct Config {
     // Which OS notifications chat tabs show (notify.rs)
     #[serde(default)]
     notifications: notify::NotificationsConfig,
+    // Where project tabs keep their records (projects.rs)
+    #[serde(default)]
+    projects: projects::ProjectsConfig,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -1208,6 +1212,10 @@ pub fn run() {
             claude_sandbox::claude_sandbox_set,
             persistent_session::persistent_sessions,
             persistent_session::persistent_session_stop,
+            projects::projects_prepare,
+            projects::project_create,
+            projects::project_update_summary,
+            projects::project_search,
             attachments::save_attachment,
             attachments::import_attachment,
             terminal_input,

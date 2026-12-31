@@ -11,6 +11,7 @@
     loadLastTabSpec,
     normalizeTabSpec,
     persistentAvailable,
+    projectAvailable,
     saveLastTabSpec,
     type Agent,
     type TabMode,
@@ -48,24 +49,29 @@
   let yolo = $derived(currentTarget?.skipPermissions ?? false);
   let canPersist = $derived(persistentAvailable(spec.mode, spec.agent, currentTarget));
 
+  let canProject = $derived(projectAvailable(spec.mode, spec.agent, currentTarget));
+
   function select(row: Row, value: string) {
     focusedRow = row;
     if (row === 'target') spec.target = value;
     else if (row === 'mode') spec.mode = value as TabMode;
     else if (row === 'agent') spec.agent = value as Agent;
-    else spec.persistent = value === 'persistent';
+    else {
+      spec.persistent = value === 'persistent';
+      spec.project = value === 'project';
+    }
     spec = normalizeTabSpec(spec, targets);
   }
 
   function currentValue(row: Row): string {
-    return row === 'session' ? (spec.persistent ? 'persistent' : 'normal') : spec[row];
+    return row === 'session' ? (spec.persistent ? 'persistent' : spec.project ? 'project' : 'normal') : spec[row];
   }
 
   // The values selectable in that row (unselectable ones are skipped)
   function valuesOf(row: Row): string[] {
     if (row === 'target') return targets.map((t) => t.name);
     if (row === 'mode') return MODES;
-    if (row === 'session') return canPersist ? ['normal', 'persistent'] : ['normal'];
+    if (row === 'session') return ['normal', ...(canPersist ? ['persistent'] : []), ...(canProject ? ['project'] : [])];
     return agents.filter((c) => !c.disabled).map((c) => c.agent);
   }
 
@@ -188,6 +194,16 @@
               canPersist
                 ? 'The agent keeps running on the target when the tab is closed or the connection drops. Reconnect to continue'
                 : 'Chat with Claude on ssh targets only',
+              '',
+            )}
+            {@render option(
+              'session',
+              'project',
+              'Project',
+              !canProject,
+              canProject
+                ? 'Ask without choosing a folder. The agent keeps records of the work in the projects folder and can search past ones'
+                : 'Chat with Claude or Codex on the local target only',
               '',
             )}
           {:else}

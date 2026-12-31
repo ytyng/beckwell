@@ -63,7 +63,7 @@
   // attach is the ID of the persistent session a reopened chat tab connects to first. terminalAgent is what the terminal tab started (used when reopening)
   // submitMessage is text sent automatically after opening (--submit). Not written to tabs.json, so it is not sent twice when reopened
   // fromTop shows the resumed conversation from the beginning (--from-top). Not written to tabs.json either: a reopened tab opens at the last message
-  type TabInfo = { id: number; title: string; kind: TabKind; target: string; agent: ChatAgent; presetMessage?: string; submitMessage?: string; cwd?: string; agentState?: AgentState; resume?: string; attach?: string; notes?: TransferNote[]; model?: string; persistent?: boolean; askPermissions?: boolean; fromTop?: boolean; side?: SideInfo; autoTitle?: string; userTitle?: string; summary?: string; userSummary?: string; terminalAgent?: Agent; draftId?: string; group?: number };
+  type TabInfo = { id: number; title: string; kind: TabKind; target: string; agent: ChatAgent; presetMessage?: string; submitMessage?: string; cwd?: string; agentState?: AgentState; resume?: string; attach?: string; notes?: TransferNote[]; model?: string; persistent?: boolean; askPermissions?: boolean; project?: boolean; fromTop?: boolean; side?: SideInfo; autoTitle?: string; userTitle?: string; summary?: string; userSummary?: string; terminalAgent?: Agent; draftId?: string; group?: number };
   // A tab the command line asked to open (Rust's cli::TabRequest)
   type CliTabRequest = TabSpec & { message: string | null; submit: boolean; cwd: string | null; resume: string | null; ask_permissions: boolean; from_top: boolean; title: string | null; summary: string | null };
   // startPromise: sending close_shell before start_shell finishes registering does nothing and leaves an orphan PTY, so closing waits for it
@@ -388,15 +388,15 @@
   function openTab(spec: TabSpec, replaceId?: number, message?: string, cwd?: string): number | undefined {
     if (spec.mode === 'chat') {
       const agent = isChatAgent(spec.agent) ? spec.agent : 'claude';
-      return createChatTab(spec.target, agent, replaceId, message, cwd, undefined, undefined, undefined, spec.persistent);
+      return createChatTab(spec.target, agent, replaceId, message, cwd, undefined, undefined, undefined, spec.persistent, undefined, undefined, spec.project);
     }
     return createTerminalTab(spec.target, spec.agent, replaceId, message, cwd);
   }
 
-  function createChatTab(target: string, agent: ChatAgent, replaceId?: number, presetMessage?: string, cwd?: string, resume?: string, notes?: TransferNote[], model?: string, persistent?: boolean, attach?: string, draftId: string = newDraftId()): number | undefined {
+  function createChatTab(target: string, agent: ChatAgent, replaceId?: number, presetMessage?: string, cwd?: string, resume?: string, notes?: TransferNote[], model?: string, persistent?: boolean, attach?: string, draftId: string = newDraftId(), project?: boolean): number | undefined {
     if (!ready) return;
     const id = nextTabId++;
-    addTab({ id, title: target === LOCAL_TARGET ? `Chat ${id}` : target, kind: 'chat', target, agent, presetMessage, cwd, resume, attach, notes, model, persistent, draftId }, replaceId);
+    addTab({ id, title: target === LOCAL_TARGET ? `Chat ${id}` : target, kind: 'chat', target, agent, presetMessage, cwd, resume, attach, notes, model, persistent, draftId, project }, replaceId);
     summarizer?.track(id, () => chatTabs[id]?.summaryText() ?? '', () => !(chatTabs[id]?.isBusy() ?? false), () => chatTabs[id]?.sessionKey() ?? null);
     return id;
   }
@@ -875,6 +875,7 @@
       resume: snapshot ? snapshot.resume ?? undefined : tab.resume,
       persistent: tab.persistent || undefined,
       askPermissions: tab.askPermissions || undefined,
+      project: tab.project || undefined,
       attach: snapshot ? snapshot.attach ?? undefined : tab.attach,
       model: snapshot ? snapshot.model || undefined : tab.model,
       draft: snapshot ? snapshot.draft || undefined : tab.presetMessage,
@@ -915,7 +916,7 @@
         if (tab.kind === 'launcher') return { id: createLauncherTab() };
         const id = tab.kind === 'terminal'
           ? createTerminalTab(tab.target, tab.agent, undefined, tab.draft, tab.cwd)
-          : createChatTab(tab.target, tab.agent, undefined, tab.draft, tab.cwd, tab.resume, undefined, tab.model, tab.persistent, tab.attach, tab.draftId);
+          : createChatTab(tab.target, tab.agent, undefined, tab.draft, tab.cwd, tab.resume, undefined, tab.model, tab.persistent, tab.attach, tab.draftId, tab.project);
         const info = tabs.find((t) => t.id === id);
         if (info) {
           info.autoTitle = tab.autoTitle;
@@ -1667,6 +1668,7 @@
             initialModel={tab.model}
             persistent={tab.persistent ?? false}
             askPermissions={tab.askPermissions ?? false}
+            project={tab.project ?? false}
             initialFromTop={tab.fromTop ?? false}
             generation={agentGeneration}
             allocateProcessId={() => nextAgentProcessId++}

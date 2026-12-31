@@ -305,6 +305,17 @@ Choosing Persistent for Session on the new tab screen starts claude on the targe
 - claude's output and what was sent are kept on the target in `~/.beckwell/sessions/<ID>/` (deleted when the session is ended). The longer the session, the larger it gets, and the longer the replay takes when reconnecting
 - The target needs an sh-compatible login shell and `mkfifo` / `tail` / `awk`. On Linux where `systemd-logind` has `KillUserProcesses=yes`, logging out stops claude too
 
+### Project tab
+
+A project tab is for asking without first choosing a repository or folder. On the new tab screen, choose the `local` target, Chat, Claude or Codex, and **Project** in the Session row.
+
+- The agent runs in the projects folder (`~/beckwell-projects`, or `projects.dir`). For work worth keeping, it creates `<YYYYMMDD>-<topic>/` there and keeps a summary of the conversation in `PROJECT.md`. Small questions are just answered
+- `beckwell.json` in the same folder is written by the app: the machine, the start date, the status and the sessions the work was done in
+- Ask "have we done this before?" and the agent searches the records of past projects
+- If you edit `PROJECT.md` yourself, the agent has to carry your edits over before it can replace the file
+- `AGENTS.md` and `CLAUDE.md` in the projects folder explain the layout to agents opened there outside Beckwell. They are created once and never overwritten
+- OpenCode and targets other than local cannot be used. A session that was not started in a project tab does not get the tools in Codex when it is continued in one
+
 ### Terminal tab
 
 1. The terminal is shown at the top and the input area at the bottom
@@ -512,6 +523,8 @@ tabSummary:
 - `notifications`: OS notifications of chat tabs you are not looking at (optional). See "Notifications"
   - `waiting`: a permission request or a question is waiting for your answer (default `true`)
   - `finished`: the reply ended (default `true`)
+- `projects`: project tabs (optional). See "Project tab"
+  - `dir`: the folder for the records (default `~/beckwell-projects`). An absolute path or one starting with `~/`. Existing records are not moved when it is changed
 - `panes`: split panes (optional). See "Split panes"
   - `columnBreakpoints`: add a column each time the width goes past one of these (default `[1100]`). Up to 3 ascending whole numbers greater than 0. `[]` never splits side by side
   - `rowBreakpoints`: add a row each time the height goes past one of these (default `[]`). The same rules as `columnBreakpoints`
