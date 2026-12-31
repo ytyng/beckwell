@@ -18,7 +18,7 @@ export function isAgent(value: unknown): value is Agent {
 }
 // persistent means a persistent session (it runs detached on the target and can be reattached from where it was even if the connection drops).
 // project means the main session of a project tab (src/lib/projects/): it runs in the projects root with the app's tools.
-// Neither can be given from the command line, and startupTab has only project, so they may be omitted
+// persistent cannot be given from the command line or startupTab
 export type TabSpec = { target: string; mode: TabMode; agent: Agent; persistent?: boolean; project?: boolean };
 // agents are the agents usable on that target (targets[].agents in config.yaml; all if omitted).
 // skipPermissions marks a target that launches with permission prompts skipped (targets[].skipPermissions; always false for local)

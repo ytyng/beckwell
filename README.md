@@ -338,7 +338,7 @@ A project tab is for asking without first choosing a repository or folder. On th
 - **When the SSH target is a Mac**: for an `indexDir` in iCloud Drive, or work in Documents or Desktop, turn on "Allow full disk access for remote users" in System Settings > General > Sharing > Remote Login on that Mac; otherwise macOS refuses access over SSH, and Beckwell says that the index cannot be read or written. Claude may also say `Not logged in` there, because its login is in the Keychain, which SSH sessions cannot read until it is unlocked (`security unlock-keychain`)
 - If a report cannot be saved because the connection is lost, Beckwell keeps it and tries again every minute, also after a restart. A change that could not be saved is always told to the agent as an error
 - A project tab cannot be **Persistent** as well (while disconnected, nobody would answer the agent's tool calls), and is not available on Kubernetes (the records would be lost with the pod). OpenCode can only be a sub-agent
-- The `beckwell` command always opens ordinary tabs, never project tabs
+- The `beckwell` command opens a project tab too, unless it is given a `DIRECTORY` or `--resume`
 - A session that was not started in a project tab does not get the tools in Codex when it is continued in one
 
 ### Terminal tab
@@ -396,7 +396,7 @@ beckwell -p "ls -la" --mode terminal --agent shell
 | `--notify` | Show an OS notification when opening the tab. The title is `--title`, the body `--summary` |
 | `--license` | Prints Beckwell's license and the third-party notices to stdout and exits (does not start or contact the app). The Windows release build is a GUI-subsystem program and shows nothing in a console, so redirect it there: `beckwell.exe --license > licenses.txt` |
 
-- Giving `DIRECTORY` opens a new tab with that directory as cwd (`-t` is not needed). Local relative paths are resolved from the directory where the CLI was run, so `beckwell .` is the same as `beckwell "${PWD}"`. Without `-t`, it can be combined with a message from standard input (`git diff | beckwell .`). Works for both local chats and terminals. For a remote target, `DIRECTORY` is an absolute path on the target (it is not looked up on this machine); without it, the target's `workingDirectory` is used
+- Giving `DIRECTORY` opens a new tab with that directory as cwd (`-t` is not needed). Local relative paths are resolved from the directory where the CLI was run, so `beckwell .` is the same as `beckwell "${PWD}"`. Without `-t`, it can be combined with a message from standard input (`git diff | beckwell .`). Works for both local chats and terminals. For a remote target, `DIRECTORY` is an absolute path on the target (it is not looked up on this machine); without it, a terminal or OpenCode tab uses the target's `workingDirectory`, and a new Claude or Codex chat is a project tab
 - When neither `-p` nor `-t` is given and standard input is a pipe or a file, its contents become the message. Input from a terminal is not read
 - `--target` / `--mode` / `--agent` / `--ask-permissions` / `--title` / `--summary` / `--notify` are used only when opening a new tab (if none of `-p` / `-t` / `--resume` / `DIRECTORY` / standard input is given, they are ignored with a warning)
 - `--title` and `--summary` are joined into one line (newlines become spaces), and the name is cut at 100 characters and the summary at 500. A value of only whitespace is treated as not given. They can be set on both chat and terminal tabs
