@@ -307,21 +307,25 @@ Choosing Persistent for Session on the new tab screen starts claude on the targe
 
 ### Project tab
 
-A project tab is for asking without first choosing a repository or folder. On the new tab screen, choose the `local` target, Chat, Claude or Codex, and **Project** in the Session row.
+A project tab is for asking without first choosing a repository or folder. On the new tab screen, choose `local` or an SSH target, Chat, Claude or Codex, and **Project** in the Session row.
 
 - The agent runs in the projects folder (`~/beckwell-projects`, or `projects.dir`). For work worth keeping, it creates `<YYYYMMDD>-<topic>/` there and keeps a summary of the conversation in `PROJECT.md`. Small questions are just answered
 - `beckwell.json` in the same folder is written by the app: the machine, the start date, the status and the sessions the work was done in
 - Ask "have we done this before?" and the agent searches the records of past projects
-- For a large part of the work, or one that belongs in a repository, the agent starts sub-agents (Claude, Codex or OpenCode; local only). Each one is an ordinary chat tab in the right folder: watch it, answer its permission requests, or write to it. The bar at the top of the project tab lists them
+- For a large part of the work, or one that belongs in a repository, the agent starts sub-agents (Claude, Codex or OpenCode, on the same target). Each one is an ordinary chat tab in the right folder: watch it, answer its permission requests, or write to it. The bar at the top of the project tab lists them
 - When a sub-agent ends its turn, its answer is saved in `subagents/` in the project folder and sent to the project tab. If you have stopped the project tab, it waits in the queue until you press Resume
 - With `projects.indexDir` set to a folder your machines share (for example `~/Library/Mobile Documents/com~apple~CloudDocs/beckwell-index` in iCloud Drive), the summary of each project is also copied to `<indexDir>/<machine>/<project>.md`. An agent on another machine then answers "we are already doing this, on that machine, in that session". It is off by default, because the summaries leave the machine. Only summaries are shared, not the files or the conversation, and each machine writes only its own folder, so the machines need different names
 - The first time a project uses a folder for a sub-agent, a card shows the agent, the folder and the whole prompt, and nothing starts until you press **Allow**. The folder is then remembered for that project (a read-only permission does not cover changing files). Folders inside it are asked about separately. `projects.confirmSubagents` can also be `always` or `never`. The answers are kept in `project-approvals.json` next to the configuration file; delete it to be asked again
-- Up to 4 sub-agents work at a time (`projects.maxSubagents`), and two of them cannot change files in the same git working tree at once. Sub-agents use your own permission settings. A read-only one cannot write at all in Codex; in Claude the edit tools are off, but a shell command can still write if your rules allow it; OpenCode cannot be started read-only
+- Up to 4 sub-agents work at a time (`projects.maxSubagents`), and two of them cannot change files in the same git working tree at once. Sub-agents use your own permission settings. A read-only one cannot write at all in Codex, and runs without MCP servers; in Claude the edit tools are off, but a shell command can still write if your rules allow it, so it is asked about as one that can change files; OpenCode cannot be started read-only
 - Quitting Beckwell cuts off the sub-agents that are working. On the next launch their tabs reopen, and the project tab shows a held message about each
 - **Files** in the header shows the files of the project beside the conversation, with previews of Markdown, PDF, images, CSV / TSV, `.xlsx` (the values of the first 1000 rows and 100 columns) and text. Web pages are shown as text. Other files, such as `.xls` and `.docx`, open in the default app
 - If you edit `PROJECT.md` yourself, the agent has to carry your edits over before it can replace the file
 - `AGENTS.md` and `CLAUDE.md` in the projects folder explain the layout to agents opened there outside Beckwell. They are created once and never overwritten
-- OpenCode and targets other than local cannot be used. A session that was not started in a project tab does not get the tools in Codex when it is continued in one
+- **On an SSH target**, the agent, its sub-agents and the records are all on the target. The folder and the limits come from the `projects` section of `~/.config/beckwell/config.yaml` on the target, if it has one (its `config_override_command` is not run); otherwise the defaults are used. Only `confirmSubagents` is taken from this machine, and the allowed folders are kept here, because agents on the target could change the settings there. The target needs only a plain `sh`. **Files** previews files up to 20 MB from there
+- If a report cannot be saved because the connection is lost, Beckwell keeps it and tries again every minute, also after a restart. A change that could not be saved is always told to the agent as an error
+- A project tab cannot be **Persistent** as well (while disconnected, nobody would answer the agent's tool calls), and is not available on Kubernetes (the records would be lost with the pod). OpenCode can only be a sub-agent
+- The `beckwell` command always opens ordinary tabs, never project tabs
+- A session that was not started in a project tab does not get the tools in Codex when it is continued in one
 
 ### Terminal tab
 

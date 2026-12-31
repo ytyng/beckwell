@@ -11,11 +11,11 @@ import type { SubagentInfo } from './projects/subagents';
 
 function parseSubagent(value: unknown): SubagentInfo | undefined {
   if (!value || typeof value !== 'object') return undefined;
-  const { id, project, parent, title, cwd, tree, readOnly, running } = value as Record<string, unknown>;
+  const { id, target, project, parent, title, cwd, tree, readOnly, running } = value as Record<string, unknown>;
   if (typeof id !== 'number' || typeof project !== 'string' || typeof parent !== 'string' || typeof title !== 'string') return undefined;
   if (typeof cwd !== 'string' || typeof tree !== 'string') return undefined;
   // When unsure, keep it read-only
-  return { id, project, parent, title, cwd, tree, readOnly: readOnly !== false, running: running === true };
+  return { id, target: typeof target === 'string' && target !== '' ? target : LOCAL_TARGET, project, parent, title, cwd, tree, readOnly: readOnly !== false, running: running === true };
 }
 
 export const TAB_STATE_VERSION = 1;

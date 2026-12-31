@@ -47,9 +47,15 @@ export function persistentAvailable(mode: TabMode, agent: Agent, target?: Target
   return mode === 'chat' && agent === 'claude' && target?.kind === 'ssh';
 }
 
-// Combinations where a project tab can be chosen. The records are on this machine, and OpenCode (ACP) has no way to call the app's tools
+// Why a project tab cannot be chosen; '' when it can. The records are on the target's disk, and OpenCode (ACP) has no way to call the app's tools
+export function projectUnavailable(mode: TabMode, agent: Agent, target?: TargetInfo): string {
+  if (mode !== 'chat' || (agent !== 'claude' && agent !== 'codex')) return 'Chat with Claude or Codex only';
+  if (target?.kind === 'kubernetes') return 'Not on Kubernetes targets: the records would be lost with the pod';
+  return target ? '' : 'Unknown target';
+}
+
 export function projectAvailable(mode: TabMode, agent: Agent, target?: TargetInfo): boolean {
-  return mode === 'chat' && (agent === 'claude' || agent === 'codex') && target?.kind === 'local';
+  return projectUnavailable(mode, agent, target) === '';
 }
 
 // Move combinations that cannot be chosen (a target removed from the config, an agent not selectable for that view or target) to ones that can

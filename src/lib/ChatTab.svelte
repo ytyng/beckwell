@@ -582,7 +582,7 @@
       // Do not let the sub-terminal use the working directory reported by the previous process as its cwd
       reportedCwd = '';
       // The root can be moved in the settings between launches, so ask every time
-      if (project) cwdInput = await invoke<string>('projects_prepare');
+      if (project) cwdInput = await invoke<string>('projects_prepare', { target });
       if (destroyed) return;
       const cwd = cwdInput || null;
       // Output can arrive before the launch response, so create it first
@@ -593,7 +593,7 @@
         fullHistory: fromTop,
         persistent,
         model: model || null,
-        ...(project ? { hostTools: createProjectTools({ invoke, session: projectSession, subagents: subagentTools, onProject: (name) => (currentProject = name) }), threadParams: { developerInstructions: PROJECT_INSTRUCTIONS } } : {}),
+        ...(project ? { hostTools: createProjectTools({ invoke: (command, args) => invoke(command, { target, ...args }), session: projectSession, subagents: subagentTools, onProject: (name) => (currentProject = name) }), threadParams: { developerInstructions: PROJECT_INSTRUCTIONS } } : {}),
         // Without 'never', a command leaves the sandbox once an approval is given, which Codex can do by itself (approvals_reviewer: auto_review)
         ...(subagent?.readOnly ? { threadParams: { sandbox: 'read-only', approvalPolicy: 'never' }, requireNoMcpTools: true, mcpToolsRemainMessage: (servers: string[]) => `A read-only sub-agent does not start while MCP servers offer tools, because those run outside its sandbox (${servers.join(', ')})` } : {}),
       });
@@ -715,7 +715,7 @@
   let moving = $state(false);
   let moveError = $state('');
   // Session that can be moved. A resumed session that has not been sent anything gets no init event and session stays empty
-  // Project tabs work with the records on this machine, so they are not moved either.
+  // Project tabs work with the records on their target, so they are not moved either.
   // Persistent sessions are not moved (copying the record leaves the agent running on the target where it was)
   const movableSessionId = $derived(agent === 'claude' && !persistent && !project && !subagent ? session?.sessionId || processResume : null);
 
@@ -1968,7 +1968,7 @@
     </div>
   </div>
   {#if filesOpen}
-    <FileExplorer project={currentProject} revision={filesRevision} onClose={() => (filesOpen = false)} />
+    <FileExplorer {target} project={currentProject} revision={filesRevision} onClose={() => (filesOpen = false)} />
   {/if}
   </div>
 

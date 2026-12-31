@@ -84,7 +84,7 @@ describe('NewTab.svelte', () => {
     unmount(component);
   });
 
-  it('offers Project only for chat with Claude or Codex on the local target', async () => {
+  it('offers Project for chat with Claude or Codex, but not on Kubernetes, and says why', async () => {
     const { component, button, choose } = await mountNewTab();
     choose('Project');
     expect(button('Project').className).toContain('border-[#b8862f]');
@@ -92,9 +92,15 @@ describe('NewTab.svelte', () => {
     choose('Codex');
     expect(button('Project').className).toContain('border-[#b8862f]');
 
-    // A bare shell or a remote target cannot use it, and the choice is dropped
     choose('nereid');
+    expect(button('Project').className).toContain('border-[#b8862f]');
+    choose('OpenCode');
     expect(button('Project').disabled).toBe(true);
+
+    choose('york');
+    choose('Claude');
+    expect(button('Project').disabled).toBe(true);
+    expect(button('Project').title).toContain('lost with the pod');
     choose('local');
     expect(button('Normal').className).toContain('border-[#b8862f]');
     choose('Terminal');

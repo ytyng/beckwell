@@ -28,6 +28,11 @@ use serde::{Deserialize, Serialize};
 use crate::project_approvals::{Approvals, ConfirmPolicy, Request};
 use crate::settings::write_file_atomically;
 
+#[path = "projects_remote.rs"]
+mod remote;
+
+pub use remote::check_target;
+
 const RECORD_FILE: &str = "beckwell.json";
 const SUMMARY_FILE: &str = "PROJECT.md";
 const SUBAGENTS_DIR: &str = "subagents";
@@ -135,6 +140,9 @@ pub struct SubagentRecord {
     outcome: Option<String>,
     #[serde(default)]
     turns: u32,
+    // The key of the last report saved (TurnReport)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    last_report: Option<String>,
     started_at: String,
     updated_at: String,
 }
@@ -206,11 +214,15 @@ pub fn machine_name() -> String {
     static NAME: std::sync::OnceLock<String> = std::sync::OnceLock::new();
     NAME.get_or_init(|| {
         let name = system_name();
-        // The host name can carry the domain of the network it is in
-        let name: String = name.split('.').next().unwrap_or_default().chars().filter(|c| c.is_alphanumeric() || matches!(c, '-' | '_')).collect();
-        if name.is_empty() { "unknown".into() } else { name }
+        folder_name(&name)
     })
     .clone()
+}
+
+fn folder_name(host: &str) -> String {
+    // The host name can carry the domain of the network it is in
+    let name: String = host.split('.').next().unwrap_or_default().chars().filter(|c| c.is_alphanumeric() || matches!(c, '-' | '_')).collect();
+    if name.is_empty() { "unknown".into() } else { name }
 }
 
 fn system_name() -> String {
@@ -281,19 +293,7 @@ impl Index {
         }
         let record = read_record(directory)?;
         let summary = read_plain(&directory.join(SUMMARY_FILE)).map_err(|e| describe("read", &directory.join(SUMMARY_FILE), e))?;
-        let header = IndexHeader {
-            app: record.app,
-            machine: self.machine.clone(),
-            project: project.into(),
-            title: record.title,
-            status: record.status,
-            started_at: record.started_at,
-            updated_at: record.updated_at,
-            path: directory.to_string_lossy().into_owned(),
-            sessions: session_refs(&record.sessions),
-        };
-        let header = serde_yaml::to_string(&header).map_err(|e| e.to_string())?;
-        write_file_atomically(&self.file(project), &format!("---\n{header}---\n\n{summary}"))
+        write_file_atomically(&self.file(project), &index_text(&self.machine, project, &directory.to_string_lossy(), &record, &summary)?)
     }
 
     // Writes the projects that are missing or changed since: ones from before the index was turned on,
@@ -366,15 +366,34 @@ impl Index {
     }
 }
 
-// None: it does not match. Err: it could not be read
+fn index_text(machine: &str, project: &str, path: &str, record: &ProjectRecord, summary: &str) -> Result<String, String> {
+    let header = IndexHeader {
+        app: record.app.clone(),
+        machine: machine.into(),
+        project: project.into(),
+        title: record.title.clone(),
+        status: record.status.clone(),
+        started_at: record.started_at.clone(),
+        updated_at: record.updated_at.clone(),
+        path: path.into(),
+        sessions: session_refs(&record.sessions),
+    };
+    let header = serde_yaml::to_string(&header).map_err(|e| e.to_string())?;
+    Ok(format!("---\n{header}---\n\n{summary}"))
+}
+
 fn match_index_file(path: &Path, words: &[String]) -> Result<Option<(usize, ProjectMatch)>, ()> {
-    let text = read_plain(path).map_err(|_| ())?;
+    match_index_text(&path.to_string_lossy(), &read_plain(path).map_err(|_| ())?, words)
+}
+
+// None: it does not match. Err: it is not an index file
+fn match_index_text(path: &str, text: &str, words: &[String]) -> Result<Option<(usize, ProjectMatch)>, ()> {
     let (header, summary) = text.strip_prefix("---\n").and_then(|rest| rest.split_once("\n---\n")).ok_or(())?;
     let header: IndexHeader = serde_yaml::from_str(header).map_err(|_| ())?;
     let Some(score) = score(&header.project, &header.title, summary, words) else { return Ok(None) };
     let item = ProjectMatch {
         project: header.project,
-        path: path.to_string_lossy().into_owned(),
+        path: path.into(),
         title: header.title,
         status: header.status,
         machine: header.machine,
@@ -440,13 +459,19 @@ fn is_date(text: &str) -> bool {
     text.len() == 8 && text.bytes().all(|b| b.is_ascii_digit())
 }
 
+fn unknown_project(project: &str) -> String {
+    format!("Unknown project: {project}. Use the project name returned by create_project or search_projects")
+}
+
+fn is_project_name(project: &str) -> bool {
+    project.split_once('-').is_some_and(|(date, topic)| is_date(date) && !topic.is_empty()) && !project.contains(['/', '\\', ':']) && !project.contains(char::is_control)
+}
+
 // The names come from an agent, so only a folder directly under the root with the app's record in it
 // is accepted (a symlink could lead anywhere)
 fn project_dir(root: &Path, project: &str) -> Result<PathBuf, String> {
-    let unknown = || format!("Unknown project: {project}. Use the project name returned by create_project or search_projects");
-    let valid = project.split_once('-').is_some_and(|(date, topic)| is_date(date) && !topic.is_empty())
-        && !project.contains(['/', '\\', ':', '\0']);
-    if !valid {
+    let unknown = || unknown_project(project);
+    if !is_project_name(project) {
         return Err(unknown());
     }
     let path = root.join(project);
@@ -463,9 +488,12 @@ fn read_record(directory: &Path) -> Result<ProjectRecord, String> {
     serde_json::from_str(&text).map_err(|e| describe("parse", &path, e))
 }
 
+fn record_text(record: &ProjectRecord) -> Result<String, String> {
+    serde_json::to_string_pretty(record).map(|text| format!("{text}\n")).map_err(|e| e.to_string())
+}
+
 fn write_record(directory: &Path, record: &ProjectRecord) -> Result<(), String> {
-    let text = serde_json::to_string_pretty(record).map_err(|e| e.to_string())?;
-    write_file_atomically(&directory.join(RECORD_FILE), &format!("{text}\n"))
+    write_file_atomically(&directory.join(RECORD_FILE), &record_text(record)?)
 }
 
 fn add_session(record: &mut ProjectRecord, session: Option<SessionRef>, now: &str) {
@@ -536,8 +564,8 @@ fn summary_text(title: &str, summary: &str) -> String {
     }
 }
 
-/// `now` is the local time with its offset (ISO 8601), given by the frontend.
-fn create(root: &Path, topic: &str, title: &str, session: Option<SessionRef>, now: &str) -> Result<ProjectInfo, String> {
+/// The title in one line, and the folder name (without the number a second one of the same name gets).
+fn new_names(topic: &str, title: &str, now: &str) -> Result<(String, String), String> {
     let title = one_line(title, TITLE_MAX_CHARS);
     if title.is_empty() {
         return Err("The title is empty".into());
@@ -546,9 +574,33 @@ fn create(root: &Path, topic: &str, title: &str, session: Option<SessionRef>, no
     if !is_date(&date) {
         return Err(format!("Invalid time: {now}"));
     }
+    Ok((title, format!("{date}-{}", topic_slug(topic))))
+}
+
+fn new_record(title: &str, machine: &str, session: Option<SessionRef>, now: &str) -> (ProjectRecord, String) {
+    let text = summary_text(title, "(No summary yet)");
+    let mut record = ProjectRecord {
+        version: 1,
+        app: "Beckwell".into(),
+        machine: machine.into(),
+        title: title.into(),
+        status: "active".into(),
+        started_at: now.into(),
+        updated_at: now.into(),
+        sessions: Vec::new(),
+        subagents: Vec::new(),
+        summary_hash: Some(content_hash(&text)),
+        extra: Default::default(),
+    };
+    add_session(&mut record, session, now);
+    (record, text)
+}
+
+/// `now` is the local time with its offset (ISO 8601), given by the frontend.
+fn create(root: &Path, topic: &str, title: &str, session: Option<SessionRef>, now: &str) -> Result<ProjectInfo, String> {
+    let (title, base) = new_names(topic, title, now)?;
     prepare(root)?;
     let _lock = WRITE_LOCK.lock().unwrap_or_else(|p| p.into_inner());
-    let base = format!("{date}-{}", topic_slug(topic));
     let mut project = base.clone();
     let mut serial = 1;
     let directory = loop {
@@ -563,27 +615,14 @@ fn create(root: &Path, topic: &str, title: &str, session: Option<SessionRef>, no
             Err(e) => return Err(describe("create", &directory, e)),
         }
     };
-    let text = summary_text(&title, "(No summary yet)");
-    let mut record = ProjectRecord {
-        version: 1,
-        app: "Beckwell".into(),
-        machine: machine_name(),
-        title: title.clone(),
-        status: "active".into(),
-        started_at: now.into(),
-        updated_at: now.into(),
-        sessions: Vec::new(),
-        subagents: Vec::new(),
-        summary_hash: Some(content_hash(&text)),
-        extra: Default::default(),
-    };
-    add_session(&mut record, session, now);
+    let (record, text) = new_record(&title, &machine_name(), session, now);
     write_file_atomically(&directory.join(SUMMARY_FILE), &text)?;
     write_record(&directory, &record)?;
     Ok(ProjectInfo { project, path: directory.to_string_lossy().into_owned(), title, index_error: None })
 }
 
-fn update_summary(root: &Path, project: &str, update: SummaryUpdate, session: Option<SessionRef>, now: &str) -> Result<ProjectInfo, String> {
+// Changes the record and returns the new PROJECT.md. current is the one there now, path is only for the message
+fn apply_summary(record: &mut ProjectRecord, current: Option<&str>, path: &str, update: SummaryUpdate, session: Option<SessionRef>, now: &str) -> Result<String, String> {
     if update.summary.trim().is_empty() {
         return Err("The summary is empty".into());
     }
@@ -593,6 +632,23 @@ fn update_summary(root: &Path, project: &str, update: SummaryUpdate, session: Op
     if update.status.as_deref().is_some_and(|status| status != "active" && status != "done") {
         return Err("status must be \"active\" or \"done\"".into());
     }
+    let edited = current.is_some_and(|text| record.summary_hash.as_deref() != Some(content_hash(text).as_str()));
+    if edited && !update.replace_edited {
+        return Err(format!(
+            "{path} was edited outside of this tool, so it was not replaced. Read it, carry the edits over into the summary, and call again with replace_edited: true"
+        ));
+    }
+    let text = summary_text(&record.title, &update.summary);
+    record.summary_hash = Some(content_hash(&text));
+    if let Some(status) = update.status {
+        record.status = status;
+    }
+    record.updated_at = now.into();
+    add_session(record, session, now);
+    Ok(text)
+}
+
+fn update_summary(root: &Path, project: &str, update: SummaryUpdate, session: Option<SessionRef>, now: &str) -> Result<ProjectInfo, String> {
     let _lock = WRITE_LOCK.lock().unwrap_or_else(|p| p.into_inner());
     let directory = project_dir(root, project)?;
     let mut record = read_record(&directory)?;
@@ -602,21 +658,8 @@ fn update_summary(root: &Path, project: &str, update: SummaryUpdate, session: Op
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
         Err(e) => return Err(describe("read", &path, e)),
     };
-    let edited = current.as_deref().is_some_and(|text| record.summary_hash.as_deref() != Some(content_hash(text).as_str()));
-    if edited && !update.replace_edited {
-        return Err(format!(
-            "{} was edited outside of this tool, so it was not replaced. Read it, carry the edits over into the summary, and call again with replace_edited: true",
-            path.display()
-        ));
-    }
-    let text = summary_text(&record.title, &update.summary);
+    let text = apply_summary(&mut record, current.as_deref(), &path.to_string_lossy(), update, session, now)?;
     write_file_atomically(&path, &text)?;
-    record.summary_hash = Some(content_hash(&text));
-    if let Some(status) = update.status {
-        record.status = status;
-    }
-    record.updated_at = now.into();
-    add_session(&mut record, session, now);
     write_record(&directory, &record)?;
     Ok(ProjectInfo { project: project.into(), path: directory.to_string_lossy().into_owned(), title: record.title, index_error: None })
 }
@@ -639,34 +682,46 @@ fn snippet(text: &str, words: &[String]) -> String {
     chars.iter().skip(start).take(SNIPPET_CHARS).collect()
 }
 
+fn query_words(query: &str) -> Vec<String> {
+    query.to_lowercase().split_whitespace().map(String::from).collect()
+}
+
+fn match_project(project: String, path: String, record: ProjectRecord, summary: &str, words: &[String]) -> Option<(usize, ProjectMatch)> {
+    let score = score(&project, &record.title, summary, words)?;
+    let item = ProjectMatch {
+        path,
+        project,
+        title: record.title,
+        status: record.status,
+        machine: record.machine,
+        on_this_machine: true,
+        started_at: record.started_at,
+        updated_at: record.updated_at,
+        sessions: session_refs(&record.sessions),
+        snippet: snippet(summary, words),
+    };
+    Some((score, item))
+}
+
+fn best_matches(mut found: Vec<(usize, ProjectMatch)>) -> Vec<ProjectMatch> {
+    found.sort_by(|(a_score, a), (b_score, b)| b_score.cmp(a_score).then_with(|| b.updated_at.cmp(&a.updated_at)).then_with(|| b.project.cmp(&a.project)));
+    found.into_iter().take(SEARCH_LIMIT).map(|(_, item)| item).collect()
+}
+
 /// The projects containing the most of the words in `query`, newest first among equals. An empty
 /// query lists the latest ones.
 fn search(root: &Path, index: Option<&Index>, query: &str) -> Result<SearchResult, String> {
-    let words: Vec<String> = query.to_lowercase().split_whitespace().map(String::from).collect();
+    let words = query_words(query);
     let mut found = Vec::new();
     for (project, directory) in project_dirs(root)? {
         // One broken record must not hide the others
         let Ok(record) = read_record(&directory) else { continue };
         let summary = read_plain(&directory.join(SUMMARY_FILE)).unwrap_or_default();
-        let Some(score) = score(&project, &record.title, &summary, &words) else { continue };
-        let item = ProjectMatch {
-            path: directory.to_string_lossy().into_owned(),
-            project,
-            title: record.title,
-            status: record.status,
-            machine: record.machine,
-            on_this_machine: true,
-            started_at: record.started_at,
-            updated_at: record.updated_at,
-            sessions: session_refs(&record.sessions),
-            snippet: snippet(&summary, &words),
-        };
-        found.push((score, item));
+        found.extend(match_project(project, directory.to_string_lossy().into_owned(), record, &summary, &words));
     }
     let (others, incomplete) = index.map(|index| index.search(&words, INDEX_TIMEOUT)).unwrap_or_default();
     found.extend(others);
-    found.sort_by(|(a_score, a), (b_score, b)| b_score.cmp(a_score).then_with(|| b.updated_at.cmp(&a.updated_at)).then_with(|| b.project.cmp(&a.project)));
-    Ok(SearchResult { matches: found.into_iter().take(SEARCH_LIMIT).map(|(_, item)| item).collect(), incomplete })
+    Ok(SearchResult { matches: best_matches(found), incomplete })
 }
 
 /// Where a sub-agent would work.
@@ -735,7 +790,7 @@ fn path_text(path: &Path) -> String {
     crate::target::plain_path(path.to_path_buf()).to_string_lossy().into_owned()
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct NewSubagent {
     agent: crate::target::Agent,
@@ -744,10 +799,7 @@ pub struct NewSubagent {
     read_only: bool,
 }
 
-fn add_subagent(root: &Path, project: &str, new: NewSubagent, now: &str) -> Result<SubagentRecord, String> {
-    let _lock = WRITE_LOCK.lock().unwrap_or_else(|p| p.into_inner());
-    let directory = project_dir(root, project)?;
-    let mut record = read_record(&directory)?;
+fn apply_subagent(record: &mut ProjectRecord, new: NewSubagent, now: &str) -> Result<SubagentRecord, String> {
     let title = one_line(&new.title, TITLE_MAX_CHARS);
     if title.is_empty() {
         return Err("The title is empty".into());
@@ -762,38 +814,44 @@ fn add_subagent(root: &Path, project: &str, new: NewSubagent, now: &str) -> Resu
         session_id: None,
         outcome: None,
         turns: 0,
+        last_report: None,
         started_at: now.into(),
         updated_at: now.into(),
     };
     record.subagents.push(subagent.clone());
     record.updated_at = now.into();
+    Ok(subagent)
+}
+
+fn add_subagent(root: &Path, project: &str, new: NewSubagent, now: &str) -> Result<SubagentRecord, String> {
+    let _lock = WRITE_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+    let directory = project_dir(root, project)?;
+    let mut record = read_record(&directory)?;
+    let subagent = apply_subagent(&mut record, new, now)?;
     write_record(&directory, &record)?;
     Ok(subagent)
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TurnReport {
     outcome: String,
     text: String,
     session_id: Option<String>,
+    // Tells a report sent again apart from a new one (the first try may have been saved although its answer was lost)
+    #[serde(default)]
+    key: Option<String>,
 }
 
-fn report_path(directory: &Path, id: u32, turn: u32) -> PathBuf {
-    directory.join(SUBAGENTS_DIR).join(format!("{id}-{turn}.md"))
+fn report_name(id: u32, turn: u32) -> String {
+    format!("{SUBAGENTS_DIR}/{id}-{turn}.md")
 }
 
-// One file per turn, so an earlier answer is never lost
-fn save_report(root: &Path, project: &str, id: u32, report: TurnReport, now: &str) -> Result<String, String> {
-    let _lock = WRITE_LOCK.lock().unwrap_or_else(|p| p.into_inner());
-    let directory = project_dir(root, project)?;
-    let mut record = read_record(&directory)?;
+// Changes the record and returns the turn and the text of its file. None: this report is saved already
+fn apply_report(record: &mut ProjectRecord, id: u32, report: TurnReport, now: &str) -> Result<(u32, Option<String>), String> {
     let subagent = record.subagents.iter_mut().find(|s| s.id == id).ok_or_else(|| format!("Unknown sub-agent: {id}"))?;
-    let reports = directory.join(SUBAGENTS_DIR);
-    match std::fs::create_dir(&reports) {
-        Err(e) if e.kind() != std::io::ErrorKind::AlreadyExists => return Err(describe("create", &reports, e)),
-        _ if !std::fs::symlink_metadata(&reports).is_ok_and(|meta| meta.is_dir()) => return Err(format!("{} is not a directory", reports.display())),
-        _ => {}
+    if report.key.is_some() && report.key == subagent.last_report {
+        return Ok((subagent.turns, None));
     }
     let mut text = report.text;
     if text.len() > REPORT_MAX_BYTES {
@@ -804,14 +862,33 @@ fn save_report(root: &Path, project: &str, id: u32, report: TurnReport, now: &st
     subagent.turns += 1;
     subagent.outcome = Some(one_line(&report.outcome, 40));
     subagent.updated_at = now.into();
+    subagent.last_report = report.key;
     if report.session_id.is_some() {
         subagent.session_id = report.session_id;
     }
-    let path = report_path(&directory, id, subagent.turns);
     let header = format!("# {}\n\n- Agent: {}\n- Folder: {}\n- Turn {} ended: {now} ({})\n", subagent.title, subagent.agent, subagent.cwd, subagent.turns, report.outcome);
-    write_file_atomically(&path, &format!("{header}\n---\n\n{}\n", text.trim()))?;
+    let turn = subagent.turns;
     record.updated_at = now.into();
-    write_record(&directory, &record)?;
+    Ok((turn, Some(format!("{header}\n---\n\n{}\n", text.trim()))))
+}
+
+// One file per turn, so an earlier answer is never lost
+fn save_report(root: &Path, project: &str, id: u32, report: TurnReport, now: &str) -> Result<String, String> {
+    let _lock = WRITE_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+    let directory = project_dir(root, project)?;
+    let mut record = read_record(&directory)?;
+    let (turn, text) = apply_report(&mut record, id, report, now)?;
+    let path = directory.join(report_name(id, turn));
+    if let Some(text) = text {
+        let reports = directory.join(SUBAGENTS_DIR);
+        match std::fs::create_dir(&reports) {
+            Err(e) if e.kind() != std::io::ErrorKind::AlreadyExists => return Err(describe("create", &reports, e)),
+            _ if !std::fs::symlink_metadata(&reports).is_ok_and(|meta| meta.is_dir()) => return Err(format!("{} is not a directory", reports.display())),
+            _ => {}
+        }
+        write_file_atomically(&path, &text)?;
+        write_record(&directory, &record)?;
+    }
     Ok(path.to_string_lossy().into_owned())
 }
 
@@ -831,12 +908,12 @@ fn read_subagent(root: &Path, project: &str, id: u32) -> Result<SubagentReport, 
     if record.turns == 0 {
         return Ok(SubagentReport { record, report: None, report_path: None });
     }
-    let path = report_path(&directory, id, record.turns);
+    let path = directory.join(report_name(id, record.turns));
     let report = read_plain(&path).map_err(|e| describe("read", &path, e))?;
     Ok(SubagentReport { record, report: Some(report), report_path: Some(path.to_string_lossy().into_owned()) })
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SummaryUpdate {
     summary: String,
@@ -845,24 +922,43 @@ pub struct SummaryUpdate {
     replace_edited: bool,
 }
 
-async fn with_root<T: Send + 'static>(task: impl FnOnce(&Path) -> Result<T, String> + Send + 'static) -> Result<T, String> {
-    tauri::async_runtime::spawn_blocking(move || task(&crate::load_config()?.projects.root()))
-        .await
-        .map_err(|e| e.to_string())?
+// Runs a task on the projects of a target: local on this machine's folder, remote on the one over ssh
+async fn on_target<T: Send + 'static>(
+    target: Option<String>,
+    local: impl FnOnce(&Path) -> Result<T, String> + Send + 'static,
+    on_remote: impl FnOnce(&remote::Remote) -> Result<T, String> + Send + 'static,
+) -> Result<T, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let (target, _) = crate::resolve_target(target.as_deref())?;
+        if target.is_local() {
+            local(&crate::load_config()?.projects.root())
+        } else {
+            on_remote(&remote::Remote::open(&target, false)?)
+        }
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 /// Creates the projects root if needed and returns it (the working directory of a project tab).
 #[tauri::command]
-pub async fn projects_prepare() -> Result<String, String> {
-    with_root(|root| {
-        prepare(root)?;
-        if let Some(index) = crate::load_config()?.projects.index() {
-            let root = root.to_path_buf();
+pub async fn projects_prepare(target: Option<String>) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let (target, _) = crate::resolve_target(target.as_deref())?;
+        if !target.is_local() {
+            return remote::Remote::open(&target, true)?.prepare();
+        }
+        let config = crate::load_config()?.projects;
+        let root = config.root();
+        prepare(&root)?;
+        let text = root.to_string_lossy().into_owned();
+        if let Some(index) = config.index() {
             std::thread::spawn(move || index.catch_up(&root));
         }
-        Ok(root.to_string_lossy().into_owned())
+        Ok(text)
     })
     .await
+    .map_err(|e| e.to_string())?
 }
 
 // The index is a copy, so a failure is told but does not undo what was saved
@@ -874,18 +970,21 @@ fn with_index(mut info: ProjectInfo) -> Result<ProjectInfo, String> {
 }
 
 #[tauri::command]
-pub async fn project_create(topic: String, title: String, session: Option<SessionRef>, now: String) -> Result<ProjectInfo, String> {
-    with_root(move |root| with_index(create(root, &topic, &title, session, &now)?)).await
+pub async fn project_create(target: Option<String>, topic: String, title: String, session: Option<SessionRef>, now: String) -> Result<ProjectInfo, String> {
+    let again = (topic.clone(), title.clone(), session.clone(), now.clone());
+    on_target(target, move |root| with_index(create(root, &topic, &title, session, &now)?), move |remote| remote.create(&again.0, &again.1, again.2, &again.3)).await
 }
 
 #[tauri::command]
-pub async fn project_update_summary(project: String, update: SummaryUpdate, session: Option<SessionRef>, now: String) -> Result<ProjectInfo, String> {
-    with_root(move |root| with_index(update_summary(root, &project, update, session, &now)?)).await
+pub async fn project_update_summary(target: Option<String>, project: String, update: SummaryUpdate, session: Option<SessionRef>, now: String) -> Result<ProjectInfo, String> {
+    let again = (project.clone(), update.clone(), session.clone(), now.clone());
+    on_target(target, move |root| with_index(update_summary(root, &project, update, session, &now)?), move |remote| remote.update_summary(&again.0, again.1, again.2, &again.3)).await
 }
 
 #[tauri::command]
-pub async fn project_search(query: String) -> Result<SearchResult, String> {
-    with_root(move |root| search(root, crate::load_config()?.projects.index().as_ref(), &query)).await
+pub async fn project_search(target: Option<String>, query: String) -> Result<SearchResult, String> {
+    let again = query.clone();
+    on_target(target, move |root| search(root, crate::load_config()?.projects.index().as_ref(), &query), move |remote| remote.search(&again)).await
 }
 
 /// One entry of a folder in the file explorer.
@@ -936,8 +1035,12 @@ fn list_files(root: &Path, path: &str) -> Result<Vec<FileEntry>, String> {
         })
         .filter(|entry| entry.name != ".DS_Store")
         .collect();
-    entries.sort_by(|a, b| b.directory.cmp(&a.directory).then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase())));
+    sort_files(&mut entries);
     Ok(entries)
+}
+
+fn sort_files(entries: &mut [FileEntry]) {
+    entries.sort_by(|a, b| b.directory.cmp(&a.directory).then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase())));
 }
 
 // "Open" hands a file made by an agent to another app, so programs and scripts, which that would run, are left out
@@ -977,24 +1080,26 @@ fn is_openable(path: &Path) -> bool {
 }
 
 #[tauri::command]
-pub async fn project_files(path: String) -> Result<Vec<FileEntry>, String> {
-    with_root(move |root| list_files(root, &path)).await
+pub async fn project_files(target: Option<String>, path: String) -> Result<Vec<FileEntry>, String> {
+    let again = path.clone();
+    on_target(target, move |root| list_files(root, &path), move |remote| remote.list_files(&again)).await
 }
 
 /// The content of a file, as raw bytes.
 #[tauri::command]
-pub async fn project_file_read(path: String) -> Result<tauri::ipc::Response, String> {
-    with_root(move |root| {
+pub async fn project_file_read(target: Option<String>, path: String) -> Result<tauri::ipc::Response, String> {
+    let again = path.clone();
+    let read = move |root: &Path| {
         let path = explorer_path(root, &path)?;
-        read_plain_bytes(&path, PREVIEW_MAX_BYTES).map(tauri::ipc::Response::new).map_err(|e| describe("read", &path, e))
-    })
-    .await
+        read_plain_bytes(&path, PREVIEW_MAX_BYTES).map_err(|e| describe("read", &path, e))
+    };
+    on_target(target, read, move |remote| remote.read_file(&again)).await.map(tauri::ipc::Response::new)
 }
 
 /// Opens a file in the default app, or shows it (or a folder) in the file manager.
 #[tauri::command]
-pub async fn project_file_open(path: String, reveal: bool) -> Result<(), String> {
-    with_root(move |root| {
+pub async fn project_file_open(target: Option<String>, path: String, reveal: bool) -> Result<(), String> {
+    let open = move |root: &Path| {
         let path = if path.is_empty() { root.to_path_buf() } else { explorer_path(root, &path)? };
         if reveal {
             return tauri_plugin_opener::reveal_item_in_dir(&path).map_err(|e| describe("show", &path, e));
@@ -1003,22 +1108,43 @@ pub async fn project_file_open(path: String, reveal: bool) -> Result<(), String>
             return Err("This kind of file is not opened from here. Use Reveal".into());
         }
         tauri_plugin_opener::open_path(&path, None::<&str>).map_err(|e| describe("open", &path, e))
-    })
-    .await
+    };
+    on_target(target, open, |_| Err("Files on a target cannot be opened in an app here".into())).await
 }
 
-/// Checks where a sub-agent is to work, before it is recorded and started.
+struct Place {
+    cwd: String,
+    tree: String,
+    // The real path of the project folder
+    owner: String,
+    max_subagents: u32,
+}
+
+fn find_place(target: &crate::target::Target, config: &ProjectsConfig, project: &str, cwd: Option<&str>) -> Result<Place, String> {
+    if !target.is_local() {
+        let (cwd, tree, owner, max_subagents) = remote::Remote::open(target, false)?.workplace(project, cwd)?;
+        return Ok(Place { cwd, tree, owner, max_subagents });
+    }
+    let root = config.root();
+    let (directory, tree) = workplace(&root, project, cwd)?;
+    let owner = path_text(&real_directory(&project_dir(&root, project)?)?);
+    Ok(Place { cwd: path_text(&directory), tree: path_text(&tree), owner, max_subagents: config.max_subagents.unwrap_or(DEFAULT_MAX_SUBAGENTS) })
+}
+
+/// Checks where a sub-agent is to work, before it is recorded and started. Whether to ask the user is
+/// this machine's setting, also for a target: agents on the target could change the target's settings.
 #[tauri::command]
-pub async fn project_workplace(project: String, cwd: Option<String>, read_only: bool) -> Result<Workplace, String> {
+pub async fn project_workplace(target: Option<String>, project: String, cwd: Option<String>, read_only: bool, agent: Option<crate::target::Agent>) -> Result<Workplace, String> {
     tauri::async_runtime::spawn_blocking(move || {
         let config = crate::load_config()?.projects;
-        let root = config.root();
-        let (directory, tree) = workplace(&root, &project, cwd.as_deref())?;
-        let cwd = path_text(&directory);
-        let owner = path_text(&real_directory(&project_dir(&root, &project)?)?);
-        let request = Request { target: crate::target::LOCAL_TARGET, project: &owner, cwd: &cwd, write: !read_only };
-        let allowed = config.confirm_subagents != ConfirmPolicy::Never && Approvals::open(Some(&root))?.allows(request);
-        Ok(Workplace { tree: path_text(&tree), max_subagents: config.max_subagents.unwrap_or(DEFAULT_MAX_SUBAGENTS), confirm: config.confirm_subagents, allowed, cwd })
+        let (target, _) = crate::resolve_target(target.as_deref())?;
+        if let Some(agent) = agent {
+            remote::check_agent(&target, agent)?;
+        }
+        let place = find_place(&target, &config, &project, cwd.as_deref())?;
+        let request = Request { target: &target.name, project: &place.owner, cwd: &place.cwd, write: !read_only };
+        let allowed = config.confirm_subagents != ConfirmPolicy::Never && Approvals::open(Some(&config.root()))?.allows(request);
+        Ok(Workplace { tree: place.tree, max_subagents: place.max_subagents, confirm: config.confirm_subagents, allowed, cwd: place.cwd })
     })
     .await
     .map_err(|e| e.to_string())?
@@ -1027,37 +1153,43 @@ pub async fn project_workplace(project: String, cwd: Option<String>, read_only: 
 /// Remembers that the user allowed a project to use a working folder. Called only from the user's press on
 /// the card, with the real path `project_workplace` returned.
 #[tauri::command]
-pub async fn project_folder_allow(project: String, cwd: String, read_only: bool) -> Result<(), String> {
-    with_root(move |root| {
-        let (directory, _) = workplace(root, &project, Some(&cwd))?;
-        if path_text(&directory) != cwd {
+pub async fn project_folder_allow(target: Option<String>, project: String, cwd: String, read_only: bool) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let config = crate::load_config()?.projects;
+        let (target, _) = crate::resolve_target(target.as_deref())?;
+        let place = find_place(&target, &config, &project, Some(&cwd))?;
+        if place.cwd != cwd {
             return Err(format!("{cwd} is a different folder now"));
         }
-        let owner = path_text(&real_directory(&project_dir(root, &project)?)?);
-        Approvals::open(Some(root))?.allow(Request { target: crate::target::LOCAL_TARGET, project: &owner, cwd: &cwd, write: !read_only })
+        Approvals::open(Some(&config.root()))?.allow(Request { target: &target.name, project: &place.owner, cwd: &cwd, write: !read_only })
     })
     .await
+    .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
-pub async fn project_subagent_add(project: String, subagent: NewSubagent, now: String) -> Result<SubagentRecord, String> {
-    with_root(move |root| add_subagent(root, &project, subagent, &now)).await
+pub async fn project_subagent_add(target: Option<String>, project: String, subagent: NewSubagent, now: String) -> Result<SubagentRecord, String> {
+    let again = (project.clone(), subagent.clone(), now.clone());
+    on_target(target, move |root| add_subagent(root, &project, subagent, &now), move |remote| remote.add_subagent(&again.0, again.1, &again.2)).await
 }
 
 /// Saves what a sub-agent answered at the end of a turn and returns the path of the file.
 #[tauri::command]
-pub async fn project_subagent_report(project: String, id: u32, report: TurnReport, now: String) -> Result<String, String> {
-    with_root(move |root| save_report(root, &project, id, report, &now)).await
+pub async fn project_subagent_report(target: Option<String>, project: String, id: u32, report: TurnReport, now: String) -> Result<String, String> {
+    let again = (project.clone(), report.clone(), now.clone());
+    on_target(target, move |root| save_report(root, &project, id, report, &now), move |remote| remote.save_report(&again.0, id, again.1, &again.2)).await
 }
 
 #[tauri::command]
-pub async fn project_subagent_read(project: String, id: u32) -> Result<SubagentReport, String> {
-    with_root(move |root| read_subagent(root, &project, id)).await
+pub async fn project_subagent_read(target: Option<String>, project: String, id: u32) -> Result<SubagentReport, String> {
+    let again = project.clone();
+    on_target(target, move |root| read_subagent(root, &project, id), move |remote| remote.read_subagent(&again, id)).await
 }
 
 #[tauri::command]
-pub async fn project_subagent_list(project: String) -> Result<Vec<SubagentRecord>, String> {
-    with_root(move |root| Ok(read_record(&project_dir(root, &project)?)?.subagents)).await
+pub async fn project_subagent_list(target: Option<String>, project: String) -> Result<Vec<SubagentRecord>, String> {
+    let again = project.clone();
+    on_target(target, move |root| Ok(read_record(&project_dir(root, &project)?)?.subagents), move |remote| remote.subagents(&again)).await
 }
 
 #[cfg(test)]
@@ -1255,7 +1387,7 @@ mod tests {
     }
 
     fn turn(text: &str) -> TurnReport {
-        TurnReport { outcome: "finished".into(), text: text.into(), session_id: Some("t-1".into()) }
+        TurnReport { outcome: "finished".into(), text: text.into(), session_id: Some("t-1".into()), key: None }
     }
 
     #[test]
@@ -1275,6 +1407,12 @@ mod tests {
         assert!(std::fs::read_to_string(first_path).unwrap().contains("first answer"));
         assert_eq!((read.record.turns, read.record.session_id.as_deref()), (2, Some("t-1")));
         assert!(save_report(&root.0, &info.project, 9, turn("a"), NOW).is_err());
+
+        // The same report sent again is saved once
+        let again = || TurnReport { key: Some("k-1".into()), ..turn("third") };
+        let path = save_report(&root.0, &info.project, 2, again(), LATER).unwrap();
+        assert_eq!(save_report(&root.0, &info.project, 2, again(), LATER).unwrap(), path);
+        assert_eq!(read_subagent(&root.0, &info.project, 2).unwrap().record.turns, 3);
     }
 
     #[test]
@@ -1296,7 +1434,7 @@ mod tests {
         assert!(tree(Path::new("src")).is_err());
         assert!(tree(&base.join("missing")).is_err());
         let home = dirs::home_dir().unwrap();
-        for wide in [Path::new("/"), home.parent().unwrap(), &home] {
+        for wide in [home.ancestors().last().unwrap(), home.parent().unwrap(), &home] {
             assert!(tree(wide).unwrap_err().contains("too wide"), "{}", wide.display());
         }
         assert!(workplace(&root.0, "20261231-missing", None).is_err());

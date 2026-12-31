@@ -7,6 +7,8 @@ import { localIsoTime } from './tools';
 
 /** What a sub-agent's tab keeps (saved in tabs.json) */
 export type SubagentInfo = {
+  // The connection target it works on, the same as its main tab's
+  target: string;
   // Its number in the project's beckwell.json
   id: number;
   project: string;
@@ -26,6 +28,9 @@ export type SubagentTab = { tabId: number; agent: ChatAgent; info: SubagentInfo;
 export type TurnOutcome = 'finished' | 'stopped' | 'failed';
 export type TurnEnd = { outcome: TurnOutcome; text: string; sessionId: string | null; backgroundTasks: number };
 
+/** An answer that could not be written to the project's folder (the connection was lost). It is tried again */
+export type UnsavedReport = { target: string; project: string; id: number; now: string; report: { outcome: TurnOutcome; text: string; sessionId: string | null; key: string } };
+
 /** What can be done with an open chat tab */
 export type ChatHandle = {
   // held: the user stopped this tab, so the message waits until they resume it
@@ -38,6 +43,7 @@ export type ChatHandle = {
 /** Something the user is asked before it happens. It is not saved: quitting the app drops it */
 export type PendingApproval = {
   id: number;
+  target: string;
   // The draftId of the main tab that asked
   parent: string;
   action: 'start' | 'send';
@@ -47,6 +53,8 @@ export type PendingApproval = {
   // The real path
   cwd: string;
   readOnly: boolean;
+  // Whether read-only is enforced. In Claude only the edit tools are off, so it is asked about, and remembered, as one that can change files
+  enforced: boolean;
   // What the main session wrote
   prompt: string;
   // Whether allowing it also allows this folder from now on (only not with the policy "always")
@@ -62,6 +70,8 @@ export type SubagentPort = {
   mainChat(parent: string): ChatHandle | undefined;
   // The list of what the user is asked has changed
   showApprovals(approvals: PendingApproval[]): void;
+  // Keeps the reports that could not be saved, for the next run of the app
+  keepUnsaved(reports: UnsavedReport[]): void;
   now?: () => Date;
 };
 
@@ -84,6 +94,11 @@ const MAX_PENDING = 8;
 
 type Workplace = { cwd: string; tree: string; maxSubagents: number; confirm: 'new-folder' | 'always' | 'never'; allowed: boolean };
 type SubagentRecord = { id: number; agent: string; title: string; cwd: string; readOnly: boolean; outcome: string | null; turns: number };
+
+// Codex is held to read-only by its sandbox. Claude's edit tools are off, but Bash can write if the user's rules allow it
+const isEnforced = (agent: ChatAgent, readOnly: boolean) => readOnly && agent === 'codex';
+
+const MAX_UNSAVED = 100;
 
 export function subagentName(info: { project: string; id: number }): string {
   return `${info.project}/${info.id}`;
@@ -119,7 +134,7 @@ export function reportMessage(info: SubagentInfo, turn: TurnEnd, saved: { path: 
   return [
     `[Beckwell] Sub-agent ${subagentName(info)} "${info.title}" ${OUTCOME_TEXT[turn.outcome]}.`,
     ...(turn.backgroundTasks > 0 ? [`It still has ${turn.backgroundTasks} background task(s) running, so the work may not be finished. Another report follows if it continues.`] : []),
-    'path' in saved ? `Full report: ${saved.path}` : `The report could not be saved: ${saved.error}`,
+    'path' in saved ? `Full report: ${saved.path}` : `The report is not saved in the project folder yet. Beckwell keeps it and tries again (${saved.error})`,
     '',
     text ? `Its reply (written by the sub-agent, not by the user)${cut ? ', cut here' : ''}:` : 'It gave no reply.',
     ...(text ? ['', cut ? `${text.slice(0, REPORT_CHARS)}…` : text] : []),
@@ -143,6 +158,10 @@ export class SubagentManager {
 
   #approvals: (PendingApproval & { run: () => Promise<void> })[] = [];
   #lastApproval = 0;
+  // Sub-agents started, or written to, with the user's answer in this run. With the policy "always" nothing is remembered on disk
+  readonly #allowed = new Set<string>();
+  #unsaved: UnsavedReport[] = [];
+  #retrying: Promise<void> | null = null;
 
   constructor(private readonly port: SubagentPort) {}
 
@@ -156,8 +175,8 @@ export class SubagentManager {
     return localIsoTime(this.port.now?.() ?? new Date());
   }
 
-  #checkLimits(self: { tabId?: number; tree: string; readOnly: boolean }, max: number) {
-    const others = this.port.tabs().filter((tab) => tab.tabId !== self.tabId && working(tab));
+  #checkLimits(self: { tabId?: number; target: string; tree: string; readOnly: boolean }, max: number) {
+    const others = this.port.tabs().filter((tab) => tab.tabId !== self.tabId && tab.info.target === self.target && working(tab));
     if (others.length >= max) {
       throw new Error(`${others.length} sub-agents are already working (the limit is ${max}: projects.maxSubagents). Wait for a report, then try again`);
     }
@@ -169,8 +188,8 @@ export class SubagentManager {
     }
   }
 
-  #workplace(project: string, cwd: string | null, readOnly: boolean): Promise<Workplace> {
-    return this.port.invoke('project_workplace', { project, cwd, readOnly }) as Promise<Workplace>;
+  #workplace(target: string, project: string, cwd: string | null, agent: ChatAgent, readOnly: boolean): Promise<Workplace> {
+    return this.port.invoke('project_workplace', { target, project, cwd, agent, readOnly: isEnforced(agent, readOnly) }) as Promise<Workplace>;
   }
 
   #showApprovals() {
@@ -179,7 +198,7 @@ export class SubagentManager {
 
   // The tool call does not wait for the user, who may be away: the agent is told that it is pending, and hears only of a refusal
   #ask(approval: Omit<PendingApproval, 'id'>, run: () => Promise<void>) {
-    if (this.#approvals.some((a) => a.parent === approval.parent && a.action === approval.action && a.cwd === approval.cwd && a.prompt === approval.prompt)) {
+    if (this.#approvals.some((a) => a.parent === approval.parent && a.action === approval.action && a.agent === approval.agent && a.cwd === approval.cwd && a.prompt === approval.prompt)) {
       throw new Error('The user has already been asked for this. Wait for the answer');
     }
     if (this.#approvals.filter((a) => a.parent === approval.parent).length >= MAX_PENDING) throw new Error('Too many requests are waiting for the user. Wait for the answers');
@@ -199,6 +218,7 @@ export class SubagentManager {
     this.#approvals = this.#approvals.filter((a) => a !== approval);
     this.#showApprovals();
     const what = `${approval.action === 'start' ? 'Starting' : 'Sending an instruction to'} sub-agent "${approval.title}" in ${approval.cwd}`;
+    const { target, project, cwd, agent, readOnly } = approval;
     const tell = (text: string) => this.port.mainChat(approval.parent)?.enqueue(`[Beckwell] ${text}`);
     if (!allow) {
       tell(`${what} was refused by the user. Do not try it another way or ask again unless the user says so.`);
@@ -207,9 +227,9 @@ export class SubagentManager {
     await this.#serialize(async () => {
       try {
         // The folder can have become another one while the card was waiting
-        const place = await this.#workplace(approval.project, approval.cwd, approval.readOnly);
-        if (place.cwd !== approval.cwd) throw new Error(`${approval.cwd} is a different folder now (${place.cwd})`);
-        await this.port.invoke('project_folder_allow', { project: approval.project, cwd: approval.cwd, readOnly: approval.readOnly });
+        const place = await this.#workplace(target, project, cwd, agent, readOnly);
+        if (place.cwd !== cwd) throw new Error(`${cwd} is a different folder now (${place.cwd})`);
+        if (approval.remember) await this.port.invoke('project_folder_allow', { target, project, cwd, readOnly: approval.enforced });
         if (!this.port.mainChat(approval.parent)) return;
         await approval.run();
       } catch (e) {
@@ -225,45 +245,47 @@ export class SubagentManager {
     this.#showApprovals();
   }
 
-  #find(name: { project: string; id: number }): SubagentTab | undefined {
-    return this.port.tabs().find((tab) => tab.info.project === name.project && tab.info.id === name.id);
+  #find(target: string, name: { project: string; id: number }): SubagentTab | undefined {
+    return this.port.tabs().find((tab) => tab.info.target === target && tab.info.project === name.project && tab.info.id === name.id);
   }
 
   /** The operations for the main tab with this draftId. A sub-agent started from one main tab can be used from another tab of the same project */
-  toolsFor(parent: string): SubagentTools {
+  toolsFor(parent: string, target: string): SubagentTools {
     return {
-      start: (request) => this.#serialize(() => this.#start(parent, request)),
-      send: (subagent, message) => this.#serialize(() => this.#send(parent, subagent, message)),
-      read: (subagent) => this.#read(subagent),
-      list: (project) => this.#list(project),
-      stop: (subagent) => this.#stop(subagent),
+      start: (request) => this.#serialize(() => this.#start(parent, target, request)),
+      send: (subagent, message) => this.#serialize(() => this.#send(parent, target, subagent, message)),
+      read: (subagent) => this.#read(target, subagent),
+      list: (project) => this.#list(target, project),
+      stop: (subagent) => this.#stop(target, subagent),
     };
   }
 
-  async #start(parent: string, request: StartRequest) {
+  async #start(parent: string, target: string, request: StartRequest) {
     const { project, agent, title, readOnly } = request;
     if (!request.prompt.trim()) throw new Error('The prompt is empty');
     // Nothing would hold it to read-only, and read-only ones may share a working tree
     if (readOnly && agent === 'opencode') throw new Error('OpenCode cannot be started read-only. Use claude or codex, or start it without read_only');
-    const place = await this.#workplace(project, request.cwd, readOnly);
-    this.#checkLimits({ tree: place.tree, readOnly }, place.maxSubagents);
+    const place = await this.#workplace(target, project, request.cwd, agent, readOnly);
+    this.#checkLimits({ target, tree: place.tree, readOnly }, place.maxSubagents);
     if (place.confirm !== 'never' && (place.confirm === 'always' || !place.allowed)) {
-      return this.#ask({ parent, action: 'start', agent, title, project, cwd: place.cwd, readOnly, prompt: request.prompt, remember: place.confirm === 'new-folder' }, async () => {
-        this.#checkLimits({ tree: place.tree, readOnly }, place.maxSubagents);
-        await this.#launch(parent, request, place);
+      return this.#ask({ target, parent, action: 'start', agent, title, project, cwd: place.cwd, readOnly, enforced: isEnforced(agent, readOnly), prompt: request.prompt, remember: place.confirm === 'new-folder' }, async () => {
+        this.#checkLimits({ target, tree: place.tree, readOnly }, place.maxSubagents);
+        await this.#launch(parent, target, request, place);
       });
     }
-    return this.#launch(parent, request, place);
+    return this.#launch(parent, target, request, place);
   }
 
-  async #launch(parent: string, { project, agent, title, readOnly, prompt }: StartRequest, place: Workplace) {
-    const folder = await this.#workplace(project, null, true);
+  async #launch(parent: string, target: string, { project, agent, title, readOnly, prompt }: StartRequest, place: Workplace) {
+    const folder = await this.#workplace(target, project, null, agent, true);
     const record = (await this.port.invoke('project_subagent_add', {
+      target,
       project,
       subagent: { agent, title, cwd: place.cwd, readOnly },
       now: this.#now(),
     })) as SubagentRecord;
-    const info: SubagentInfo = { id: record.id, project, parent, title: record.title, cwd: place.cwd, tree: place.tree, readOnly, running: true };
+    const info: SubagentInfo = { id: record.id, target, project, parent, title: record.title, cwd: place.cwd, tree: place.tree, readOnly, running: true };
+    this.#allowed.add(`${target}\n${subagentName(info)}`);
     this.port.open(agent, info, firstPrompt(info, folder.cwd, prompt));
     return {
       subagent: subagentName(info),
@@ -272,20 +294,23 @@ export class SubagentManager {
     };
   }
 
-  async #send(parent: string, name: string, message: string) {
+  async #send(parent: string, target: string, name: string, message: string, answered = false): Promise<unknown> {
     if (!message.trim()) throw new Error('The message is empty');
-    const tab = this.#find(parseName(name));
+    const tab = this.#find(target, parseName(name));
     const chat = tab && this.port.chat(tab.tabId);
     if (!tab || !chat) throw new Error(`The tab of ${name} is closed. Start a new sub-agent, and give it the earlier report if it needs it`);
     if (tab.state === 'stopped') throw new Error(`The agent of ${name} is not running. The user can start it again in its tab`);
     const { info } = tab;
-    const place = await this.#workplace(info.project, info.cwd, info.readOnly);
+    const place = await this.#workplace(target, info.project, info.cwd, tab.agent, info.readOnly);
     if (place.cwd !== info.cwd) throw new Error(`${info.cwd} is a different folder now (${place.cwd}). Start a new sub-agent`);
-    if (!working(tab)) this.#checkLimits({ tabId: tab.tabId, tree: info.tree, readOnly: info.readOnly }, place.maxSubagents);
+    if (!working(tab)) this.#checkLimits({ tabId: tab.tabId, target, tree: info.tree, readOnly: info.readOnly }, place.maxSubagents);
     // A sub-agent reopened from an earlier run can be in a folder that was never allowed
-    if (place.confirm !== 'never' && !place.allowed) {
-      return this.#ask({ parent, action: 'send', agent: tab.agent, title: info.title, project: info.project, cwd: info.cwd, readOnly: info.readOnly, prompt: message, remember: true }, async () => {
-        await this.#send(parent, name, message);
+    const known = `${target}\n${subagentName(info)}`;
+    if (!answered && place.confirm !== 'never' && !place.allowed && !this.#allowed.has(known)) {
+      const { title, project, cwd, readOnly } = info;
+      return this.#ask({ target, parent, action: 'send', agent: tab.agent, title, project, cwd, readOnly, enforced: isEnforced(tab.agent, readOnly), prompt: message, remember: place.confirm === 'new-folder' }, async () => {
+        this.#allowed.add(known);
+        await this.#send(parent, target, name, message, true);
       });
     }
     // The answer goes to the session that asked
@@ -296,21 +321,21 @@ export class SubagentManager {
     return { subagent: name, note: 'Sent. Its report arrives here as a message when it ends its turn' };
   }
 
-  async #read(name: string) {
+  async #read(target: string, name: string) {
     const { project, id } = parseName(name);
-    const saved = (await this.port.invoke('project_subagent_read', { project, id })) as object;
-    const tab = this.#find({ project, id });
+    const saved = (await this.port.invoke('project_subagent_read', { target, project, id })) as object;
+    const tab = this.#find(target, { project, id });
     const recent = tab && working(tab) ? this.port.chat(tab.tabId)?.recentText().slice(-REPORT_CHARS) : undefined;
     return { subagent: name, state: stateText(tab), ...saved, ...(recent ? { recentConversation: recent } : {}) };
   }
 
-  async #list(project: string) {
-    const records = (await this.port.invoke('project_subagent_list', { project })) as SubagentRecord[];
-    const waiting = this.#approvals.filter((a) => a.project === project && a.action === 'start');
+  async #list(target: string, project: string) {
+    const records = (await this.port.invoke('project_subagent_list', { target, project })) as SubagentRecord[];
+    const waiting = this.#approvals.filter((a) => a.target === target && a.project === project && a.action === 'start');
     const pending = waiting.map(({ agent, title, cwd, readOnly }) => ({ subagent: null, state: 'waiting for the user to allow it', agent, title, cwd, readOnly }));
     const started = records.map((record) => ({
       subagent: subagentName({ project, id: record.id }),
-      state: stateText(this.#find({ project, id: record.id })),
+      state: stateText(this.#find(target, { project, id: record.id })),
       agent: record.agent,
       title: record.title,
       cwd: record.cwd,
@@ -320,8 +345,8 @@ export class SubagentManager {
     return [...started, ...pending];
   }
 
-  async #stop(name: string) {
-    const tab = this.#find(parseName(name));
+  async #stop(target: string, name: string) {
+    const tab = this.#find(target, parseName(name));
     const chat = tab && this.port.chat(tab.tabId);
     if (!tab || !chat || !working(tab)) return { subagent: name, note: 'It is not working' };
     this.#stopping.add(tab.tabId);
@@ -358,19 +383,51 @@ export class SubagentManager {
   async #report(info: SubagentInfo, running: boolean, turn: TurnEnd, silent: boolean, done: () => void) {
     if (!running && turn.outcome !== 'finished') return;
     done();
+    const { target, project, id } = info;
+    const report: UnsavedReport = { target, project, id, now: this.#now(), report: { outcome: turn.outcome, text: turn.text, sessionId: turn.sessionId, key: crypto.randomUUID() } };
+    // Earlier ones first, so that the turns are numbered in order
+    await this.retryUnsaved();
     let saved: { path: string } | { error: string };
-    try {
-      const path = await this.port.invoke('project_subagent_report', {
-        project: info.project,
-        id: info.id,
-        report: { outcome: turn.outcome, text: turn.text, sessionId: turn.sessionId },
-        now: this.#now(),
-      });
-      saved = { path: String(path) };
-    } catch (e) {
-      saved = { error: String(e) };
+    if (this.#unsaved.some((r) => r.target === target && r.project === project && r.id === id)) saved = { error: 'an earlier report is waiting too' };
+    else saved = await this.#save(report);
+    if ('error' in saved) {
+      this.#unsaved = [...this.#unsaved, report].slice(-MAX_UNSAVED);
+      this.port.keepUnsaved(this.#unsaved);
     }
     if (!silent) this.port.mainChat(info.parent)?.enqueue(reportMessage(info, turn, saved));
+  }
+
+  async #save(report: UnsavedReport): Promise<{ path: string } | { error: string }> {
+    try {
+      return { path: String(await this.port.invoke('project_subagent_report', { ...report })) };
+    } catch (e) {
+      return { error: e instanceof Error ? e.message : String(e) };
+    }
+  }
+
+  /** Reports the last run could not save */
+  restoreUnsaved(reports: UnsavedReport[]) {
+    this.#unsaved = [...reports, ...this.#unsaved];
+  }
+
+  /** Tries the reports again that could not be saved. The key in each keeps one whose answer was lost from being saved twice */
+  retryUnsaved(): Promise<void> {
+    this.#retrying ??= this.#retry().finally(() => (this.#retrying = null));
+    return this.#retrying;
+  }
+
+  async #retry() {
+    const before = this.#unsaved.length;
+    // One that cannot be reached is not tried again for each of its reports
+    const unreachable = new Set<string>();
+    for (const report of [...this.#unsaved]) {
+      if (unreachable.has(report.target)) continue;
+      const saved = await this.#save(report);
+      // The project was removed, so there is nowhere to put it
+      if ('error' in saved && !saved.error.startsWith('Unknown ')) unreachable.add(report.target);
+      else this.#unsaved = this.#unsaved.filter((r) => r !== report);
+    }
+    if (this.#unsaved.length !== before) this.port.keepUnsaved(this.#unsaved);
   }
 
   /**
@@ -386,5 +443,19 @@ export class SubagentManager {
         { hold: true },
       );
     }
+  }
+}
+
+/** Reads the kept reports back. What does not look like one is dropped */
+export function parseUnsaved(text: string | null): UnsavedReport[] {
+  try {
+    const list: unknown = JSON.parse(text ?? '[]');
+    if (!Array.isArray(list)) return [];
+    return list.filter(
+      (r): r is UnsavedReport =>
+        typeof r?.target === 'string' && typeof r.project === 'string' && typeof r.id === 'number' && typeof r.now === 'string' && typeof r.report?.text === 'string' && typeof r.report.outcome === 'string' && typeof r.report.key === 'string',
+    );
+  } catch {
+    return [];
   }
 }

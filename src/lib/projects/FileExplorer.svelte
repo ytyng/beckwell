@@ -6,18 +6,21 @@
   import { handleCopyClick } from '$ai-chat/copy.ts';
   import { isExternalLink, LINK_ATTRIBUTE } from '$ai-chat/markdown.ts';
   import { formatAge } from '$lib/chat';
+  import { LOCAL_TARGET } from '$lib/tab-spec';
   import Markdown from '$lib/chat/Markdown.svelte';
   import { breadcrumbs, decodeText, formatSize, imageType, joinPath, previewKind, type FileEntry } from './files';
   import { readCsv, readXlsx, type Sheet } from './xlsx';
 
   type Props = {
+    // The connection target the projects are on
+    target: string;
     // The project to show first. The list of projects when there is none
     project: string | null;
     // Changes when files may have changed (a turn ended)
     revision: number;
     onClose: () => void;
   };
-  let { project, revision, onClose }: Props = $props();
+  let { target, project, revision, onClose }: Props = $props();
 
   type Preview =
     | { kind: 'loading' }
@@ -26,6 +29,7 @@
     | { kind: 'sheets'; sheets: Sheet[] }
     | { kind: 'none'; reason: string };
 
+  const local = $derived(target === LOCAL_TARGET);
   let folder = $state(untrack(() => project) ?? '');
   let entries = $state<FileEntry[]>([]);
   let error = $state('');
@@ -45,7 +49,7 @@
   async function list(path: string) {
     const request = ++listing;
     try {
-      const found = await invoke<FileEntry[]>('project_files', { path });
+      const found = await invoke<FileEntry[]>('project_files', { target, path });
       if (request !== listing) return;
       folder = path;
       entries = found;
@@ -61,7 +65,7 @@
   async function load(path: string): Promise<Preview> {
     const kind = previewKind(path);
     if (kind === 'none') return { kind: 'none', reason: 'This kind of file has no preview' };
-    const bytes = new Uint8Array(await invoke<ArrayBuffer>('project_file_read', { path }));
+    const bytes = new Uint8Array(await invoke<ArrayBuffer>('project_file_read', { target, path }));
     // The type is given here, never taken from the file, so that nothing is shown as a web page
     if (kind === 'image' || kind === 'pdf') {
       return { kind, url: URL.createObjectURL(new Blob([bytes], { type: kind === 'pdf' ? 'application/pdf' : imageType(path) })) };
@@ -105,7 +109,7 @@
 
   function open(reveal: boolean) {
     const path = file ?? folder;
-    invoke('project_file_open', { path, reveal }).catch((e) => (error = String(e)));
+    invoke('project_file_open', { target, path, reveal }).catch((e) => (error = String(e)));
   }
 
   function handleClick(event: MouseEvent) {
@@ -157,10 +161,12 @@
       {/each}
       {#if file}<span class="text-[#666]">/</span><span class="truncate px-1 text-white">{file.split('/').at(-1)}</span>{/if}
     </div>
-    {#if file}
+    {#if file && local}
       <button type="button" class={small} title="Open in the default app" onclick={() => open(false)}>Open</button>
     {/if}
-    <button type="button" class={small} title="Show in the file manager" onclick={() => open(true)}>Reveal</button>
+    {#if local}
+      <button type="button" class={small} title="Show in the file manager" onclick={() => open(true)}>Reveal</button>
+    {/if}
     <button type="button" class={small} title="Read the files again" aria-label="Refresh" onclick={refresh}>↻</button>
     <button type="button" class={small} title="Close the files" aria-label="Close the files" onclick={onClose}>✕</button>
   </div>

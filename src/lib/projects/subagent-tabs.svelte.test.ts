@@ -10,6 +10,7 @@ const ipc = vi.hoisted(() => ({
   calls: [] as { cmd: string; args: any }[],
   state: null as string | null,
   allowed: true,
+  cliRequests: [] as unknown[],
 }));
 
 vi.mock('@tauri-apps/api/core', () => ({
@@ -21,13 +22,13 @@ vi.mock('@tauri-apps/api/core', () => ({
       case 'agent_reset':
         return { highestId: 0, generation: 1 };
       case 'get_targets':
-        return { targets: [{ name: 'local', kind: 'local', agents: ['claude', 'codex', 'opencode'], skipPermissions: false }], error: null };
+        return { targets: [{ name: 'local', kind: 'local', agents: ['claude', 'codex', 'opencode'], skipPermissions: false }, { name: 'server', kind: 'ssh', agents: ['claude', 'codex'], skipPermissions: true }], error: null };
       case 'get_startup_settings':
         return { tab: null, restoreTabs: true };
       case 'tab_state_load':
         return ipc.state;
       case 'take_cli_requests':
-        return [];
+        return ipc.cliRequests.splice(0);
       case 'session_summaries_load':
         return {};
       case 'projects_prepare':
@@ -115,7 +116,7 @@ const output = (id: number, message: unknown) => emit('agent_event', { id, line:
 const result = (text: string) => ({ type: 'result', subtype: 'success', num_turns: 1, duration_ms: 1, result: text });
 
 const mainTab = { kind: 'chat', target: 'local', agent: 'claude', project: true, draftId: 'd-main' };
-const subInfo = { id: 1, project: '20261231-x', parent: 'd-main', title: 'Fix it', cwd: '/repo', tree: '/repo', readOnly: false, running: true };
+const subInfo = { id: 1, target: 'local', project: '20261231-x', parent: 'd-main', title: 'Fix it', cwd: '/repo', tree: '/repo', readOnly: false, running: true };
 
 async function openPage(tabs: unknown[]) {
   ipc.state = JSON.stringify({ version: 1, active: 0, tabs });
@@ -173,9 +174,49 @@ describe('sub-agents through the page', () => {
     [...card.querySelectorAll('button')].find((b) => b.textContent === 'Allow')!.click();
     await vi.waitFor(() => expect(starts()).toHaveLength(3));
     flushSync();
-    expect(ipc.calls.find((c) => c.cmd === 'project_folder_allow')!.args).toEqual({ project: '20261231-x', cwd: '/repo', readOnly: false });
+    expect(ipc.calls.find((c) => c.cmd === 'project_folder_allow')!.args).toEqual({ target: 'local', project: '20261231-x', cwd: '/repo', readOnly: false });
     expect(target.querySelector('[data-annotate="subagent-approval"]')).toBeNull();
     expect(target.querySelector('[data-tab-id]')!.textContent).not.toContain('!');
+  });
+
+  it('works on the target of the main tab, with its records and its --ask-permissions', async () => {
+    await openPage([{ ...mainTab, target: 'server', askPermissions: true }]);
+    expect(starts()[0]).toMatchObject({ target: 'server', cwd: '/projects', askPermissions: true, project: { toolServer: 'beckwell_projects' } });
+    callTool('create_project', { topic: 'x', title: 'X' });
+    callTool('start_subagent', { project: '20261231-x', agent: 'claude', title: 'Fix it', prompt: 'Fix the bug', cwd: '/repo' });
+    await vi.waitFor(() => expect(starts()).toHaveLength(2));
+    expect(starts()[1]).toMatchObject({ target: 'server', cwd: '/repo', askPermissions: true, project: null });
+    await vi.waitFor(() => expect(writes(2).length).toBeGreaterThan(0));
+    output(2, { type: 'system', subtype: 'init', session_id: 's-sub', model: 'm', tools: [] });
+    await vi.waitFor(() => expect(users(2)).toHaveLength(1));
+    output(2, result('Done'));
+    await vi.waitFor(() => expect(users(1)).toHaveLength(1));
+    const used = ipc.calls.filter((c) => c.cmd.startsWith('project'));
+    expect(used.map((c) => c.cmd)).toContain('project_subagent_report');
+    expect(used.filter((c) => c.args.target !== 'server')).toEqual([]);
+  });
+
+  it('opens a session handed over on the command line as an ordinary tab, as before', async () => {
+    // beckwell --target server --resume s-9 --ask-permissions --title Review --summary Why /repo (what nodhatch runs)
+    const request = { target: 'server', mode: 'chat', message: null, submit: false, cwd: '/repo', ask_permissions: true, from_top: false, title: 'Review', summary: 'Why' };
+    ipc.cliRequests = [{ ...request, agent: 'claude', resume: 's-9' }, { ...request, agent: 'codex', resume: 't-9' }];
+    // Written by a version without project tabs
+    ipc.state = JSON.stringify({ version: 1, active: 0, tabs: [{ kind: 'chat', target: 'server', agent: 'claude', cwd: '/old', persistent: true, attach: 'p-1' }] });
+    page = mount(Page, { target });
+    await vi.waitFor(() => expect(starts()).toHaveLength(3));
+    await vi.waitFor(() => expect(writes(3).length).toBeGreaterThan(0));
+    output(3, { id: writes(3)[0].id, result: {} });
+    await vi.waitFor(() => expect(writes(3).some((m) => m.method === 'thread/resume')).toBe(true));
+
+    const plain = { target: 'server', project: null, readOnly: false };
+    expect(starts()[0]).toMatchObject({ ...plain, agent: 'claude', cwd: '/old', resume: null, askPermissions: false, persistent: { id: 'p-1', attach: true } });
+    expect(starts()[1]).toMatchObject({ ...plain, agent: 'claude', cwd: '/repo', resume: 's-9', askPermissions: true, persistent: null });
+    expect(starts()[2]).toMatchObject({ ...plain, agent: 'codex', cwd: '/repo', resume: 't-9', askPermissions: true, persistent: null });
+    expect(writes(3).find((m) => m.method === 'thread/resume').params).toEqual({ threadId: 't-9' });
+    expect(writes(3)[0].params).not.toHaveProperty('capabilities');
+    expect(ipc.calls.filter((c) => c.cmd.startsWith('project'))).toEqual([]);
+    expect(target.querySelector('[data-annotate="project-badge"], [data-annotate="toggle-files"]')).toBeNull();
+    expect(target.textContent).toContain('Review');
   });
 
   it('keeps the report waiting while the user has stopped the main session', async () => {

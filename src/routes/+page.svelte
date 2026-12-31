@@ -43,7 +43,7 @@
   import { needsTargetConfig, parseSavedState, restorableTabs, SaveScheduler, serializeState, TAB_STATE_VERSION, type SavedChatTab, type SavedSide, type SavedTab } from '$lib/tab-state';
   import type { ChatAgent } from '$lib/chat';
   import { draftStorageKey, DRAFT_STORAGE_KEY, emptyDraftStore, hasDraft, loadDraftStore, newDraftId, pushClosedDraft, reconcileDrafts, saveDraftStore, serializeDraftStore, takeClosedDraft, withOpenDrafts, type DraftStore } from '$lib/chat/drafts';
-  import { SubagentManager, type PendingApproval, type SubagentInfo } from '$lib/projects/subagents';
+  import { parseUnsaved, SubagentManager, type PendingApproval, type SubagentInfo, type UnsavedReport } from '$lib/projects/subagents';
   import type { SubagentLink } from '$lib/projects/SubagentBar.svelte';
   import type { TransferNote } from '$lib/chat/transfer';
   import type { AgentState } from '$lib/chat/waiting';
@@ -413,17 +413,30 @@
   const subagents = new SubagentManager({
     invoke,
     showApprovals: (next) => (approvals = next),
+    keepUnsaved: (reports) => keepUnsavedReports(reports),
     tabs: () => tabs.flatMap((t) => (t.kind === 'chat' && t.subagent ? [{ tabId: t.id, agent: t.agent, info: t.subagent, state: t.agentState }] : [])),
     // The user goes on in the tab they are in, so it opens behind
     open(agent, info, prompt) {
       const id = nextTabId++;
       const main = mainTabOf(info);
-      addTab({ id, title: info.title, userTitle: normalizeUserTitle(info.title), kind: 'chat', target: LOCAL_TARGET, agent, cwd: info.cwd, submitMessage: prompt, draftId: newDraftId(), subagent: info }, undefined, main?.id ?? -1);
+      addTab({ id, title: info.title, userTitle: normalizeUserTitle(info.title), kind: 'chat', target: info.target, agent, cwd: info.cwd, submitMessage: prompt, draftId: newDraftId(), askPermissions: main?.askPermissions, subagent: info }, undefined, main?.id ?? -1);
       trackChatTab(id);
     },
     chat: chatHandle,
     mainChat: (parent) => chatHandle(tabs.find((t) => t.project && t.draftId === parent)?.id ?? -1),
   });
+
+  // Reports that could not be written to a target. In localStorage, so that they outlive the app
+  const unsavedKey = () => `${draftKey}:unsaved-reports`;
+  function keepUnsavedReports(reports: UnsavedReport[]) {
+    try {
+      if (reports.length === 0) draftStorage()?.removeItem(unsavedKey());
+      else draftStorage()?.setItem(unsavedKey(), JSON.stringify(reports));
+    } catch (e) {
+      console.warn('unsaved reports:', e);
+    }
+  }
+  const RETRY_REPORTS_MS = 60_000;
 
   function chatHandle(id: number) {
     const chat = chatTabs[id];
@@ -868,6 +881,8 @@
     // The process ended, or it could not start. If a turn was going, ChatTab tells its end; an instruction that was never sent has no turn
     const ended = tab.agentState !== undefined && tab.agentState !== 'stopped' && state === 'stopped';
     tab.agentState = state;
+    // The target can be reached again
+    if (state === 'needs-prompt' && (tab.project || tab.subagent)) void subagents.retryUnsaved();
     if (ended && tab.subagent?.running) {
       void tick().then(() => subagents.turnEnded(id, { outcome: 'failed', text: 'The agent is not running. The reason is shown in its tab.', sessionId: null, backgroundTasks: 0 }));
     }
@@ -1452,6 +1467,9 @@
     const reconciled = reconcileDrafts(loadDraftStore(draftStorage(), draftKey), restoredDrafts);
     restoredChats.forEach((tab, index) => (tab.draft = reconciled.drafts[index]));
     commitDraftStore(reconciled.store);
+    subagents.restoreUnsaved(parseUnsaved(draftStorage()?.getItem(unsavedKey()) ?? null));
+    const retryReports = setInterval(() => void subagents.retryUnsaved(), RETRY_REPORTS_MS);
+    unlisteners.push(() => clearInterval(retryReports));
     ready = true;
     if (restorable && restoredTabs.length > 0) await restoreTabs(restoredTabs, restorable.active);
     else if (cliRequests.length === 0) {
@@ -1726,7 +1744,7 @@
             persistent={tab.persistent ?? false}
             askPermissions={tab.askPermissions ?? false}
             project={tab.project ?? false}
-            subagentTools={tab.project && tab.draftId ? subagents.toolsFor(tab.draftId) : undefined}
+            subagentTools={tab.project && tab.draftId ? subagents.toolsFor(tab.draftId, tab.target) : undefined}
             subagents={tab.project ? tabs.filter((t) => t.subagent && t.subagent.parent === tab.draftId).map(tabLink) : []}
             approvals={tab.project ? approvals.filter((a) => a.parent === tab.draftId) : []}
             onAnswerApproval={(id, allow) => void subagents.answer(id, allow)}

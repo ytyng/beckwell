@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { firstPrompt, reportMessage, SubagentManager, type PendingApproval, type StartRequest, type SubagentInfo, type SubagentTab, type TurnEnd } from './subagents';
+import { firstPrompt, reportMessage, SubagentManager, type PendingApproval, type StartRequest, type SubagentInfo, type SubagentTab, type TurnEnd, type UnsavedReport, parseUnsaved } from './subagents';
 
 const PROJECT = '20261231-x';
 const MAIN = 'draft-main';
@@ -11,11 +11,14 @@ function setup(max = 4) {
   const sent: { tabId: number; text: string }[] = [];
   const approvals: PendingApproval[] = [];
   const allowed = new Set<string>();
+  const reports: any[] = [];
+  const kept: UnsavedReport[][] = [];
   const state = { confirm: 'never' as 'never' | 'always' | 'new-folder', movedTo: null as string | null, held: false, turnGoing: true, mainOpen: true, saveError: null as string | null };
   const manager = new SubagentManager({
     async invoke(command, args: any) {
       calls.push(command);
       if (command === 'project_workplace') return { cwd: state.movedTo ?? args.cwd ?? `/p/${PROJECT}`, confirm: state.confirm, allowed: allowed.has(`${args.cwd} ${args.readOnly}`) || allowed.has(`${args.cwd} false`), tree: args.cwd?.split('/src')[0] ?? `/p/${PROJECT}`, maxSubagents: max };
+      if (command === 'project_subagent_report') reports.push(args);
       if (command === 'project_folder_allow') allowed.add(`${args.cwd} ${args.readOnly}`);
       if (command === 'project_subagent_add') return { id: tabs.length + 1, title: args.subagent.title };
       if (command === 'project_subagent_report') {
@@ -40,9 +43,10 @@ function setup(max = 4) {
         ? { enqueue: (text, options) => (told.push({ text, hold: options?.hold ?? false }), 'queued'), stopTurn: async () => false, recentText: () => '' }
         : undefined,
     showApprovals: (next) => approvals.splice(0, approvals.length, ...next),
+    keepUnsaved: (list) => kept.push(list),
     now: () => new Date(2026, 11, 31),
   });
-  return { manager, tools: manager.toolsFor(MAIN), tabs, calls, told, sent, state, approvals, allowed };
+  return { manager, tools: manager.toolsFor(MAIN, 'local'), tabs, calls, told, sent, state, approvals, allowed, reports, kept };
 }
 
 const request = (extra: Partial<StartRequest> = {}): StartRequest => ({ project: PROJECT, agent: 'codex', title: 'Fix', prompt: 'Do it', cwd: '/repo', readOnly: false, ...extra });
@@ -81,6 +85,17 @@ describe('starting a sub-agent', () => {
     const { tools, calls } = setup();
     await expect(tools.start(request({ agent: 'opencode', readOnly: true }))).rejects.toThrow('cannot be started read-only');
     expect(calls).toEqual([]);
+  });
+
+  it('keeps targets apart: the same names, folders and limits on another one are not the same', async () => {
+    const { manager, tools, tabs } = setup(1);
+    await tools.start(request());
+    const remote = manager.toolsFor('draft-remote', 'server');
+    await remote.start(request());
+    expect(tabs.map((t) => t.info.target)).toEqual(['local', 'server']);
+    // Its number is 2 in this setup; number 1 belongs to the local project
+    await expect(remote.send(`${PROJECT}/1`, 'x')).rejects.toThrow('closed');
+    await expect(remote.send(`${PROJECT}/2`, 'x')).resolves.toBeDefined();
   });
 
   it('stops at the limit, and counts one waiting for the user', async () => {
@@ -159,8 +174,8 @@ describe('asking the user first', () => {
     expect(told[0].text).toContain('different folder');
   });
 
-  it('asks every time with "always", and not twice for the same request', async () => {
-    const { manager, tools, tabs, approvals, state } = setup();
+  it('asks every time with "always", remembers nothing on disk, and does not ask twice for the same request', async () => {
+    const { manager, tools, tabs, approvals, state, allowed } = setup();
     state.confirm = 'always';
     await tools.start(request({ readOnly: true }));
     await expect(tools.start(request({ readOnly: true }))).rejects.toThrow('already been asked');
@@ -169,6 +184,18 @@ describe('asking the user first', () => {
     await tools.start(request({ readOnly: true }));
     expect(tabs).toHaveLength(1);
     expect(approvals).toHaveLength(1);
+    expect(allowed.size).toBe(0);
+    // The one the user allowed can be written to
+    expect(await tools.send(`${PROJECT}/1`, 'More')).not.toHaveProperty('state');
+  });
+
+  it('asks about a read-only Claude as one that can change files, since its shell commands can', async () => {
+    const { manager, tools, approvals, state, allowed } = setup();
+    state.confirm = 'new-folder';
+    await tools.start(request({ agent: 'claude', readOnly: true }));
+    expect(approvals[0]).toMatchObject({ readOnly: true, enforced: false });
+    await manager.answer(approvals[0].id, true);
+    expect([...allowed]).toEqual(['/repo false']);
   });
 
   it('checks the limits again when the answer comes', async () => {
@@ -182,13 +209,12 @@ describe('asking the user first', () => {
     expect(told[0].text).toContain('already changing files');
   });
 
-  it('asks before an instruction to one whose folder was never allowed', async () => {
+  it('asks before an instruction to one reopened from an earlier run whose folder was never allowed', async () => {
     const { manager, tools, tabs, approvals, state, sent } = setup();
-    await tools.start(request());
-    await manager.turnEnded(11, turn());
+    tabs.push({ tabId: 11, agent: 'codex', state: 'needs-prompt', info: { id: 1, target: 'local', project: PROJECT, parent: MAIN, title: 'Fix', cwd: '/repo', tree: '/repo', readOnly: false, running: false } });
     state.confirm = 'new-folder';
     expect(await tools.send(`${PROJECT}/1`, 'More')).toMatchObject({ state: 'waiting for the user' });
-    expect(sent).toHaveLength(1);
+    expect(sent).toEqual([]);
     expect(approvals[0]).toMatchObject({ action: 'send', prompt: 'More', cwd: '/repo' });
     await manager.answer(approvals[0].id, true);
     expect(sent.at(-1)!.text).toContain('More');
@@ -223,6 +249,42 @@ describe('the end of a turn', () => {
     await manager.turnEnded(11, turn());
     expect(told[0].text).toContain('disk full');
     expect(told[0].text).toContain('All done');
+  });
+
+  it('keeps a report that could not be saved and saves it later, in order and once', async () => {
+    const { manager, tools, told, state, reports, kept } = setup();
+    await tools.start(request());
+    state.saveError = 'ssh: connect refused';
+    await manager.turnEnded(11, turn({ text: 'one' }));
+    await manager.turnEnded(11, turn({ text: 'two' }));
+    expect(told.map((t) => t.text)).toEqual([expect.stringContaining('not saved in the project folder yet'), expect.stringContaining('not saved')]);
+    expect(kept.at(-1)!.map((r) => r.report.text)).toEqual(['one', 'two']);
+
+    state.saveError = null;
+    reports.length = 0;
+    await Promise.all([manager.retryUnsaved(), manager.retryUnsaved()]);
+    expect(reports.map((r) => r.report.text)).toEqual(['one', 'two']);
+    expect(new Set(reports.map((r) => r.report.key)).size).toBe(2);
+    expect(kept.at(-1)).toEqual([]);
+    await manager.retryUnsaved();
+    expect(reports).toHaveLength(2);
+  });
+
+  it('takes over the reports of the last run, and drops one whose project is gone', async () => {
+    const { manager, tools, state, kept } = setup();
+    await tools.start(request());
+    state.saveError = 'offline';
+    await manager.turnEnded(11, turn());
+    const text = JSON.stringify(kept.at(-1));
+
+    const next = setup();
+    next.manager.restoreUnsaved(parseUnsaved(text));
+    next.state.saveError = 'Unknown project: x';
+    await next.manager.retryUnsaved();
+    expect(next.reports).toHaveLength(1);
+    expect(next.kept.at(-1)).toEqual([]);
+    expect(parseUnsaved('{')).toEqual([]);
+    expect(parseUnsaved('[1, {"target": "a"}]')).toEqual([]);
   });
 
   it('tells the end of the process once, and a turn the agent began by itself', async () => {
@@ -319,7 +381,7 @@ describe('after a restart of the app', () => {
 });
 
 describe('texts', () => {
-  const info: SubagentInfo = { id: 1, project: PROJECT, parent: MAIN, title: 'Fix', cwd: '/r', tree: '/r', readOnly: true, running: true };
+  const info: SubagentInfo = { id: 1, target: 'local', project: PROJECT, parent: MAIN, title: 'Fix', cwd: '/r', tree: '/r', readOnly: true, running: true };
 
   it('cuts a long answer and points to the file', () => {
     const text = reportMessage(info, turn({ text: 'a'.repeat(10_000) }), { path: '/f.md' });

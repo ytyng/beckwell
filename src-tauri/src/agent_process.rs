@@ -232,7 +232,7 @@ pub struct ProjectRequest {
 // to continue (only Claude uses it; for Codex the frontend sends thread/resume). ask_permissions
 // turns off the target's skipPermissions for this tab. If persistent is
 // set, starts an agent that runs detached on the target, or attaches to one that is running
-// (persistent_session.rs). read_only is set for a sub-agent that must not change files. project is set for a project tab (local only)
+// (persistent_session.rs). read_only is set for a sub-agent that must not change files. project is set for a project tab
 #[tauri::command]
 pub async fn agent_start(
     id: u32,
@@ -253,13 +253,23 @@ pub async fn agent_start(
     target.check_agent(agent)?;
     let mut cwd = resolve_cwd(&target, cwd)?;
 
-    let mut argv = agent_argv(agent, target.is_local(), Permissions::of(&target, ask_permissions.unwrap_or(false)), model, resume)?;
-    if read_only.unwrap_or(false) {
+    let read_only = read_only.unwrap_or(false);
+    let permissions = match Permissions::of(&target, ask_permissions.unwrap_or(false)) {
+        // Skipping every prompt would leave nothing of read-only
+        Permissions::Skip if read_only => Permissions::AgentDefault,
+        permissions => permissions,
+    };
+    let mut argv = agent_argv(agent, target.is_local(), permissions, model, resume)?;
+    if read_only {
         argv = read_only_argv(agent, target.is_local(), argv)?;
     }
     if let Some(project) = &project {
-        if !target.is_local() || agent == Agent::OpenCode {
-            return Err("Project tabs are only available for local Claude and Codex".into());
+        crate::projects::check_target(&target)?;
+        if agent == Agent::OpenCode {
+            return Err("Project tabs are only available for Claude and Codex".into());
+        }
+        if persistent.is_some() {
+            return Err("A project tab cannot be persistent: while disconnected, nobody would answer its tool calls".into());
         }
         // Codex receives both through thread/start, sent by the frontend
         if agent == Agent::Claude {
@@ -626,6 +636,18 @@ mod tests {
         assert!(claude_project_args(&project("x Bash", "a")).is_err());
         assert!(claude_project_args(&project("x", "--dangerously-skip-permissions")).is_err());
         assert!(claude_project_args(&project("x", " ")).is_err());
+    }
+
+    // What an ordinary tab runs on a target. Project tabs must not add anything to it
+    #[test]
+    fn ordinary_remote_tabs_start_with_exactly_these_arguments() {
+        let base = ["claude", "-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose", "--include-partial-messages", "--permission-prompt-tool", "stdio"];
+        let argv = |agent, permissions, resume: Option<&str>| agent_argv(agent, false, permissions, None, resume.map(String::from)).unwrap();
+        assert_eq!(argv(Agent::Claude, Permissions::AgentDefault, None), base);
+        assert_eq!(argv(Agent::Claude, Permissions::Skip, None), [&base[..], &["--dangerously-skip-permissions"]].concat());
+        // beckwell --target NAME --resume ID --ask-permissions DIRECTORY
+        assert_eq!(argv(Agent::Claude, Permissions::Ask, Some("0451bf91")), [&base[..], &["--permission-mode", "default", "--resume", "0451bf91"]].concat());
+        assert_eq!(argv(Agent::Codex, Permissions::AgentDefault, Some("0451bf91")), ["codex", "app-server"]);
     }
 
     #[test]

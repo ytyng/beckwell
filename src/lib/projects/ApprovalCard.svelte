@@ -2,7 +2,7 @@
   // Asks the user before an agent starts, or goes on, in a working folder. Above the input box rather than in the conversation,
   // which a restart or /clear empties
   import { visibleText } from '$lib/chat/rule-text';
-  import { AGENT_LABELS } from '$lib/tab-spec';
+  import { AGENT_LABELS, LOCAL_TARGET } from '$lib/tab-spec';
   import type { PendingApproval } from './subagents';
 
   type Props = { approval: PendingApproval; onAnswer: (allow: boolean) => void };
@@ -16,12 +16,12 @@
         {approval.action === 'start' ? 'Start a sub-agent' : 'Send an instruction to a sub-agent'}: {AGENT_LABELS[approval.agent]}, “{visibleText(approval.title)}”
       </div>
       <div class="mt-1 text-[#ccc]">
-        Folder <code class="wrap-anywhere text-amber-200" data-annotate="approval-folder">{visibleText(approval.cwd)}</code>
-        ({approval.readOnly ? 'read-only' : 'can change files'})
+        Folder <code class="wrap-anywhere text-amber-200" data-annotate="approval-folder">{visibleText(approval.cwd)}</code>{#if approval.target !== LOCAL_TARGET}{' '}on <span class="text-amber-200">{approval.target}</span>{/if}
+        ({approval.enforced ? 'read-only' : approval.readOnly ? 'told to change nothing, but its shell commands can if your permission settings allow it' : 'can change files'})
       </div>
       <div class="mt-1 text-[#999]">
         It follows your own permission settings, not the ones of this tab.
-        {approval.remember ? `Allowing it also allows project ${approval.project} to use this folder${approval.readOnly ? ' read-only' : ''} later without asking.` : ''}
+        {approval.remember ? `Allowing it also allows project ${approval.project} to use this folder${approval.enforced ? ' read-only' : ''} later without asking.` : ''}
       </div>
     </div>
     <button type="button" class="shrink-0 px-3 py-1 rounded bg-emerald-700 hover:bg-emerald-600 text-white" onclick={() => onAnswer(true)}>Allow</button>

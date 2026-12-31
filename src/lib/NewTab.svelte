@@ -11,7 +11,7 @@
     loadLastTabSpec,
     normalizeTabSpec,
     persistentAvailable,
-    projectAvailable,
+    projectUnavailable,
     saveLastTabSpec,
     type Agent,
     type TabMode,
@@ -49,7 +49,7 @@
   let yolo = $derived(currentTarget?.skipPermissions ?? false);
   let canPersist = $derived(persistentAvailable(spec.mode, spec.agent, currentTarget));
 
-  let canProject = $derived(projectAvailable(spec.mode, spec.agent, currentTarget));
+  let noProject = $derived(projectUnavailable(spec.mode, spec.agent, currentTarget));
 
   function select(row: Row, value: string) {
     focusedRow = row;
@@ -71,7 +71,7 @@
   function valuesOf(row: Row): string[] {
     if (row === 'target') return targets.map((t) => t.name);
     if (row === 'mode') return MODES;
-    if (row === 'session') return ['normal', ...(canPersist ? ['persistent'] : []), ...(canProject ? ['project'] : [])];
+    if (row === 'session') return ['normal', ...(canPersist ? ['persistent'] : []), ...(noProject ? [] : ['project'])];
     return agents.filter((c) => !c.disabled).map((c) => c.agent);
   }
 
@@ -200,10 +200,9 @@
               'session',
               'project',
               'Project',
-              !canProject,
-              canProject
-                ? 'Ask without choosing a folder. The agent keeps records of the work in the projects folder and can search past ones'
-                : 'Chat with Claude or Codex on the local target only',
+              noProject !== '',
+              noProject ||
+                'Ask without choosing a folder. The agent keeps records of the work in the projects folder of the target and can search past ones. It cannot be Persistent as well: while disconnected, nobody would answer its tool calls',
               '',
             )}
           {:else}

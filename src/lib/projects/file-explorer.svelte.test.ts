@@ -43,7 +43,7 @@ const press = (label: string) => [...target.querySelectorAll('button')].find((b)
 const shows = (text: string) => vi.waitFor(() => (flushSync(), expect(target.textContent).toContain(text)));
 
 function open(props: Record<string, unknown> = {}) {
-  component = mount(FileExplorer, { target, props: { project: P, revision: 0, onClose: () => {}, ...props } as never });
+  component = mount(FileExplorer, { target, props: { target: 'local', project: P, revision: 0, onClose: () => {}, ...props } as never });
 }
 
 describe('FileExplorer.svelte', () => {
@@ -77,7 +77,16 @@ describe('FileExplorer.svelte', () => {
     press('a.docx');
     await shows('no preview');
     press('Open');
-    expect(disk.opened).toEqual([{ path: `${P}/a.docx`, reveal: false }]);
+    expect(disk.opened).toEqual([{ target: 'local', path: `${P}/a.docx`, reveal: false }]);
+  });
+
+  it('previews files on a target but cannot open them in an app here', async () => {
+    open({ target: 'server' });
+    await shows('PROJECT.md');
+    press('PROJECT.md');
+    await vi.waitFor(() => (flushSync(), expect(preview()?.querySelector('h1')).not.toBeNull()));
+    expect([...target.querySelectorAll('button')].map((b) => b.textContent!.trim())).not.toContain('Open');
+    expect([...target.querySelectorAll('button')].map((b) => b.textContent!.trim())).not.toContain('Reveal');
   });
 
   it('falls back to the list when the project is gone', async () => {
