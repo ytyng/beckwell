@@ -171,7 +171,7 @@ At startup, the app reopens the tabs that were open when it last quit (see "Tab 
 | Target | `local`, and the targets written in `targets` in the configuration file |
 | Mode | Chat / Terminal |
 | Agent | Claude / Codex / OpenCode / Shell (Shell is Terminal only) |
-| Session | Normal / Persistent (Persistent is only for Claude in Chat on an SSH target; see below) |
+| Session | Project / Simple-agent / Persistent (Project is only for Chat with Claude or Codex, not on Kubernetes; Persistent is only for Claude in Chat on an SSH target; see below) |
 
 Choose the item with ↑↓ and the choice with ←→, and open with Enter. The previous choice is the default.
 
@@ -320,7 +320,7 @@ Choosing Persistent for Session on the new tab screen starts claude on the targe
 
 ### Project tab
 
-A project tab is for asking without first choosing a repository or folder. On the new tab screen, choose `local` or an SSH target, Chat, and Claude or Codex. **Project** in the Session row is chosen from the start; choose **Normal** for a chat in the working directory.
+A project tab is for asking without first choosing a repository or folder. On the new tab screen, choose `local` or an SSH target, Chat, and Claude or Codex. **Project** in the Session row is chosen from the start; choose **Simple-agent** for a chat in the working directory.
 
 - The agent runs in the projects folder (`~/beckwell-projects`, or `projects.dir`). For work worth keeping, it creates `<YYYYMMDD>-<topic>/` there and keeps a summary of the conversation in `PROJECT.md`. Small questions are just answered
 - `beckwell.json` in the same folder is written by the app: the machine, the start date, the status and the sessions the work was done in
