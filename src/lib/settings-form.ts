@@ -52,6 +52,13 @@ export const DISPLAYS = [
   { value: 'bar', label: 'Bar under the tabs' },
 ];
 
+export const TAB_POSITIONS = [
+  { value: '', label: 'Default (top)' },
+  { value: 'top', label: 'Top' },
+  { value: 'left', label: 'Left' },
+  { value: 'responsive', label: 'Top, or left when there are many tabs' },
+];
+
 export const AGENTS: Agent[] = ALL_AGENTS;
 
 /// What can be written in a target's `agents` (`shell` cannot: build_targets rejects it. A bare shell can always be opened)
@@ -99,6 +106,7 @@ export interface FormValues {
   summaryModel: string;
   summaryCommand: string;
   summaryInterval: string;
+  tabPosition: string;
   /// Split panes (panes): numbers separated by commas or spaces. Empty means never split (an empty list)
   paneColumns: string;
   paneRows: string;
@@ -201,6 +209,7 @@ export function initialValues(view: SettingsView): FormValues {
     summaryModel: str(summary.model),
     summaryCommand: str(summary.command),
     summaryInterval: typeof summary.intervalSeconds === 'number' ? String(summary.intervalSeconds) : '',
+    tabPosition: str(v.tabPosition),
     paneColumns: breakpointsText(obj(v.panes).columnBreakpoints, DEFAULT_PANE_BREAKPOINTS.columnBreakpoints),
     paneRows: breakpointsText(obj(v.panes).rowBreakpoints, DEFAULT_PANE_BREAKPOINTS.rowBreakpoints),
     notifyWaiting: toggle(notifications.waiting),
@@ -345,6 +354,7 @@ export function buildChanges(values: FormValues, initial: FormValues, overridden
     text('startupCommand', values.startupCommand, initial.startupCommand),
     text('workingDirectory', values.workingDirectory, initial.workingDirectory),
     flag('restoreTabs', values.restoreTabs, initial.restoreTabs),
+    text('tabPosition', values.tabPosition, initial.tabPosition),
     flag('notifications.waiting', values.notifyWaiting, initial.notifyWaiting),
     flag('notifications.finished', values.notifyFinished, initial.notifyFinished),
     text('projects.dir', values.projectsDir, initial.projectsDir),

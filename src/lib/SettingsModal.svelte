@@ -10,6 +10,7 @@
     TARGET_AGENTS,
     CONFIRM_POLICIES,
     DISPLAYS,
+    TAB_POSITIONS,
     OP_COMMAND_EXAMPLE,
     OVERRIDE_YAML_TEMPLATE,
     PROVIDERS,
@@ -360,6 +361,19 @@
           </div>
           {@render notes('notifications.waiting')}
           {@render notes('notifications.finished')}
+        </section>
+
+        <!-- Tab bar -->
+        <section class="flex flex-col gap-2">
+          <div role="heading" aria-level="3" class={heading}>Tab bar</div>
+          <label class="flex flex-col gap-1">
+            <span>Position <span class={muted}>(tabPosition)</span></span>
+            <select class={`${input} max-w-80`} data-annotate="select-tab-position" disabled={locked('tabPosition')} value={values.tabPosition} onchange={(e) => values && (values.tabPosition = e.currentTarget.value)}>
+              {#each TAB_POSITIONS as position (position.value)}<option value={position.value}>{position.label}</option>{/each}
+            </select>
+          </label>
+          <span class={muted}>Applied when saved.</span>
+          {@render notes('tabPosition')}
         </section>
 
         <!-- Projects -->

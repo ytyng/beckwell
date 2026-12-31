@@ -155,6 +155,32 @@ describe('opening a past session', () => {
     output(reply('LONG output'));
     await settle();
 
-    expect(log.scrollTop).toBe(END);
+    // Up to the first line of the reply, not to the end
+    expect(log.scrollTop).toBe(LAST_MESSAGE);
+  });
+
+  it('does not pull the user away from a long reply they are reading, until they are back at the end', async () => {
+    // Arrange: held at the first line of the reply
+    const log = await open({ initialResume: 'first', initialFromTop: true });
+    await deliver('short reply');
+    output(reply('LONG output'));
+    await settle();
+    log.dispatchEvent(new Event('scroll'));
+    const scrollTo = vi.spyOn(log, 'scrollTo');
+
+    // Act: read on, but not to the end
+    log.scrollTop = 700;
+    log.dispatchEvent(new Event('scroll'));
+    output(reply('next reply'));
+    await settle();
+
+    // Assert
+    expect(scrollTo).not.toHaveBeenCalled();
+
+    log.scrollTop = END;
+    log.dispatchEvent(new Event('scroll'));
+    output(reply('another reply'));
+    await settle();
+    expect(scrollTo).toHaveBeenCalled();
   });
 });

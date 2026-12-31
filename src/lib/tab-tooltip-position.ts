@@ -3,26 +3,26 @@
 
 /** The margin between the window edge and the tooltip */
 export const EDGE_MARGIN = 8;
-/** How far the upward tip is kept from the tooltip's (rounded) corner */
+/** How far the tip is kept from the tooltip's (rounded) corner */
 export const ARROW_INSET = 12;
 
 export type TooltipPlacement = {
-  /** The tooltip's left edge (viewport px) */
-  left: number;
-  /** The center of the tip (from the tooltip's left edge) */
-  arrowX: number;
+  /** The tooltip's left edge (viewport px). Its top edge when it is beside the tab */
+  start: number;
+  /** The center of the tip (from start) */
+  arrow: number;
 };
 
 /**
- * Place the tooltip below the center of the tab, shifting it sideways so it does not go outside the window. Even when shifted, the tip
- * moves within the tooltip so that it points at the center of the tab (within the range that avoids the rounded corners).
+ * Center the tooltip on the tab along one axis (horizontal below a tab, vertical beside one), shifting it so it does not go outside the window.
+ * Even when shifted, the tip moves within the tooltip so that it points at the center of the tab (within the range that avoids the rounded corners).
  */
-export function placeTooltip(anchorLeft: number, anchorWidth: number, bubbleWidth: number, viewportWidth: number): TooltipPlacement {
-  const anchorCenter = anchorLeft + anchorWidth / 2;
-  const maxLeft = viewportWidth - EDGE_MARGIN - bubbleWidth;
-  // A tooltip wider than the window is aligned to the left margin (maxLeft < EDGE_MARGIN)
-  const left = Math.max(EDGE_MARGIN, Math.min(anchorCenter - bubbleWidth / 2, maxLeft));
-  const arrowMax = Math.max(ARROW_INSET, bubbleWidth - ARROW_INSET);
-  const arrowX = Math.max(ARROW_INSET, Math.min(anchorCenter - left, arrowMax));
-  return { left, arrowX };
+export function placeTooltip(anchorStart: number, anchorSize: number, bubbleSize: number, viewportSize: number): TooltipPlacement {
+  const anchorCenter = anchorStart + anchorSize / 2;
+  const maxStart = viewportSize - EDGE_MARGIN - bubbleSize;
+  // A tooltip larger than the window is aligned to the margin at the start (maxStart < EDGE_MARGIN)
+  const start = Math.max(EDGE_MARGIN, Math.min(anchorCenter - bubbleSize / 2, maxStart));
+  const arrowMax = Math.max(ARROW_INSET, bubbleSize - ARROW_INSET);
+  const arrow = Math.max(ARROW_INSET, Math.min(anchorCenter - start, arrowMax));
+  return { start, arrow };
 }

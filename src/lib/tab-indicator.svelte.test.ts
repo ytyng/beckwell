@@ -20,6 +20,7 @@ const ipc = vi.hoisted(() => ({
   notified: [] as unknown[],
   sent: [] as string[],
   notifications: undefined as { waiting: boolean; finished: boolean } | undefined,
+  tabPosition: undefined as string | undefined,
   dragDrop: null as ((event: { payload: { type: string; position: { x: number; y: number }; paths?: string[] } }) => void) | null,
 }));
 
@@ -33,7 +34,7 @@ vi.mock('@tauri-apps/api/core', () => ({
       case 'get_targets':
         return { targets: [], error: null };
       case 'get_startup_settings':
-        return { tab: null, restoreTabs: ipc.restoreTabs, panes: ipc.panes, notifications: ipc.notifications };
+        return { tab: null, restoreTabs: ipc.restoreTabs, panes: ipc.panes, notifications: ipc.notifications, tabPosition: ipc.tabPosition };
       case 'hide_app':
         ipc.hidden++;
         return null;
@@ -103,6 +104,7 @@ beforeEach(() => {
   target = document.createElement('div');
   document.body.append(target);
   HTMLElement.prototype.scrollTo = () => {};
+  HTMLElement.prototype.scrollIntoView = () => {};
   globalThis.ResizeObserver = class {
     constructor(private readonly callback: () => void) {
       resizeCallbacks.add(callback);
@@ -1188,5 +1190,37 @@ describe('background tasks in the chat tab', () => {
     exit();
 
     expect(find('[data-annotate="background-tasks"]')).toBeNull();
+  });
+});
+
+describe('tab bar position', () => {
+  afterEach(() => {
+    ipc.tabPosition = undefined;
+    vi.unstubAllGlobals();
+  });
+
+  it('moves to the left when the tabs no longer fit, and back, with the same tab elements', async () => {
+    // Arrange: 332px holds 3 tabs on the top
+    ipc.tabPosition = 'responsive';
+    vi.stubGlobal('innerWidth', 332);
+    mounted.push(mount(Page, { target }));
+    await vi.waitFor(() => expect(find('[data-tab-id]')).toBeTruthy());
+    const first = find('[data-tab-id]');
+    const side = () => (find('.tab-bar-left') ? 'left' : 'top');
+    const count = async (change: string, expected: number) => {
+      emit('menu_action', change);
+      await vi.waitFor(() => expect(target.querySelectorAll('[data-tab-id]').length).toBe(expected));
+      flushSync();
+      return side();
+    };
+
+    // Act
+    const opened = [await count('new_tab', 2), await count('new_tab', 3), await count('new_tab', 4)];
+    const closed = [await count('close_tab', 3), await count('close_tab', 2)];
+
+    // Assert
+    expect(opened).toEqual(['top', 'top', 'left']);
+    expect(closed).toEqual(['left', 'top']);
+    expect(find('[data-tab-id]')).toBe(first);
   });
 });

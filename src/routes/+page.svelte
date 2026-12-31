@@ -17,6 +17,7 @@
   import CloseTabConfirm from '$lib/CloseTabConfirm.svelte';
   import TabTooltip from '$lib/TabTooltip.svelte';
   import { tabDrag } from '$lib/tab-drag';
+  import { LEFT_TAB_BAR_WIDTH, tabSideFor, type TabPosition, type TabSide } from '$lib/tab-position';
   import {
     addToGroups,
     capacityOf,
@@ -92,6 +93,22 @@
   // When reordering moves elements around in the DOM, WebKit drops the input box focus and the conversation scroll position.
   // A new tab's ID is always the largest, so adding one does not move existing elements
   const contentTabs = $derived([...tabs].sort((a, b) => a.id - b.id));
+
+  // Which side the tab bar is on (tab-position.ts). Only classes change with it: the tab elements stay, so a name being edited is kept
+  let tabPosition = $state<TabPosition>('top');
+  let windowWidth = $state(0);
+  let tabSide = $state<TabSide>('top');
+  const tabsOnLeft = $derived(tabSide === 'left');
+  $effect(() => {
+    tabSide = tabSideFor(tabPosition, untrack(() => tabSide), tabs.length, windowWidth);
+  });
+
+  // Many tabs scroll in the bar (soon on the left: about 20 tabs), so a tab opened at the end would come to the front out of sight
+  let tabBarElement = $state<HTMLElement>();
+  $effect(() => {
+    void tabSide;
+    if (activeTabId !== null) tabBarElement?.querySelector(`[data-tab-id="${activeTabId}"]`)?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+  });
 
   // ---- Split panes (pane-layout.ts) ----
   // The size of the tab area decides the grid (columns x rows).
@@ -689,7 +706,7 @@
   );
   // When other tabs' names or the front tab change, tab widths change and the position the tooltip points at shifts, so use this as a trigger to reposition
   const tabBarLayoutKey = $derived(
-    [activeTabId, ...tabs.map((t) => `${t.id}:${tabNameOverride(t.userTitle, t.autoTitle) ?? t.title}:${t.agentState ?? ''}`)].join('\u0000'),
+    [tabSide, activeTabId, ...tabs.map((t) => `${t.id}:${tabNameOverride(t.userTitle, t.autoTitle) ?? t.title}:${t.agentState ?? ''}`)].join('\u0000'),
   );
   /** The tab description (the front tab's title attribute). The user's name goes first so it can be read even when truncated */
   function tabHoverText(tab: TabInfo, hasAvatar: boolean): string {
@@ -1049,13 +1066,14 @@
     createLauncherTab();
   }
 
-  // Applies the split panes and notifications saved in Settings without a restart. Reloading runs config_override_command,
+  // Applies the split panes, notifications and tab bar position saved in Settings without a restart. Reloading runs config_override_command,
   // so only when they changed
   async function reloadSettings(keys: string[]) {
-    if (!keys.some((key) => key.startsWith('panes.') || key.startsWith('notifications.'))) return;
-    const settings = await invoke<{ panes?: PaneBreakpoints; notifications?: NotificationSettings }>('get_startup_settings').catch(() => null);
+    if (!keys.some((key) => key.startsWith('panes.') || key.startsWith('notifications.') || key === 'tabPosition')) return;
+    const settings = await invoke<{ panes?: PaneBreakpoints; notifications?: NotificationSettings; tabPosition?: TabPosition }>('get_startup_settings').catch(() => null);
     if (!settings || destroyed) return;
     notificationSettings = settings.notifications ?? DEFAULT_NOTIFICATIONS;
+    tabPosition = settings.tabPosition ?? 'top';
     paneBreakpoints = settings.panes ?? DEFAULT_PANE_BREAKPOINTS;
     relayoutPanes();
   }
@@ -1429,8 +1447,9 @@
     agentGeneration = agentReset.generation;
     // The startupTab setting, and whether to reopen the tabs from the last exit. Targets not in the settings, and combinations that cannot be opened
     // such as Shell in chat, are moved to ones that can be opened (when reopening, tabs that cannot be opened are dropped)
-    const settings = await invoke<{ tab: TabSpec | null; restoreTabs: boolean; panes?: PaneBreakpoints; notifications?: NotificationSettings }>('get_startup_settings').catch(() => ({ tab: null, restoreTabs: true, panes: undefined, notifications: undefined }));
+    const settings = await invoke<{ tab: TabSpec | null; restoreTabs: boolean; panes?: PaneBreakpoints; notifications?: NotificationSettings; tabPosition?: TabPosition }>('get_startup_settings').catch(() => ({ tab: null, restoreTabs: true, panes: undefined, notifications: undefined, tabPosition: undefined }));
     restoreEnabled = settings.restoreTabs;
+    tabPosition = settings.tabPosition ?? 'top';
     notificationSettings = settings.notifications ?? DEFAULT_NOTIFICATIONS;
     paneBreakpoints = settings.panes ?? DEFAULT_PANE_BREAKPOINTS;
     relayoutPanes();
@@ -1545,9 +1564,9 @@
   });
 </script>
 
-<!-- The tooltip is for reading tabs. Hide it when a key is typed, the tab bar scrolls sideways, or the window loses focus
+<!-- The tooltip is for reading tabs. Hide it when a key is typed, the tab bar scrolls, or the window loses focus
      (scrolling shifts the tab positions and the tooltip would point at nothing. scroll does not bubble, so it is caught with capture on document) -->
-<svelte:window onblur={hideTabTooltip} onresize={hideTabTooltip} onkeydowncapture={hideTabTooltip} />
+<svelte:window bind:innerWidth={windowWidth} onblur={hideTabTooltip} onresize={hideTabTooltip} onkeydowncapture={hideTabTooltip} />
 <svelte:document onscrollcapture={hideTabTooltip} />
 
 <svelte:head>
@@ -1569,9 +1588,12 @@
   {/if}
 {/snippet}
 
-<div class="flex flex-col h-screen w-screen">
-  <div class="flex items-stretch h-8 shrink-0 bg-[#141414] border-b border-[#333] text-xs select-none">
-    <div class="flex flex-1 min-w-0 overflow-x-auto" data-annotate="tab-bar" use:tabDrag={{ onMove: reorderTab, onStart: startTabDrag, onEnd: endTabDrag }}>
+<div class="flex h-screen w-screen {tabsOnLeft ? '' : 'flex-col'}">
+  <div
+    class="flex shrink-0 bg-[#141414] border-[#333] text-xs select-none {tabsOnLeft ? 'flex-col border-r' : 'items-stretch h-8 border-b'}"
+    style:width={tabsOnLeft ? `${LEFT_TAB_BAR_WIDTH}px` : undefined}
+  >
+    <div class="flex {tabsOnLeft ? 'tab-bar-left flex-col min-h-0 overflow-x-hidden overflow-y-auto' : 'flex-1 min-w-0 overflow-x-auto'}" data-annotate="tab-bar" bind:this={tabBarElement} use:tabDrag={{ vertical: tabsOnLeft, onMove: reorderTab, onStart: startTabDrag, onEnd: endTabDrag }}>
       <!-- Tabs stay in a single keyed each (wrapping them in per-group elements would recreate the tab elements on a regroup:
            a name being edited loses its selection, and Chromium sends a mouseenter to the tab under the pointer).
            While split, the group frames are drawn with per-tab classes (tabGroupClasses) -->
@@ -1580,7 +1602,7 @@
         <!-- The pointer entering and leaving is only for showing the tooltip (TabTooltip); the buttons inside handle the actions -->
         <!-- svelte-ignore a11y_no_static_element_interactions -->
         <div
-          class="group relative touch-none flex items-center min-w-0 max-w-[200px] border-r border-[#333] cursor-default {tabClasses(tab.id === activeTabId, tab.agentState === 'needs-answer')} {tabGroupClasses(tab.id)}"
+          class="group relative touch-none flex items-center border-[#333] cursor-default {tabsOnLeft ? 'h-8 shrink-0 border-b' : 'min-w-0 max-w-[200px] border-r'} {tabClasses(tab.id === activeTabId, tab.agentState === 'needs-answer')} {tabGroupClasses(tab.id)}"
           data-tab-id={tab.id}
           style={tab.id === activeTabId ? `background-color: ${TERMINAL_BG_COLOR};` : ''}
           title={tab.id === activeTabId ? tabSummaryTitle(tabHoverText(tab, avatar !== undefined), summaryBarShown ? undefined : tabSummaryOverride(tab.userSummary, tab.summary)) : undefined}
@@ -1619,7 +1641,7 @@
           {:else}
           <button
             type="button"
-            class="flex items-center gap-1.5 min-w-0 h-full ps-3 pe-1"
+            class="flex items-center gap-1.5 min-w-0 h-full ps-3 pe-1 {tabsOnLeft ? 'flex-1' : ''}"
             onclick={() => activateTab(tab.id)}
             ondblclick={() => startRenameTab(tab.id)}
           >
@@ -1665,7 +1687,7 @@
     </div>
     <button
       type="button"
-      class="shrink-0 w-8 text-base text-[#8a8a8a] hover:text-[#e5e5e5] hover:bg-[#1d1d1d]"
+      class="shrink-0 {tabsOnLeft ? 'h-8' : 'w-8'} text-base text-[#8a8a8a] hover:text-[#e5e5e5] hover:bg-[#1d1d1d]"
       aria-label="New tab"
       title={`New Tab (${isMac ? '⌘T' : 'Ctrl+Shift+T'})`}
       disabled={!ready}
@@ -1678,8 +1700,10 @@
       title={tabTooltipTitle(tooltipTab, avatarOf(tooltipTab) !== undefined)}
       summary={tabSummaryOverride(tooltipTab.userSummary, tooltipTab.summary)}
       layoutKey={tabBarLayoutKey}
+      beside={tabsOnLeft}
     />
   {/if}
+  <div class="flex flex-col flex-1 min-w-0 min-h-0">
   {#if summaryBarShown}
     <!-- The front tab's summary. Fixed to a height of 3 lines, so the height does not change with the summary's length (that would move the terminal's rows).
          What does not fit in 3 lines is cut with an ellipsis and read on hover -->
@@ -1845,6 +1869,7 @@
         {/if}
       {/each}
     </div>
+  </div>
   </div>
 </div>
 

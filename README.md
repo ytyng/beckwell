@@ -192,6 +192,19 @@ Closing the last tab does not quit the app; it shows a screen with no tabs. Quit
 
 Tabs can be dragged to before or after another tab (dropping on the left half of a tab puts it before, the right half after). Press Esc while dragging to cancel. The numbers (⌘1–9) and the order in which tabs are reopened at the next launch follow this order.
 
+The tab bar can be put on the left with `tabPosition` in the configuration file, or in **Settings…**:
+
+- `top` (default): above the tab contents
+- `left`: a list on the left, 200px wide. Dropping on the upper half of a tab puts the dragged one before it, the lower half after
+- `responsive`: on the top, and on the left while there are too many tabs for the width of the window. It moves when less than 100px is left per tab (a window 1000px wide: from the 10th tab), because names can no longer be read well before the bar starts to scroll. It returns to the top when there is room for one more tab. The tab contents get 200px narrower on the left, so split panes can change at that moment too
+
+### Reading long replies
+
+The conversation scrolls to new output only until the first line of the newest reply reaches the top, so a reply longer than the screen can be read from its beginning.
+
+- If you scroll down to read on, the next reply does not pull you away. Scrolling to the end follows the output again
+- When a permission request or a question arrives below the screen, a "Waiting for your answer ↓" button appears above the input field. Clicking it goes there
+
 ### Notifications
 
 When a reply ends, or a permission request or a question arrives, in a chat tab you are not looking at (the Beckwell window is not in front, or the tab is not in a pane on screen), an OS notification shows the tab's name with `Finished` or `Waiting for your answer`. The conversation and the command to be permitted are not shown.
@@ -447,7 +460,7 @@ ${HOME}/.config/beckwell/config.yaml
 
 ### Settings screen
 
-**Settings…** (Cmd+,) in the app menu edits this file with a form. It covers adding and editing targets (`targets`), the startup tab, split panes (`panes`; applied as soon as it is saved), tab names and summaries (`tabSummary`), and `config_override_command`.
+**Settings…** (Cmd+,) in the app menu edits this file with a form. It covers adding and editing targets (`targets`), the startup tab, the position of the tab bar (`tabPosition`) and split panes (`panes`) (both applied as soon as they are saved), tab names and summaries (`tabSummary`), and `config_override_command`.
 
 - The API key (`tabSummary.apiKey`) is not shown on screen. Choosing "Get it from 1Password (recommended) — see below" lets you copy an example of the YAML to store in 1Password and the `op read "op://<vault>/<item>/<field>"` to write in `config_override_command`. "Enter it here (stored as plain text in config.yaml)" writes it to config.yaml in plain text
 - Values provided by `config_override_command` show "Overridden by 1Password", cannot be edited, and are never written back to config.yaml. **Test** runs the command and shows only the number of values it overrides
@@ -535,6 +548,7 @@ tabSummary:
 - `notifications`: OS notifications of chat tabs you are not looking at (optional). See "Notifications"
   - `waiting`: a permission request or a question is waiting for your answer (default `true`)
   - `finished`: the reply ended (default `true`)
+- `tabPosition`: where the tab bar is: `top` (default), `left` or `responsive` (optional). See "Tabs"
 - `projects`: project tabs (optional). See "Project tab"
   - `dir`: the folder for the records (default `~/beckwell-projects`). An absolute path or one starting with `~/`. Existing records are not moved when it is changed
   - `maxSubagents`: how many sub-agents may work at the same time (default 4, 1 to 16)

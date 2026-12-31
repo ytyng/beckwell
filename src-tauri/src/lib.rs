@@ -107,6 +107,9 @@ struct Config {
     // Reopen the tabs from the last exit on the next start (tab_state.rs). Enabled when omitted
     #[serde(rename = "restoreTabs")]
     restore_tabs: Option<bool>,
+    // Where the tab bar is
+    #[serde(rename = "tabPosition", default)]
+    tab_position: TabPosition,
     // Split the tab area into panes by window size (panes.rs)
     #[serde(default)]
     panes: panes::PanesConfig,
@@ -116,6 +119,16 @@ struct Config {
     // Where project tabs keep their records (projects.rs)
     #[serde(default)]
     projects: projects::ProjectsConfig,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum TabPosition {
+    #[default]
+    Top,
+    Left,
+    // Top, and left while there are too many tabs for the width of the window (the frontend decides)
+    Responsive,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -1023,6 +1036,8 @@ struct StartupSettings {
     tab: Option<StartupTab>,
     // Whether to reopen the tabs from the last exit
     restore_tabs: bool,
+    // Where the tab bar is. The default when the settings cannot be read
+    tab_position: TabPosition,
     // Split panes. The defaults when the settings cannot be read
     panes: panes::PanesConfig,
     // Which OS notifications chat tabs show
@@ -1048,6 +1063,7 @@ async fn get_startup_settings() -> StartupSettings {
     StartupSettings {
         tab: config.startup_tab,
         restore_tabs: config.restore_tabs.unwrap_or(true),
+        tab_position: config.tab_position,
         panes: config.panes,
         notifications: config.notifications,
     }
@@ -1317,6 +1333,16 @@ mod tests {
         assert!(super::validate_config_doc(&doc("panes:\n  rowBreakpoints: [0]")).is_err());
         let config = super::parse_config_doc(doc("startupCommand: ls"), std::path::Path::new("config.yaml")).unwrap();
         assert_eq!(config.panes, super::panes::PanesConfig::default());
+    }
+
+    #[test]
+    fn settings_validation_reads_the_tab_position_and_refuses_other_values() {
+        let doc = |yaml: &str| serde_yaml::from_str::<serde_yaml::Mapping>(yaml).unwrap();
+        let read = |yaml: &str| super::parse_config_doc(doc(yaml), std::path::Path::new("config.yaml")).unwrap().tab_position;
+        assert_eq!(read("startupCommand: ls"), super::TabPosition::Top);
+        assert_eq!(read("tabPosition: left"), super::TabPosition::Left);
+        assert_eq!(read("tabPosition: responsive"), super::TabPosition::Responsive);
+        assert!(super::validate_config_doc(&doc("tabPosition: right")).is_err());
     }
 
     #[test]

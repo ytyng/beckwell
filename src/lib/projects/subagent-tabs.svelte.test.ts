@@ -87,6 +87,7 @@ beforeEach(() => {
   target = document.createElement('div');
   document.body.append(target);
   HTMLElement.prototype.scrollTo = () => {};
+  HTMLElement.prototype.scrollIntoView = () => {};
   globalThis.ResizeObserver = class {
     observe() {}
     unobserve() {}
