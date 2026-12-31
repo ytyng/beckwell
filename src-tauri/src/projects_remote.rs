@@ -79,7 +79,7 @@ put() {
 "#;
 
 const ENV_SCRIPT: &str = r#"printf '%s\n' "$HOME"
-scutil --get LocalHostName 2>/dev/null || hostname 2>/dev/null || uname -n
+/usr/sbin/scutil --get LocalHostName 2>/dev/null || hostname 2>/dev/null || uname -n
 c="$HOME/.config/beckwell/config.yaml"
 [ ! -f "$c" ] || cat "$c"
 "#;
@@ -158,15 +158,39 @@ done
 printf '\n%s end\n' "$m"
 "#;
 
-// mark, index folder, own machine name
-const INDEX_READ_SCRIPT: &str = r#"m=$1; cd "$2" 2>/dev/null || { printf '\n%s end\n' "$m"; exit 0; }
-for h in */; do
-  h=${h%/}; [ "$h" != "$3" ] && [ -d "$h" ] && [ ! -L "$h" ] || continue
-  ls -1r "./$h" | head -n LIMIT | while IFS= read -r f; do
-    case $f in *.md) ;; *) continue ;; esac
-    [ -f "./$h/$f" ] && [ ! -L "./$h/$f" ] || continue
-    printf '\n%s index %s/%s\n' "$m" "$h" "$f"; head -c MAX "./$h/$f"
+// mark, index folder, own machine name. Without Full Disk Access, macOS lets a process started over ssh see that
+// a folder in iCloud Drive is there, but not what is in it. Opening a file that iCloud has moved out of the Mac waits
+// for the download, for ever when offline, so those get a few seconds; one still missing then is printed empty, which
+// counts as unread
+const INDEX_READ_SCRIPT: &str = r#"m=$1; i=$2; [ -d "$i" ] || i=${2%/*}
+[ ! -d "$i" ] || ls "$i" >/dev/null 2>&1 || fail "$i cannot be read on the target. On a Mac, allow full disk access for remote users in the Remote Login settings"
+cd "$2" 2>/dev/null || { printf '\n%s end\n' "$m"; exit 0; }
+mac=; [ "$(uname)" != Darwin ] || mac=1
+evicted() { [ -n "$mac" ] && case $(ls -lOd "$1" 2>/dev/null | awk '{ print $5 }') in *dataless*) true ;; *) false ;; esac; }
+names() {
+  for h in */; do
+    h=${h%/}; [ "$h" != "$1" ] && [ -d "$h" ] && [ ! -L "$h" ] || continue
+    ls -1r "./$h" | head -n LIMIT | while IFS= read -r f; do
+      case $f in *.md) ;; *) continue ;; esac
+      [ -f "./$h/$f" ] && [ ! -L "./$h/$f" ] && printf '%s\n' "$h/$f"
+    done
   done
+}
+all=$(names "$3")
+away=$(printf '%s\n' "$all" | while IFS= read -r f; do if [ -n "$f" ] && evicted "./$f"; then printf '%s\n' "$f"; fi; done)
+if [ -n "$away" ]; then
+  (printf '%s\n' "$away" | while IFS= read -r f; do head -c 1 "./$f"; done) >/dev/null 2>&1 </dev/null &
+  n=0
+  while [ "$n" -lt 8 ]; do
+    sleep 1; n=$((n + 1))
+    away=$(printf '%s\n' "$away" | while IFS= read -r f; do if evicted "./$f"; then printf '%s\n' "$f"; fi; done)
+    [ -n "$away" ] || break
+  done
+fi
+printf '%s\n' "$all" | while IFS= read -r f; do
+  [ -n "$f" ] || continue
+  printf '\n%s index %s\n' "$m" "$f"
+  case "$nl$away$nl" in *"$nl$f$nl"*) ;; *) head -c MAX "./$f" ;; esac
 done
 printf '\n%s end\n' "$m"
 "#;
@@ -461,7 +485,7 @@ impl Remote {
                     let total = files.len();
                     let results: Vec<_> = files.iter().map(|(_, name, text)| match_index_text(&format!("{index}/{name}"), text, &words)).collect();
                     let unread = results.iter().filter(|r| r.is_err()).count();
-                    incomplete = (unread > 0).then(|| format!("{unread} of {total} records of other machines could not be read"));
+                    incomplete = (unread > 0).then(|| format!("{unread} of {total} records of other machines could not be read (iCloud may still be downloading them)"));
                     found.extend(results.into_iter().flatten().flatten());
                 }
                 Err(e) => incomplete = Some(format!("The records of other machines could not be read: {e}")),
@@ -854,6 +878,67 @@ mod tests {
         assert_eq!(found.matches.iter().map(|m| (m.machine == "other", m.on_this_machine)).collect::<Vec<_>>().len(), 2);
         assert!(found.matches.iter().any(|m| m.machine == "other" && !m.on_this_machine));
         assert!(found.incomplete.unwrap().starts_with("1 of 2"));
+    }
+
+    #[test]
+    fn an_index_that_cannot_be_listed_is_not_taken_for_an_empty_one() {
+        use std::os::unix::fs::PermissionsExt;
+        let server = server("unreadable", "projects:\n  indexDir: ~/shared/index\n");
+        server.remote.create("x", "X", None, NOW).unwrap();
+        assert_eq!(server.remote.search("").unwrap().incomplete, None);
+        let index = server.home.join("shared/index");
+        std::fs::create_dir_all(&index).unwrap();
+        for folder in [index.as_path(), index.parent().unwrap()] {
+            let mode = |mode| std::fs::set_permissions(folder, std::fs::Permissions::from_mode(mode)).unwrap();
+            mode(0o000);
+            let listed = std::fs::read_dir(folder).is_ok();
+            let found = server.remote.search("").unwrap();
+            mode(0o700);
+            // Root can list it all the same
+            assert!(listed || found.incomplete.as_ref().unwrap().contains("cannot be read"), "{found:?}");
+            assert_eq!(found.matches.len(), 1);
+        }
+    }
+
+    // The whole way to a Mac target except ssh: a zsh login shell with a noisy rc and a short PATH, and an index with
+    // a space in its path in which iCloud has moved files away
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_mac_target_works_through_its_login_shell() {
+        let base = server("mac", "projects:\n  indexDir: ~/Mobile Documents/com~apple/index\n");
+        let home = base.home.clone();
+        let index = home.join("Mobile Documents/com~apple/index");
+        std::fs::create_dir_all(index.join("other")).unwrap();
+        // Says that a file is evicted: "away" always, "back" until it has been opened once
+        std::fs::create_dir(home.join("bin")).unwrap();
+        let ls = "#!/bin/sh\ncase \"$1 $2\" in '-lOd '*away.md) f=dataless ;; '-lOd '*back.md) n=$(cat \"$HOME/n\" 2>/dev/null)x; echo \"$n\" > \"$HOME/n\"; f=dataless; [ \"$n\" = x ] || f=- ;; *) exec /bin/ls \"$@\" ;; esac\necho \"-rw-r--r-- 1 u g $f 1 Jan 1 00:00 $2\"\n";
+        std::fs::write(home.join("bin/ls"), ls).unwrap();
+        std::fs::set_permissions(home.join("bin/ls"), std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+        std::fs::write(home.join(".zshrc"), "echo banner; echo noise >&2\nexport PATH=\"$HOME/bin:/usr/bin:/bin\"\ncd /\n").unwrap();
+        let at = home.clone();
+        let remote = Remote::connect(Box::new(move |argv| {
+            let mut command = crate::target::pipe_command(&Target::local(None), None, argv);
+            command.env_clear().env("HOME", &at).env("SHELL", "/bin/zsh").env("PATH", "/usr/bin:/bin");
+            command
+        }))
+        .unwrap();
+        assert_eq!(remote.env.machine, machine_name());
+
+        let info = remote.create("x", "X", None, NOW).unwrap();
+        assert_eq!(info.index_error, None);
+        let info = remote.update_summary(&info.project, update("wiki"), session("s"), LATER).unwrap();
+        assert_eq!(info.index_error, None);
+        assert_eq!(remote.workplace(&info.project, None).unwrap().0, home.join("beckwell-projects").join(&info.project).to_string_lossy());
+
+        let own = std::fs::read_to_string(index.join(&remote.env.machine).join(format!("{}.md", info.project))).unwrap();
+        for name in ["here", "back", "away"] {
+            std::fs::write(index.join(format!("other/{name}.md")), own.replace("title: X", &format!("title: {name}"))).unwrap();
+        }
+        let found = remote.search("wiki").unwrap();
+        let mut titles: Vec<_> = found.matches.iter().map(|m| m.title.as_str()).collect();
+        titles.sort();
+        assert_eq!(titles, ["X", "back", "here"]);
+        assert!(found.incomplete.unwrap().starts_with("1 of 3"));
     }
 
     #[test]
