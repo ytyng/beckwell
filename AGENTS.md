@@ -219,7 +219,7 @@ A chat tab with `project` (`TabSpec.project`, `TabInfo.project`, saved in `tabs.
 - Reports that could not be saved (`UnsavedReport`) are kept in localStorage and tried again every minute and when an agent of a project becomes ready. The key in each keeps one from being saved twice when only the answer was lost
 - Ordinary tabs must not change: `ordinary_remote_tabs_start_with_exactly_these_arguments`, and the test of a session handed over on the command line (ytyng/nodhatch runs `beckwell --target … --resume … --ask-permissions DIRECTORY`)
 - `/rc` works together with the tools (Claude 2.1.358). Move… is not offered
-- Checked in the real app on macOS, local target: project tabs of Claude and Codex, a tool call after quitting and reopening, a read-only Codex sub-agent from the card to its report, the previews (Markdown, PDF, `.xlsx`), and `/rc`. **Not checked in the real app**: SSH targets, Windows, sub-agents that change files, and OpenCode sub-agents
+- Checked in the real app on macOS, local target: project tabs of Claude and Codex, a tool call after quitting and reopening, a read-only Codex sub-agent from the card to its report, the previews (Markdown, PDF, `.xlsx`), and `/rc`. **Not checked in the real app**: SSH targets, an index in a real iCloud Drive (a local folder was used), Windows, sub-agents that change files, OpenCode sub-agents, and a session handed over on the command line (unit tests only)
 
 ### Notifications of chat tabs
 
