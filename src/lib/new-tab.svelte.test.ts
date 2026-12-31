@@ -76,7 +76,7 @@ describe('NewTab.svelte', () => {
     // Act / Assert: switching to Codex clears it and it can no longer be chosen
     choose('Codex');
     expect(button('Persistent').disabled).toBe(true);
-    expect(button('Normal').className).toContain('border-[#b8862f]');
+    expect(button('Simple-agent').className).toContain('border-[#b8862f]');
 
     // Act / Assert: cannot be chosen on a Kubernetes target either
     choose('york');
@@ -101,13 +101,13 @@ describe('NewTab.svelte', () => {
     choose('Claude');
     expect(button('Project').disabled).toBe(true);
     expect(button('Project').title).toContain('lost with the pod');
-    expect(button('Normal').className).toContain('border-[#b8862f]');
-    // It comes back where it is available again, but not over a Normal the user chose
+    expect(button('Simple-agent').className).toContain('border-[#b8862f]');
+    // It comes back where it is available again, but not over a Simple-agent the user chose
     choose('local');
     expect(button('Project').className).toContain('border-[#b8862f]');
-    choose('Normal');
+    choose('Simple-agent');
     choose('nereid');
-    expect(button('Normal').className).toContain('border-[#b8862f]');
+    expect(button('Simple-agent').className).toContain('border-[#b8862f]');
     choose('Terminal');
     expect(button('Project').disabled).toBe(true);
     unmount(component);
@@ -116,6 +116,27 @@ describe('NewTab.svelte', () => {
   it('starts as Project whatever the last session kind was, keeping the other choices', async () => {
     const { component, button } = await mountNewTab({ target: 'nereid', mode: 'chat', agent: 'claude', persistent: true });
     for (const label of ['nereid', 'Claude', 'Project']) expect(button(label).className).toContain('border-[#b8862f]');
+    unmount(component);
+  });
+
+  it('puts Project first in the Session row, and moves with the arrow keys in the order shown', async () => {
+    // Arrange
+    const { component, button } = await mountNewTab({ target: 'nereid', mode: 'chat', agent: 'claude' });
+    const project = button('Project');
+    const labels = [...project.parentElement!.querySelectorAll('button')].map((b) => b.textContent?.trim());
+    const press = (key: string) => {
+      project.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true }));
+      flushSync();
+    };
+
+    // Act / Assert
+    expect(labels).toEqual(['Project', 'Simple-agent', 'Persistent']);
+    project.click();
+    flushSync();
+    for (const label of ['Simple-agent', 'Persistent', 'Project']) {
+      press('ArrowRight');
+      expect(button(label).className).toContain('border-[#b8862f]');
+    }
     unmount(component);
   });
 });

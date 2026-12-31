@@ -41,7 +41,7 @@
   let loaded = $state(false);
   let spec = $state<TabSpec>(loadLastTabSpec());
   // The session kind asked for. Kept while another choice makes it unavailable, so that it comes back afterwards
-  let session = $state<'normal' | 'persistent' | 'project'>('project');
+  let session = $state<'project' | 'simple' | 'persistent'>('project');
   let focusedRow = $state<Row>('target');
   let root: HTMLDivElement;
 
@@ -63,14 +63,14 @@
   }
 
   function currentValue(row: Row): string {
-    return row === 'session' ? (spec.persistent ? 'persistent' : spec.project ? 'project' : 'normal') : spec[row];
+    return row === 'session' ? (spec.persistent ? 'persistent' : spec.project ? 'project' : 'simple') : spec[row];
   }
 
   // The values selectable in that row (unselectable ones are skipped)
   function valuesOf(row: Row): string[] {
     if (row === 'target') return targets.map((t) => t.name);
     if (row === 'mode') return MODES;
-    if (row === 'session') return ['normal', ...(canPersist ? ['persistent'] : []), ...(noProject ? [] : ['project'])];
+    if (row === 'session') return [...(noProject ? [] : ['project']), 'simple', ...(canPersist ? ['persistent'] : [])];
     return agents.filter((c) => !c.disabled).map((c) => c.agent);
   }
 
@@ -184,7 +184,16 @@
               {@render option('mode', mode, MODE_LABELS[mode], false, '', '')}
             {/each}
           {:else if row === 'session'}
-            {@render option('session', 'normal', 'Normal', false, 'The agent stops when the tab is closed or the connection drops', '')}
+            {@render option(
+              'session',
+              'project',
+              'Project',
+              noProject !== '',
+              noProject ||
+                'Ask without choosing a folder. The agent keeps records of the work in the projects folder of the target and can search past ones. It cannot be Persistent as well: while disconnected, nobody would answer its tool calls',
+              '',
+            )}
+            {@render option('session', 'simple', 'Simple-agent', false, 'The agent stops when the tab is closed or the connection drops', '')}
             {@render option(
               'session',
               'persistent',
@@ -193,15 +202,6 @@
               canPersist
                 ? 'The agent keeps running on the target when the tab is closed or the connection drops. Reconnect to continue'
                 : 'Chat with Claude on ssh targets only',
-              '',
-            )}
-            {@render option(
-              'session',
-              'project',
-              'Project',
-              noProject !== '',
-              noProject ||
-                'Ask without choosing a folder. The agent keeps records of the work in the projects folder of the target and can search past ones. It cannot be Persistent as well: while disconnected, nobody would answer its tool calls',
               '',
             )}
           {:else}
