@@ -43,6 +43,8 @@
   import { needsTargetConfig, parseSavedState, restorableTabs, SaveScheduler, serializeState, TAB_STATE_VERSION, type SavedChatTab, type SavedSide, type SavedTab } from '$lib/tab-state';
   import type { ChatAgent } from '$lib/chat';
   import { draftStorageKey, DRAFT_STORAGE_KEY, emptyDraftStore, hasDraft, loadDraftStore, newDraftId, pushClosedDraft, reconcileDrafts, saveDraftStore, serializeDraftStore, takeClosedDraft, withOpenDrafts, type DraftStore } from '$lib/chat/drafts';
+  import { parseUnsaved, SubagentManager, type PendingApproval, type SubagentInfo, type UnsavedReport } from '$lib/projects/subagents';
+  import type { SubagentLink } from '$lib/projects/SubagentBar.svelte';
   import type { TransferNote } from '$lib/chat/transfer';
   import type { AgentState } from '$lib/chat/waiting';
   import type { Attention } from '$lib/chat/attention';
@@ -63,7 +65,7 @@
   // attach is the ID of the persistent session a reopened chat tab connects to first. terminalAgent is what the terminal tab started (used when reopening)
   // submitMessage is text sent automatically after opening (--submit). Not written to tabs.json, so it is not sent twice when reopened
   // fromTop shows the resumed conversation from the beginning (--from-top). Not written to tabs.json either: a reopened tab opens at the last message
-  type TabInfo = { id: number; title: string; kind: TabKind; target: string; agent: ChatAgent; presetMessage?: string; submitMessage?: string; cwd?: string; agentState?: AgentState; resume?: string; attach?: string; notes?: TransferNote[]; model?: string; persistent?: boolean; askPermissions?: boolean; fromTop?: boolean; side?: SideInfo; autoTitle?: string; userTitle?: string; summary?: string; userSummary?: string; terminalAgent?: Agent; draftId?: string; group?: number };
+  type TabInfo = { id: number; title: string; kind: TabKind; target: string; agent: ChatAgent; presetMessage?: string; submitMessage?: string; cwd?: string; agentState?: AgentState; resume?: string; attach?: string; notes?: TransferNote[]; model?: string; persistent?: boolean; askPermissions?: boolean; project?: boolean; subagent?: SubagentInfo; fromTop?: boolean; side?: SideInfo; autoTitle?: string; userTitle?: string; summary?: string; userSummary?: string; terminalAgent?: Agent; draftId?: string; group?: number };
   // A tab the command line asked to open (Rust's cli::TabRequest)
   type CliTabRequest = TabSpec & { message: string | null; submit: boolean; cwd: string | null; resume: string | null; ask_permissions: boolean; from_top: boolean; title: string | null; summary: string | null };
   // startPromise: sending close_shell before start_shell finishes registering does nothing and leaves an orphan PTY, so closing waits for it
@@ -318,11 +320,12 @@
 
   // A replacement (Open on the new tab screen, Move…) keeps the position and the group. A new tab joins the end of the visible group
   // if it has room, otherwise starts a new group at the right end
-  function addTab(tab: TabInfo, replaceId?: number) {
+  // behind: the ID of the tab to open it beside, without bringing the new one to the front (a sub-agent)
+  function addTab(tab: TabInfo, replaceId?: number, behind?: number) {
     if (tab.kind !== 'launcher') void loadAvatar(tab.target);
     const index = replaceId === undefined ? -1 : tabs.findIndex((t) => t.id === replaceId);
     if (index === -1) {
-      const entries = addToGroups(tabs.map((t) => ({ id: t.id, group: t.group ?? 0 })), tab.id, visibleGroup, paneCapacity);
+      const entries = addToGroups(tabs.map((t) => ({ id: t.id, group: t.group ?? 0 })), tab.id, behind === undefined ? visibleGroup : (tabs.find((t) => t.id === behind)?.group ?? null), paneCapacity);
       const at = entries.findIndex((entry) => entry.id === tab.id);
       tab.group = entries[at].group;
       tabs.splice(at, 0, tab);
@@ -333,7 +336,7 @@
     if (replaceId !== undefined) summarizer?.untrack(replaceId);
     // The replaced tab's (the original tab of Move…) sub-terminal is destroyed, so restore the window it widened
     if (replaceId !== undefined) void restoreWidening(replaceId);
-    activateTab(tab.id);
+    if (behind === undefined) activateTab(tab.id);
   }
 
   function draftStorage(): Storage | undefined {
@@ -388,17 +391,73 @@
   function openTab(spec: TabSpec, replaceId?: number, message?: string, cwd?: string): number | undefined {
     if (spec.mode === 'chat') {
       const agent = isChatAgent(spec.agent) ? spec.agent : 'claude';
-      return createChatTab(spec.target, agent, replaceId, message, cwd, undefined, undefined, undefined, spec.persistent);
+      return createChatTab(spec.target, agent, replaceId, message, cwd, undefined, undefined, undefined, spec.persistent, undefined, undefined, spec.project);
     }
     return createTerminalTab(spec.target, spec.agent, replaceId, message, cwd);
   }
 
-  function createChatTab(target: string, agent: ChatAgent, replaceId?: number, presetMessage?: string, cwd?: string, resume?: string, notes?: TransferNote[], model?: string, persistent?: boolean, attach?: string, draftId: string = newDraftId()): number | undefined {
+  function createChatTab(target: string, agent: ChatAgent, replaceId?: number, presetMessage?: string, cwd?: string, resume?: string, notes?: TransferNote[], model?: string, persistent?: boolean, attach?: string, draftId: string = newDraftId(), project?: boolean): number | undefined {
     if (!ready) return;
     const id = nextTabId++;
-    addTab({ id, title: target === LOCAL_TARGET ? `Chat ${id}` : target, kind: 'chat', target, agent, presetMessage, cwd, resume, attach, notes, model, persistent, draftId }, replaceId);
-    summarizer?.track(id, () => chatTabs[id]?.summaryText() ?? '', () => !(chatTabs[id]?.isBusy() ?? false), () => chatTabs[id]?.sessionKey() ?? null);
+    addTab({ id, title: target === LOCAL_TARGET ? `Chat ${id}` : target, kind: 'chat', target, agent, presetMessage, cwd, resume, attach, notes, model, persistent, draftId, project }, replaceId);
+    trackChatTab(id);
     return id;
+  }
+
+  function trackChatTab(id: number) {
+    summarizer?.track(id, () => chatTabs[id]?.summaryText() ?? '', () => !(chatTabs[id]?.isBusy() ?? false), () => chatTabs[id]?.sessionKey() ?? null);
+  }
+
+  // ---- Sub-agents of project tabs (projects/subagents.ts) ----
+  let approvals = $state.raw<PendingApproval[]>([]);
+  const subagents = new SubagentManager({
+    invoke,
+    showApprovals: (next) => (approvals = next),
+    keepUnsaved: (reports) => keepUnsavedReports(reports),
+    tabs: () => tabs.flatMap((t) => (t.kind === 'chat' && t.subagent ? [{ tabId: t.id, agent: t.agent, info: t.subagent, state: t.agentState }] : [])),
+    // The user goes on in the tab they are in, so it opens behind
+    open(agent, info, prompt) {
+      const id = nextTabId++;
+      const main = mainTabOf(info);
+      addTab({ id, title: info.title, userTitle: normalizeUserTitle(info.title), kind: 'chat', target: info.target, agent, cwd: info.cwd, submitMessage: prompt, draftId: newDraftId(), askPermissions: main?.askPermissions, subagent: info }, undefined, main?.id ?? -1);
+      trackChatTab(id);
+    },
+    chat: chatHandle,
+    mainChat: (parent) => chatHandle(mainTabId(parent)),
+    asksPermissions: (parent) => tabs.find((t) => t.id === mainTabId(parent))?.askPermissions ?? false,
+    mainSession: (parent) => chatTabs[mainTabId(parent)]?.sessionKey() ?? null,
+  });
+
+  // Reports that could not be written to a target. In localStorage, so that they outlive the app
+  const unsavedKey = () => `${draftKey}:unsaved-reports`;
+  function keepUnsavedReports(reports: UnsavedReport[]) {
+    try {
+      if (reports.length === 0) draftStorage()?.removeItem(unsavedKey());
+      else draftStorage()?.setItem(unsavedKey(), JSON.stringify(reports));
+    } catch (e) {
+      console.warn('unsaved reports:', e);
+    }
+  }
+  const RETRY_REPORTS_MS = 60_000;
+
+  const mainTabId = (parent: string) => tabs.find((t) => t.project && t.draftId === parent)?.id ?? -1;
+
+  function chatHandle(id: number) {
+    const chat = chatTabs[id];
+    return chat && { enqueue: chat.enqueue, stopTurn: chat.stopTurn, recentText: chat.summaryText };
+  }
+
+  function mainTabOf(info: SubagentInfo): TabInfo | undefined {
+    return tabs.find((t) => t.project && t.draftId === info.parent);
+  }
+
+  function tabLink(tab: TabInfo): SubagentLink {
+    return { tabId: tab.id, title: shownTitle(tab.id), agent: tab.agent, state: tab.agentState };
+  }
+
+  function mainLink(tab: TabInfo): SubagentLink | undefined {
+    const main = tab.subagent && mainTabOf(tab.subagent);
+    return main && tabLink(main);
   }
 
   // When Move… moves a session to another target, it is a continuation of the same conversation, so the user's name and summary are carried over
@@ -822,7 +881,15 @@
 
   function setTabAgentState(id: number, state: AgentState) {
     const tab = tabs.find((t) => t.id === id);
-    if (tab && tab.agentState !== state) tab.agentState = state;
+    if (!tab || tab.agentState === state) return;
+    // The process ended, or it could not start. If a turn was going, ChatTab tells its end; an instruction that was never sent has no turn
+    const ended = tab.agentState !== undefined && tab.agentState !== 'stopped' && state === 'stopped';
+    tab.agentState = state;
+    // The target can be reached again
+    if (state === 'needs-prompt' && (tab.project || tab.subagent)) void subagents.retryUnsaved();
+    if (ended && tab.subagent?.running) {
+      void tick().then(() => subagents.turnEnded(id, { outcome: 'failed', text: 'The agent is not running. The reason is shown in its tab.', sessionId: null, backgroundTasks: 0 }));
+    }
   }
 
   // ---- OS notifications of chat tabs (chat/attention.ts, notify.rs) ----
@@ -843,7 +910,7 @@
 
   // Schedule a save when the tab order, the front tab, or the items used for reopening change (things like the waiting-for-answer mark are not saved)
   $effect(() => {
-    void tabs.map((t) => [t.id, t.kind, t.target, t.cwd, t.autoTitle, t.userTitle, t.summary, t.userSummary, t.side?.cwd]);
+    void tabs.map((t) => [t.id, t.kind, t.target, t.cwd, t.autoTitle, t.userTitle, t.summary, t.userSummary, t.side?.cwd, t.subagent?.running, t.subagent?.parent]);
     void activeTabId;
     untrack(() => {
       saver.schedule();
@@ -875,6 +942,8 @@
       resume: snapshot ? snapshot.resume ?? undefined : tab.resume,
       persistent: tab.persistent || undefined,
       askPermissions: tab.askPermissions || undefined,
+      project: tab.project || undefined,
+      subagent: tab.subagent ? { ...tab.subagent } : undefined,
       attach: snapshot ? snapshot.attach ?? undefined : tab.attach,
       model: snapshot ? snapshot.model || undefined : tab.model,
       draft: snapshot ? snapshot.draft || undefined : tab.presetMessage,
@@ -915,19 +984,24 @@
         if (tab.kind === 'launcher') return { id: createLauncherTab() };
         const id = tab.kind === 'terminal'
           ? createTerminalTab(tab.target, tab.agent, undefined, tab.draft, tab.cwd)
-          : createChatTab(tab.target, tab.agent, undefined, tab.draft, tab.cwd, tab.resume, undefined, tab.model, tab.persistent, tab.attach, tab.draftId);
+          : createChatTab(tab.target, tab.agent, undefined, tab.draft, tab.cwd, tab.resume, undefined, tab.model, tab.persistent, tab.attach, tab.draftId, tab.project);
         const info = tabs.find((t) => t.id === id);
         if (info) {
           info.autoTitle = tab.autoTitle;
           info.userTitle = tab.userTitle;
           info.summary = tab.summary;
           info.userSummary = tab.userSummary;
-          if (tab.kind === 'chat') info.askPermissions = tab.askPermissions;
+          if (tab.kind === 'chat') {
+            info.askPermissions = tab.askPermissions;
+            info.subagent = tab.subagent;
+          }
         }
         return { id, side: tab.side };
       });
       const activeId = active === null ? undefined : opened[active]?.id;
       if (activeId !== undefined) activateTab(activeId);
+      await tick();
+      subagents.tellInterrupted();
       for (const { id, side } of opened) {
         if (id !== undefined && side && !destroyed) await openSideTerminal(id, side.cwd);
       }
@@ -1087,6 +1161,7 @@
       const draft = chatDraft(closing);
       if (hasDraft(draft)) draftStore = pushClosedDraft(draftStore, closing.target, draft, closing.draftId);
     }
+    void subagents.tabClosed(id);
     const resources = terminalResources.get(id);
     removeTab(id);
     // The chat tab's claude stops itself when the component is destroyed
@@ -1101,6 +1176,8 @@
     const index = tabs.findIndex((t) => t.id === id);
     if (index === -1) return;
     sessionTitleSaved.delete(id);
+    const closedDraftId = tabs[index].project ? tabs[index].draftId : undefined;
+    if (closedDraftId) subagents.mainClosed(closedDraftId);
     const closedGroup = tabs[index].group ?? 0;
     const closedGroupIndex = tabGroups.findIndex((g) => g.key === closedGroup);
     const closedPosition = tabGroups[closedGroupIndex]?.ids.indexOf(id) ?? 0;
@@ -1394,6 +1471,9 @@
     const reconciled = reconcileDrafts(loadDraftStore(draftStorage(), draftKey), restoredDrafts);
     restoredChats.forEach((tab, index) => (tab.draft = reconciled.drafts[index]));
     commitDraftStore(reconciled.store);
+    subagents.restoreUnsaved(parseUnsaved(draftStorage()?.getItem(unsavedKey()) ?? null));
+    const retryReports = setInterval(() => void subagents.retryUnsaved(), RETRY_REPORTS_MS);
+    unlisteners.push(() => clearInterval(retryReports));
     ready = true;
     if (restorable && restoredTabs.length > 0) await restoreTabs(restoredTabs, restorable.active);
     else if (cliRequests.length === 0) {
@@ -1667,6 +1747,16 @@
             initialModel={tab.model}
             persistent={tab.persistent ?? false}
             askPermissions={tab.askPermissions ?? false}
+            project={tab.project ?? false}
+            subagentTools={tab.project && tab.draftId ? subagents.toolsFor(tab.draftId, tab.target) : undefined}
+            subagents={tab.project ? tabs.filter((t) => t.subagent && t.subagent.parent === tab.draftId).map(tabLink) : []}
+            approvals={tab.project ? approvals.filter((a) => a.parent === tab.draftId) : []}
+            onAnswerApproval={(id, allow) => void subagents.answer(id, allow)}
+            subagent={tab.subagent}
+            mainTab={mainLink(tab)}
+            onShowTab={activateTab}
+            onTurnStart={() => subagents.turnStarted(tab.id)}
+            onTurnEnd={tab.subagent ? (turn) => void subagents.turnEnded(tab.id, turn) : undefined}
             initialFromTop={tab.fromTop ?? false}
             generation={agentGeneration}
             allocateProcessId={() => nextAgentProcessId++}

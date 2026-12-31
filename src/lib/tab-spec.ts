@@ -17,8 +17,9 @@ export function isAgent(value: unknown): value is Agent {
   return ALL_AGENTS.includes(value as Agent);
 }
 // persistent means a persistent session (it runs detached on the target and can be reattached from where it was even if the connection drops).
-// It cannot be given from the command line or startupTab, so it may be omitted
-export type TabSpec = { target: string; mode: TabMode; agent: Agent; persistent?: boolean };
+// project means the main session of a project tab (src/lib/projects/): it runs in the projects root with the app's tools.
+// Neither can be given from the command line or startupTab, so they may be omitted
+export type TabSpec = { target: string; mode: TabMode; agent: Agent; persistent?: boolean; project?: boolean };
 // agents are the agents usable on that target (targets[].agents in config.yaml; all if omitted).
 // skipPermissions marks a target that launches with permission prompts skipped (targets[].skipPermissions; always false for local)
 export type TargetInfo = { name: string; kind: 'local' | 'ssh' | 'kubernetes'; agents: Agent[]; skipPermissions: boolean };
@@ -46,13 +47,25 @@ export function persistentAvailable(mode: TabMode, agent: Agent, target?: Target
   return mode === 'chat' && agent === 'claude' && target?.kind === 'ssh';
 }
 
+// Why a project tab cannot be chosen; '' when it can. The records are on the target's disk, and OpenCode (ACP) has no way to call the app's tools
+export function projectUnavailable(mode: TabMode, agent: Agent, target?: TargetInfo): string {
+  if (mode !== 'chat' || (agent !== 'claude' && agent !== 'codex')) return 'Chat with Claude or Codex only';
+  if (target?.kind === 'kubernetes') return 'Not on Kubernetes targets: the records would be lost with the pod';
+  return target ? '' : 'Unknown target';
+}
+
+export function projectAvailable(mode: TabMode, agent: Agent, target?: TargetInfo): boolean {
+  return projectUnavailable(mode, agent, target) === '';
+}
+
 // Move combinations that cannot be chosen (a target removed from the config, an agent not selectable for that view or target) to ones that can
 export function normalizeTabSpec(spec: TabSpec, targets: TargetInfo[]): TabSpec {
   const target = targets.find((t) => t.name === spec.target) ?? targets.find((t) => t.name === LOCAL_TARGET);
   const choices = agentChoices(spec.mode, target).filter((c) => !c.disabled);
   const agent = choices.some((c) => c.agent === spec.agent) ? spec.agent : (choices[0]?.agent ?? 'claude');
   const persistent = Boolean(spec.persistent) && persistentAvailable(spec.mode, agent, target);
-  return { target: target?.name ?? LOCAL_TARGET, mode: spec.mode, agent, persistent };
+  const project = Boolean(spec.project) && projectAvailable(spec.mode, agent, target);
+  return { target: target?.name ?? LOCAL_TARGET, mode: spec.mode, agent, persistent, ...(project ? { project } : {}) };
 }
 
 const STORAGE_KEY = 'beckwell:last-tab-spec';
@@ -66,7 +79,7 @@ export function loadLastTabSpec(): TabSpec {
       (stored.mode === 'chat' || stored.mode === 'terminal') &&
       isAgent(stored.agent)
     ) {
-      return { target: stored.target, mode: stored.mode, agent: stored.agent, persistent: stored.persistent === true };
+      return { target: stored.target, mode: stored.mode, agent: stored.agent, persistent: stored.persistent === true, ...(stored.project === true ? { project: true } : {}) };
     }
   } catch {
     // A broken value is overwritten with the default

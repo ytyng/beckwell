@@ -83,4 +83,28 @@ describe('NewTab.svelte', () => {
     expect(button('Persistent').disabled).toBe(true);
     unmount(component);
   });
+
+  it('offers Project for chat with Claude or Codex, but not on Kubernetes, and says why', async () => {
+    const { component, button, choose } = await mountNewTab();
+    choose('Project');
+    expect(button('Project').className).toContain('border-[#b8862f]');
+
+    choose('Codex');
+    expect(button('Project').className).toContain('border-[#b8862f]');
+
+    choose('nereid');
+    expect(button('Project').className).toContain('border-[#b8862f]');
+    choose('OpenCode');
+    expect(button('Project').disabled).toBe(true);
+
+    choose('york');
+    choose('Claude');
+    expect(button('Project').disabled).toBe(true);
+    expect(button('Project').title).toContain('lost with the pod');
+    choose('local');
+    expect(button('Normal').className).toContain('border-[#b8862f]');
+    choose('Terminal');
+    expect(button('Project').disabled).toBe(true);
+    unmount(component);
+  });
 });

@@ -23,6 +23,12 @@
   import { canDispatch, createQueued, mergeUp, takeNext, type QueuedMessage } from '$lib/chat/queue';
   import { isExternalLink, LINK_ATTRIBUTE } from '$ai-chat/markdown.ts';
   import { COPY_BUTTON_CLASS, handleCopyClick } from '$ai-chat/copy.ts';
+  import { PROJECT_INSTRUCTIONS } from '$lib/projects/instructions';
+  import { createProjectTools, PROJECT_TOOL_SERVER } from '$lib/projects/tools';
+  import type { PendingApproval, SubagentTools, TurnEnd } from '$lib/projects/subagents';
+  import FileExplorer from '$lib/projects/FileExplorer.svelte';
+  import ApprovalCard from '$lib/projects/ApprovalCard.svelte';
+  import SubagentBar, { type SubagentLink } from '$lib/projects/SubagentBar.svelte';
   import { ruleText } from '$lib/chat/rule-text';
   import ToolInput from '$lib/chat/ToolInput.svelte';
   import DiffCounts from '$lib/chat/DiffCounts.svelte';
@@ -79,6 +85,21 @@
     persistent?: boolean;
     // Ask for permissions even if the target skips them (a session handed over by another program)
     askPermissions?: boolean;
+    // The main session of a project tab: runs in the projects root with the app's tools (src/lib/projects/)
+    project?: boolean;
+    // In a project tab: what its tools do with sub-agents, and the open ones to show
+    subagentTools?: SubagentTools;
+    subagents?: SubagentLink[];
+    // What the user is asked before a sub-agent starts (this project tab's own)
+    approvals?: PendingApproval[];
+    onAnswerApproval?: (id: number, allow: boolean) => void;
+    // In a sub-agent's tab: the main tab, if it is open
+    mainTab?: SubagentLink;
+    subagent?: { project: string; readOnly: boolean };
+    onShowTab?: (tabId: number) => void;
+    // A turn started, or ended (also one the agent began by itself, and one cut off by the end of the process)
+    onTurnStart?: () => void;
+    onTurnEnd?: (turn: TurnEnd) => void;
     // Show all of the initialResume session's conversation from the beginning (the --from-top command-line option)
     initialFromTop?: boolean;
     // Called when the conversation grows or a response ends (schedules generation of the tab name and summary; tab-summary.ts)
@@ -93,7 +114,7 @@
     // Tab names and summaries remembered per session. Shown in the list of sessions to resume
     sessionSummaries?: SavedSessionSummaries;
   };
-  let { active, visible, rect, target, avatar, agent, presetMessage, initialSubmit, initialCwd, initialResume, initialAttach, initialNotes, initialModel, persistent = false, askPermissions = false, initialFromTop = false, generation, allocateProcessId, onTitleChange, onAgentStateChange, onAttention, onMoveSession, terminalOpen = false, onToggleTerminal, onActivity, onStateChange, summaryBar = false, summaryAvailable = false, onToggleSummaryBar, sessionSummaries }: Props = $props();
+  let { active, visible, rect, target, avatar, agent, presetMessage, initialSubmit, initialCwd, initialResume, initialAttach, initialNotes, initialModel, persistent = false, askPermissions = false, project = false, subagentTools, subagents = [], approvals = [], onAnswerApproval, mainTab, subagent, onShowTab, onTurnStart, onTurnEnd, initialFromTop = false, generation, allocateProcessId, onTitleChange, onAgentStateChange, onAttention, onMoveSession, terminalOpen = false, onToggleTerminal, onActivity, onStateChange, summaryBar = false, summaryAvailable = false, onToggleSummaryBar, sessionSummaries }: Props = $props();
   const remote = target !== LOCAL_TARGET;
   const agentLabel = AGENT_LABELS[agent];
   // Replaced by the list the agent reports once it launches (Claude)
@@ -124,7 +145,14 @@
   // Number of times the queue was held. When sending, tells whether Stop / Restart happened while waiting for attachments after Queue was pressed
   let holdSerial = 0;
 
-  function holdQueue() {
+  // Whether the hold is only that the agent was (re)started with nothing queued. The app may then queue and send by itself (enqueue),
+  // which must not happen after the user stopped the agent
+  let heldByStart = false;
+  // initialSubmit is in the queue, waiting for the first launch
+  let submitPending = false;
+
+  function holdQueue(start = false) {
+    heldByStart = start && (!queueHeld || heldByStart) && queue.length === 0;
     queueHeld = true;
     holdSerial++;
   }
@@ -187,7 +215,8 @@
   // tell the page so it marks the tab bar (so the user notices even if a tab behind is waiting)
   const waitingForInput = $derived(isWaitingForInput(items));
   const showActivity = $derived(busy && !waitingForInput);
-  const currentAgentState = $derived(agentState({
+  // A card can be answered whatever the agent of this tab is doing
+  const currentAgentState = $derived(approvals.length > 0 ? 'needs-answer' : agentState({
     // From the persistent session's end notice until agent_exit, there is nowhere to deliver an answer even while running
     alive: (running || launching) && !persistentEnded,
     canReconnect,
@@ -204,7 +233,7 @@
   $effect(() => {
     const attention = attentionTracker.update({
       state: currentAgentState,
-      unanswered: items.filter(isUnanswered).length,
+      unanswered: items.filter(isUnanswered).length + approvals.length,
       live: ready,
       busy,
       stopped: turnStopped,
@@ -212,6 +241,39 @@
     });
     if (attention) untrack(() => onAttention?.(attention));
   });
+  // Tells the end of a turn once: by its result, or by busy dropping without one (the process ended, or it was restarted).
+  // Placed before the effect that clears turnStopped
+  let endedResult: Item | undefined;
+  let turnOpen = false;
+  $effect(() => {
+    const result = items.findLast((item) => item.kind === 'result' && item.at !== null);
+    const isBusy = busy;
+    untrack(() => {
+      if (result?.kind === 'result' && result !== endedResult) {
+        endedResult = result;
+        turnOpen = false;
+        const completed = result.finalText !== undefined || /^(success|completed|end_turn)\b/.test(result.summary);
+        endTurn(turnStopped ? 'stopped' : completed ? 'finished' : 'failed', result.finalText);
+      } else if (isBusy) {
+        turnOpen = true;
+      } else if (turnOpen) {
+        turnOpen = false;
+        endTurn(turnStopped ? 'stopped' : 'failed');
+      }
+    });
+  });
+
+  function endTurn(outcome: TurnEnd['outcome'], finalText?: string) {
+    filesRevision++;
+    if (!onTurnEnd) return;
+    // Without a final text, what it wrote last in this turn. For a failure, also the reason
+    const turn = items.slice(items.findLastIndex((item) => item.kind === 'user') + 1);
+    const texts = turn.flatMap((item) => (item.kind === 'text' && item.text.trim() ? [item.text] : []));
+    const errors = outcome === 'failed' ? turn.flatMap((item) => (item.kind === 'note' && item.level === 'error' ? [`Error: ${item.text}`] : [])) : [];
+    const text = [finalText || texts.at(-1) || '', ...errors].filter(Boolean).join('\n\n');
+    onTurnEnd({ outcome, text, sessionId: session?.sessionId || null, backgroundTasks: backgroundTasks.length });
+  }
+
   // Not called on every streaming delta (only the item count and the waiting-for-response toggle are watched).
   // It is sent once things go quiet, so the final state is sent when busy drops at the end of a response
   $effect(() => {
@@ -467,7 +529,7 @@
     if (starting || moving) return;
     starting = true;
     // After relaunching, do not silently start sending the queued instructions
-    holdQueue();
+    holdQueue(true);
     try {
       const wasConnected = running;
       if (running) {
@@ -519,6 +581,9 @@
       processResume = resume;
       // Do not let the sub-terminal use the working directory reported by the previous process as its cwd
       reportedCwd = '';
+      // The root can be moved in the settings between launches, so ask every time
+      if (project) cwdInput = await invoke<string>('projects_prepare', { target });
+      if (destroyed) return;
       const cwd = cwdInput || null;
       // Output can arrive before the launch response, so create it first
       protocol = createProtocol(agent, createHost(id), {
@@ -528,6 +593,9 @@
         fullHistory: fromTop,
         persistent,
         model: model || null,
+        ...(project ? { hostTools: createProjectTools({ invoke: (command, args) => invoke(command, { target, ...args }), session: projectSession, subagents: subagentTools, onProject: (name) => (currentProject = name) }), threadParams: { developerInstructions: PROJECT_INSTRUCTIONS } } : {}),
+        // Without 'never', a command leaves the sandbox once an approval is given, which Codex can do by itself (approvals_reviewer: auto_review)
+        ...(subagent?.readOnly ? { threadParams: { sandbox: 'read-only', approvalPolicy: 'never' }, requireNoMcpTools: true, mcpToolsRemainMessage: (servers: string[]) => `A read-only sub-agent does not start while MCP servers offer tools, because those run outside its sandbox (${servers.join(', ')})` } : {}),
       });
       commands = withAppCommands(protocol.hostCommands ?? []);
       const startedProtocol = protocol;
@@ -542,6 +610,8 @@
         resume,
         askPermissions,
         persistent: nextPersistentId ? { id: nextPersistentId, attach: attach !== null } : null,
+        readOnly: subagent?.readOnly ?? false,
+        project: project ? { instructions: PROJECT_INSTRUCTIONS, toolServer: PROJECT_TOOL_SERVER } : null,
       });
       if (destroyed) {
         await invoke('agent_stop', { id });
@@ -574,6 +644,17 @@
       starting = false;
       launching = false;
     }
+  }
+
+  // The files of the projects, beside the conversation (project tabs and their sub-agents)
+  let filesOpen = $state(false);
+  let currentProject = $state<string | null>(untrack(() => subagent?.project) ?? null);
+  let filesRevision = $state(0);
+
+  // The session recorded in a project (the one calling the tool). A call can only come from a session that has started
+  function projectSession() {
+    const sessionId = session?.sessionId;
+    return sessionId ? { agent, sessionId } : null;
   }
 
   // Reattach to a persistent session whose connection dropped. The screen is rebuilt from the replay of the output so far
@@ -634,8 +715,9 @@
   let moving = $state(false);
   let moveError = $state('');
   // Session that can be moved. A resumed session that has not been sent anything gets no init event and session stays empty
+  // Project tabs work with the records on their target, so they are not moved either.
   // Persistent sessions are not moved (copying the record leaves the agent running on the target where it was)
-  const movableSessionId = $derived(agent === 'claude' && !persistent ? session?.sessionId || processResume : null);
+  const movableSessionId = $derived(agent === 'claude' && !persistent && !project && !subagent ? session?.sessionId || processResume : null);
 
   async function openMove() {
     moveOpen = true;
@@ -936,6 +1018,8 @@
     // Keep the user's own message and its response visible
     followBottom = true;
     push({ kind: 'user', text });
+    turnOpen = true;
+    onTurnStart?.();
     await protocol.send(text);
   }
 
@@ -1118,6 +1202,26 @@
   // The recent part of the conversation, passed for the tab name and summary
   export function summaryText(): string {
     return chatSummaryText(items);
+  }
+
+  // A message from the app (a sub-agent's report, or an instruction of the main session). It goes through the queue, so the user sees it before it is sent.
+  // After the user stopped this agent, it stays held there. hold keeps it held in any case
+  export function enqueue(text: string, options: { hold?: boolean } = {}): 'queued' | 'held' {
+    const release = !options.hold && heldByStart && queue.length === 0;
+    queue.push(createQueued(text));
+    if (release) queueHeld = false;
+    else if (options.hold) holdQueue();
+    return queueHeld && !submitPending ? 'held' : 'queued';
+  }
+
+  // Stops the turn for the main session, and drops what it had not sent yet. Unlike the user's Stop, a later message is sent
+  // Returns whether a turn was going
+  export async function stopTurn(): Promise<boolean> {
+    queue = [];
+    const stopped = busy;
+    await interrupt();
+    if (queue.length === 0) heldByStart = true;
+    return stopped;
   }
 
   // Whether a response is in progress (the tab name and summary are made after the response ends)
@@ -1469,15 +1573,18 @@
       return;
     }
 
+    // Queued before the launch, so that a message from enqueue does not overtake it
+    const submit = untrack(() => initialSubmit);
+    if (submit) {
+      queue.push(createQueued(submit));
+      submitPending = true;
+    }
     // Launch after registering listen (the order that does not miss output right after the process starts)
     await startSession(untrack(() => initialResume) ?? null, untrack(() => (persistent ? initialAttach : undefined)) ?? null);
 
-    // startSession holds the queue, so queue after that and release it. If launching fails it stays in the queue and the user can resend it
-    const submit = untrack(() => initialSubmit);
-    if (submit && !destroyed) {
-      queue.push(createQueued(submit));
-      queueHeld = false;
-    }
+    // startSession holds the queue, so release it. If launching fails it stays in the queue and the user can resend it
+    if (submit && !destroyed) queueHeld = false;
+    submitPending = false;
   });
 
   onDestroy(() => {
@@ -1522,6 +1629,19 @@
           data-annotate="persistent-badge"
         >Persistent{persistentId ? ` ${persistentId.slice(0, 8)}` : ''}</span>
       {/if}
+      {#if subagent}
+        <button
+          type="button"
+          class="shrink-0 px-1.5 py-0.5 rounded bg-[#2f4f7d] hover:bg-[#3d649c] text-[#eee] disabled:hover:bg-[#2f4f7d]"
+          title={mainTab ? `Sub-agent${subagent.readOnly ? ' (read-only)' : ''}. Click to show the main tab "${mainTab.title}"` : 'Sub-agent. Its main tab is closed; reports are kept in the project folder'}
+          disabled={!mainTab}
+          onclick={() => mainTab && onShowTab?.(mainTab.tabId)}
+          data-annotate="subagent-badge"
+        >Sub-agent</button>
+      {/if}
+      {#if project}
+        <span class="shrink-0 px-1.5 py-0.5 rounded bg-[#2f4f7d] text-[#eee]" title="Project tab. The agent keeps records of the work in the projects folder" data-annotate="project-badge">Project</span>
+      {/if}
       {#if sandbox === true}
         <button
           type="button"
@@ -1553,11 +1673,22 @@
         <input
           class="flex-1 min-w-0 bg-[#1e1e1e] border border-[#333] rounded px-2 py-1 text-[#ddd] focus:outline-none focus:border-[#666]"
           bind:value={cwdInput}
+          readonly={project}
           placeholder={remote ? `directory on ${target}` : '~/workspace/...'}
-          onkeydown={(e) => e.key === 'Enter' && !persistentLive && startSession()}
+          onkeydown={(e) => e.key === 'Enter' && !persistentLive && !project && startSession()}
         />
       </label>
     </div>
+    {#if project || subagent}
+      <button
+        type="button"
+        class="px-2 h-7 rounded {filesOpen ? 'bg-[#4a4a4a] hover:bg-[#555] text-white' : 'bg-[#333] hover:bg-[#444] text-[#ccc]'}"
+        title={filesOpen ? 'Close the files' : 'Show the files of the project'}
+        aria-pressed={filesOpen}
+        onclick={() => (filesOpen = !filesOpen)}
+        data-annotate="toggle-files"
+      >Files</button>
+    {/if}
     {#if onToggleTerminal}
       <button
         type="button"
@@ -1663,7 +1794,12 @@
     </div>
   {/if}
 
-  <div class="relative flex-1 min-h-0 flex flex-col">
+  {#if subagents.length > 0}
+    <SubagentBar {subagents} onShow={(tabId) => onShowTab?.(tabId)} />
+  {/if}
+
+  <div class="flex flex-1 min-h-0">
+  <div class="relative flex-1 min-w-0 min-h-0 flex flex-col">
     {#if findOpen}
       <!-- Esc is handled on the whole find bar (so it can be closed even after focus moves to the previous / next buttons) -->
       <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
@@ -1716,7 +1852,7 @@
           {@const diff = editDiff(item.name, item.input)}
           <details class="rounded border border-[#3a3a3a] bg-[#1a1a1a] text-xs">
             <summary class="flex items-start gap-2 px-3 py-1.5 cursor-pointer select-none">
-              <span class="shrink-0 font-semibold text-[#e0b36a]">{item.name}</span>
+              <span class="shrink-0 max-w-[60%] wrap-anywhere font-semibold text-[#e0b36a]">{item.name}</span>
               <!-- Wrap up to 3 lines if it does not fit on 1 line, and truncate only what goes beyond that -->
               <span class="min-w-0 line-clamp-3 wrap-anywhere font-mono text-[#aaa]">{summarizeInput(item.name, item.input, diff)}</span>
               {#if diff}<DiffCounts files={diff} />{/if}
@@ -1775,7 +1911,7 @@
             {item.summary}{#if item.at !== null && itemIndex === lastResultIndex}<span data-find-ignore title={new Date(item.at).toLocaleString()}>{' · '}{formatElapsed(item.at, now)}</span>{/if}
           </div>
         {:else if item.kind === 'note'}
-          <div class="text-xs font-mono {item.level === 'error' ? 'text-red-400' : 'text-[#777]'}">{item.text}</div>
+          <div class="text-xs font-mono wrap-anywhere {item.level === 'error' ? 'text-red-400' : 'text-[#777]'}">{item.text}</div>
         {:else if item.kind === 'command'}
           <div class="rounded border border-[#3a3a3a] bg-[#1b1b1b] px-3 py-2 text-xs" data-annotate="command-result">
             <div class="font-mono text-[#9ab]">{item.command}{item.output === null ? ' …' : ''}</div>
@@ -1831,6 +1967,18 @@
       {/if}
     </div>
   </div>
+  {#if filesOpen}
+    <FileExplorer {target} project={currentProject} revision={filesRevision} onClose={() => (filesOpen = false)} />
+  {/if}
+  </div>
+
+  {#if approvals.length > 0}
+    <div class="shrink-0 max-h-[50%] overflow-y-auto">
+      {#each approvals as approval (approval.id)}
+        <ApprovalCard {approval} onAnswer={(allow) => onAnswerApproval?.(approval.id, allow)} />
+      {/each}
+    </div>
+  {/if}
 
   {#if queue.length > 0}
     <MessageQueue {queue} held={queueHeld} onEdit={editQueued} onMerge={mergeQueued} onRemove={removeQueued} onResume={resumeQueue} />
