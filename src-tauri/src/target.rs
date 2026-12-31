@@ -102,7 +102,9 @@ impl Target {
         if agent == Agent::Shell || self.agents.contains(&agent) {
             Ok(())
         } else {
-            Err(format!("{:?} is not available on the target \"{}\"", agent, self.name))
+            // A main session of a project reads this too, and has no other way to learn what it can use there
+            let available: Vec<String> = self.agents.iter().map(|agent| format!("{agent:?}")).collect();
+            Err(format!("{agent:?} is not available on the target \"{}\". Available: {}", self.name, available.join(", ")))
         }
     }
 
@@ -1418,7 +1420,7 @@ mod tests {
         assert!(default.check_agent(Agent::Claude).is_ok());
         assert!(default.check_agent(Agent::Codex).is_ok());
         assert!(claude_only.check_agent(Agent::Claude).is_ok());
-        assert!(claude_only.check_agent(Agent::Codex).is_err());
+        assert_eq!(claude_only.check_agent(Agent::Codex).unwrap_err(), "Codex is not available on the target \"a\". Available: Claude");
         assert!(claude_only.check_agent(Agent::Shell).is_ok());
         assert!(Target::local(None).check_agent(Agent::Codex).is_ok());
         assert!(build_targets(&[with_agents(Some(vec![]))]).is_err());
