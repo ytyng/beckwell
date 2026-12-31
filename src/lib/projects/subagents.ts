@@ -211,7 +211,7 @@ export class SubagentManager {
 
   // The tool call does not wait for the user, who may be away: the agent is told that it is pending, and hears only of a refusal
   #ask(approval: Omit<PendingApproval, 'id'>, run: () => Promise<void>) {
-    if (this.#approvals.some((a) => a.parent === approval.parent && a.session === approval.session && a.project === approval.project && a.action === approval.action && a.agent === approval.agent && a.cwd === approval.cwd && a.prompt === approval.prompt)) {
+    if (this.#approvals.some((a) => a.parent === approval.parent && a.session === approval.session && a.project === approval.project && a.action === approval.action && a.agent === approval.agent && a.cwd === approval.cwd && a.readOnly === approval.readOnly && a.prompt === approval.prompt)) {
       throw new Error('The user has already been asked for this. Wait for the answer');
     }
     if (this.#approvals.filter((a) => a.parent === approval.parent).length >= MAX_PENDING) throw new Error('Too many requests are waiting for the user. Wait for the answers');
