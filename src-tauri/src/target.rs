@@ -30,6 +30,50 @@ pub struct TargetConfig {
     // Reverse tunnel for op-bridge (ssh only). Lets op on the target ask the Mac's 1Password for
     // reads
     pub op_bridge: Option<OpBridgeConfig>,
+    // Commands started in place of claude / codex / opencode on this target
+    #[serde(default)]
+    pub agent_commands: AgentCommands,
+}
+
+// The command started for each agent, such as a wrapper script. The arguments of the agent are
+// added to it, so it must pass them on
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase", deny_unknown_fields)]
+pub struct AgentCommands {
+    claude: Option<String>,
+    codex: Option<String>,
+    opencode: Option<String>,
+}
+
+impl AgentCommands {
+    fn get(&self, agent: Agent) -> Option<&str> {
+        match agent {
+            Agent::Claude => self.claude.as_deref(),
+            Agent::Codex => self.codex.as_deref(),
+            Agent::OpenCode => self.opencode.as_deref(),
+            Agent::Shell => None,
+        }
+    }
+
+    // In a terminal tab the command is typed into the shell, so anything the shell would interpret
+    // is refused. `~` is refused too: a chat tab starts the command without expanding it
+    pub fn validate(&self, label: &str) -> Result<(), String> {
+        for (agent, command) in [("claude", &self.claude), ("codex", &self.codex), ("opencode", &self.opencode)] {
+            let Some(command) = command else { continue };
+            let allowed = |c: char| c.is_ascii_alphanumeric() || "_-./+@".contains(c) || (cfg!(windows) && ":\\".contains(c));
+            // A relative path would start a file of the project that is open. A target's path is a Unix
+            // one on Windows too
+            let relative = command.contains(['/', '\\'])
+                && !command.starts_with('/')
+                && !(cfg!(windows) && std::path::Path::new(command).is_absolute());
+            if command.is_empty() || command.starts_with('-') || relative || !command.chars().all(allowed) {
+                return Err(format!(
+                    "{label}.{agent}: write a command name in PATH or an absolute path, without arguments, spaces or symbols (use a wrapper script to add arguments): {command}"
+                ));
+            }
+        }
+        Ok(())
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -79,6 +123,9 @@ pub struct Target {
     pub forward_agent: bool,
     pub avatar: Option<crate::avatar::Avatar>,
     pub op_bridge: Option<OpBridge>,
+    pub agent_commands: AgentCommands,
+    // Why agent_commands cannot be used (local only; a wrong target is refused by build_targets)
+    pub agent_commands_error: Option<String>,
 }
 
 impl Target {
@@ -94,12 +141,36 @@ impl Target {
             forward_agent: false,
             avatar: None,
             op_bridge: None,
+            agent_commands: AgentCommands::default(),
+            agent_commands_error: None,
         }
+    }
+
+    // The program started for the agent. None for a plain shell
+    pub fn agent_command(&self, agent: Agent) -> Option<&str> {
+        self.agent_commands.get(agent).or(agent.command())
+    }
+
+    // The command line that starts the agent in a terminal tab (typed into the shell)
+    fn terminal_command(&self, agent: Agent) -> Option<String> {
+        let command = self.agent_command(agent)?;
+        let args: &[&str] = match (agent, self.skip_permissions) {
+            (Agent::Claude, true) => CLAUDE_SKIP_PERMISSIONS,
+            (Agent::Codex, true) => CODEX_TERMINAL_SKIP_PERMISSIONS,
+            _ => &[],
+        };
+        Some(std::iter::once(command).chain(args.iter().copied()).collect::<Vec<_>>().join(" "))
     }
 
     // Whether this agent may be started on this target. A plain shell can always be opened
     pub fn check_agent(&self, agent: Agent) -> Result<(), String> {
-        if agent == Agent::Shell || self.agents.contains(&agent) {
+        if agent == Agent::Shell {
+            return Ok(());
+        }
+        if let Some(error) = &self.agent_commands_error {
+            return Err(error.clone());
+        }
+        if self.agents.contains(&agent) {
             Ok(())
         } else {
             // A main session of a project reads this too, and has no other way to learn what it can use there
@@ -175,17 +246,6 @@ impl Agent {
             Agent::OpenCode => Some("opencode"),
             Agent::Shell => None,
         }
-    }
-
-    // The command line that starts the agent in a terminal tab (typed into the shell)
-    fn terminal_command(self, skip_permissions: bool) -> Option<String> {
-        let command = self.command()?;
-        let args: &[&str] = match (self, skip_permissions) {
-            (Agent::Claude, true) => CLAUDE_SKIP_PERMISSIONS,
-            (Agent::Codex, true) => CODEX_TERMINAL_SKIP_PERMISSIONS,
-            _ => &[],
-        };
-        Some(std::iter::once(command).chain(args.iter().copied()).collect::<Vec<_>>().join(" "))
     }
 
     // For a tab that must ask even if the target's own settings skip permissions (defaultMode in
@@ -292,6 +352,8 @@ pub fn build_targets(configs: &[TargetConfig]) -> Result<Vec<Target>, String> {
             None => None,
         };
 
+        config.agent_commands.validate(&format!("targets.{}.agentCommands", name))?;
+
         targets.push(Target {
             name: name.to_string(),
             connection,
@@ -301,6 +363,8 @@ pub fn build_targets(configs: &[TargetConfig]) -> Result<Vec<Target>, String> {
             forward_agent: config.forward_agent.unwrap_or(false),
             avatar,
             op_bridge,
+            agent_commands: config.agent_commands.clone(),
+            agent_commands_error: None,
         });
     }
     Ok(targets)
@@ -716,14 +780,14 @@ pub(crate) mod windows {
 // when that ends.
 // Typing the command after the shell opens is not used: when ssh asks for a password or host key
 // confirmation, the input sent earlier would be read as the answer
-fn remote_pty_script(working_directory: Option<&str>, agent: Agent, skip_permissions: bool) -> String {
+fn remote_pty_script(working_directory: Option<&str>, agent_command: Option<&str>) -> String {
     let mut script = String::new();
     if let Some(directory) = working_directory {
         script.push_str(&format!("cd -- {} || exit 1\n", cd_argument(directory)));
     }
     script.push_str(concat!("s=\"", login_shell!(), "\"\n"));
-    if let Some(command) = agent.terminal_command(skip_permissions) {
-        script.push_str(&format!("\"$s\" -lic {}\n", sh_quote(&command)));
+    if let Some(command) = agent_command {
+        script.push_str(&format!("\"$s\" -lic {}\n", sh_quote(command)));
     }
     script.push_str("exec \"$s\" -l");
     script
@@ -736,7 +800,7 @@ pub fn pty_command(target: &Target, agent: Agent) -> CommandBuilder {
     let remote_command = vec![
         "sh".to_string(),
         "-c".to_string(),
-        remote_pty_script(target.working_directory.as_deref(), agent, target.skip_permissions),
+        remote_pty_script(target.working_directory.as_deref(), target.terminal_command(agent).as_deref()),
     ];
     match connector(target, true, op_bridge_socket_dir().as_deref(), &remote_command) {
         Some(args) => {
@@ -758,7 +822,7 @@ pub fn pty_command(target: &Target, agent: Agent) -> CommandBuilder {
     let remote_command = vec![
         "sh".to_string(),
         "-c".to_string(),
-        remote_pty_script(target.working_directory.as_deref(), agent, target.skip_permissions),
+        remote_pty_script(target.working_directory.as_deref(), target.terminal_command(agent).as_deref()),
     ];
     let mut command = match connector(target, true, None, &remote_command) {
         Some(args) => {
@@ -791,7 +855,7 @@ pub fn pty_initial_input(target: &Target, agent: Agent, startup_command: Option<
     if !target.is_local() {
         return None;
     }
-    let input = match agent.terminal_command(target.skip_permissions) {
+    let input = match target.terminal_command(agent) {
         Some(command) => Some(command),
         None => startup_command.map(|c| c.to_string()),
     };
@@ -856,6 +920,7 @@ mod tests {
             forward_agent: None,
             avatar: None,
             op_bridge: None,
+            agent_commands: AgentCommands::default(),
         }
     }
 
@@ -875,6 +940,8 @@ mod tests {
             forward_agent: false,
             avatar: None,
             op_bridge: None,
+            agent_commands: AgentCommands::default(),
+            agent_commands_error: None,
         }
     }
 
@@ -1157,6 +1224,8 @@ mod tests {
             forward_agent: false,
             avatar: None,
             op_bridge: None,
+            agent_commands: AgentCommands::default(),
+            agent_commands_error: None,
         };
         let argument = "it's \"a\" $HOME `id` ; b";
         let command = pipe_command(&target, Some(home.to_str().unwrap()), &strings(&["report", argument]));
@@ -1185,6 +1254,8 @@ mod tests {
             forward_agent: false,
             avatar: None,
             op_bridge: None,
+            agent_commands: AgentCommands::default(),
+            agent_commands_error: None,
         };
         let remote_command = strings(&["sh", "-c", "echo 'a b'"]);
 
@@ -1228,6 +1299,7 @@ mod tests {
                 container: None,
             }),
             op_bridge: op("/home/a", None),
+            agent_commands: AgentCommands::default(),
             ..ssh_config("k", "unused")
         };
         assert!(build_targets(&[kubernetes]).unwrap_err().contains("opBridge"));
@@ -1267,6 +1339,7 @@ mod tests {
         let _listener = std::os::unix::net::UnixListener::bind(dir.join("amedeo.sock")).unwrap();
         let config = TargetConfig {
             op_bridge: Some(OpBridgeConfig { remote_home: "/home/ytyng".into(), host: None }),
+            agent_commands: AgentCommands::default(),
             ..ssh_config("amedeo", "user@host")
         };
         let target = build_targets(&[config]).unwrap().remove(0);
@@ -1461,6 +1534,64 @@ mod tests {
         assert_eq!(pty_initial_input(&local, Agent::Shell, Some("echo hi"), false), Some("echo hi".to_string()));
     }
 
+    fn agent_commands(yaml: &str) -> AgentCommands {
+        serde_yaml::from_str(yaml).unwrap()
+    }
+
+    #[test]
+    fn agent_commands_replace_only_the_command_of_that_agent() {
+        // Arrange
+        let mut local = Target::local(None);
+        local.agent_commands = agent_commands("{opencode: opencode-min, claude: /opt/my-claude}");
+        local.skip_permissions = true;
+        let mut config = ssh_config("a", "user@host");
+        config.agent_commands = agent_commands("codex: codex-wrapper");
+        let remote = build_targets(&[config]).unwrap().remove(0);
+
+        // Act / Assert
+        assert_eq!(pty_initial_input(&local, Agent::OpenCode, None, false), Some("opencode-min".to_string()));
+        assert_eq!(
+            pty_initial_input(&local, Agent::Claude, None, false),
+            Some("/opt/my-claude --dangerously-skip-permissions".to_string())
+        );
+        assert_eq!(local.agent_command(Agent::Codex), Some("codex"));
+        assert_eq!(local.agent_command(Agent::Shell), None);
+        assert_eq!(remote.agent_command(Agent::Codex), Some("codex-wrapper"));
+        assert_eq!(remote.agent_command(Agent::OpenCode), Some("opencode"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn remote_terminals_start_the_command_of_the_target() {
+        // Arrange
+        let mut config = ssh_config("a", "user@host");
+        config.agent_commands = agent_commands("codex: codex-wrapper");
+        let ssh = build_targets(&[config]).unwrap().remove(0);
+        let kubernetes = Target { agent_commands: agent_commands("codex: codex-wrapper"), ..kubernetes_target() };
+
+        for target in [ssh, kubernetes] {
+            // Act
+            let argv = pty_command(&target, Agent::Codex).get_argv().iter().map(|a| a.to_string_lossy().into_owned()).collect::<Vec<_>>().join(" ");
+
+            // Assert
+            assert!(argv.contains("codex-wrapper"), "{argv}");
+        }
+    }
+
+    #[test]
+    fn agent_commands_refuse_what_a_shell_would_interpret() {
+        for command in ["", "-x", "opencode --auto", "a;b", "$(a)", "~/bin/a", "./a", "bin/a", "a\nb", "a'b", "a|b"] {
+            let commands = AgentCommands { opencode: Some(command.to_string()), ..Default::default() };
+            assert!(commands.validate("agentCommands").is_err(), "{command:?}");
+
+            let mut config = ssh_config("a", "user@host");
+            config.agent_commands = commands;
+            assert!(build_targets(&[config]).is_err(), "{command:?}");
+        }
+        assert!(agent_commands("{opencode: opencode-min, codex: /usr/local/bin/codex_2.0}").validate("agentCommands").is_ok());
+        assert!(serde_yaml::from_str::<AgentCommands>("shell: fish").is_err());
+    }
+
     #[test]
     fn pty_initial_input_is_sent_only_to_local_shells() {
         // Arrange
@@ -1637,9 +1768,10 @@ mod tests {
         }
         let run = |working_directory: Option<&str>, agent: Agent, skip_permissions: bool| {
             let _ = std::fs::remove_file(&log);
+            let target = Target { skip_permissions, ..Target::local(None) };
             let status = Command::new("sh")
                 .arg("-c")
-                .arg(remote_pty_script(working_directory, agent, skip_permissions))
+                .arg(remote_pty_script(working_directory, target.terminal_command(agent).as_deref()))
                 .env("SHELL", &fake_shell)
                 .current_dir("/")
                 .status()

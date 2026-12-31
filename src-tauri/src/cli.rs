@@ -599,6 +599,8 @@ mod tests {
             forward_agent: false,
             avatar: None,
             op_bridge: None,
+            agent_commands: Default::default(),
+            agent_commands_error: None,
         }
     }
 

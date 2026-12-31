@@ -259,7 +259,7 @@ pub async fn agent_start(
         Permissions::Skip if read_only => Permissions::AgentDefault,
         permissions => permissions,
     };
-    let mut argv = agent_argv(agent, target.is_local(), permissions, model, resume)?;
+    let mut argv = target_argv(&target, agent, permissions, model, resume)?;
     if read_only {
         argv = read_only_argv(agent, target.is_local(), argv)?;
     }
@@ -389,6 +389,21 @@ pub async fn agent_start(
     Ok(AgentStarted { cwd })
 }
 
+// agent_argv with the command the target uses for the agent (agentCommands)
+fn target_argv(
+    target: &Target,
+    agent: Agent,
+    permissions: Permissions,
+    model: Option<String>,
+    resume: Option<String>,
+) -> Result<Vec<String>, String> {
+    let mut argv = agent_argv(agent, target.is_local(), permissions, model, resume)?;
+    if let Some(command) = target.agent_command(agent) {
+        argv[0] = command.to_string();
+    }
+    Ok(argv)
+}
+
 // The command that starts the agent in the mode that exchanges JSON. local is whether the target is
 // local (Claude in Chrome connects to the local Chrome extension, so it is enabled only for local)
 fn agent_argv(
@@ -455,7 +470,7 @@ const CODEX_WITHOUT_MCP: &str = concat!(
     "names=$(sed -n 's/^[[:space:]]*\\[mcp_servers\\.\\([A-Za-z0-9_-]*\\)\\][[:space:]]*$/\\1/p' ",
     "\"${CODEX_HOME:-$HOME/.codex}/config.toml\" 2>/dev/null | sort -u)\n",
     "for n in $names; do set -- \"$@\" -c \"mcp_servers.$n.enabled=false\"; done\n",
-    "exec codex \"$@\" --disable apps --disable plugins --disable remote_plugin",
+    "exec \"$@\" --disable apps --disable plugins --disable remote_plugin",
 );
 
 // What keeps a read-only sub-agent from changing files. An agent that cannot be kept from it is refused
@@ -466,8 +481,7 @@ fn read_only_argv(agent: Agent, local: bool, mut argv: Vec<String>) -> Result<Ve
         // The read-only sandbox itself is set in thread/start, sent by the frontend.
         // Windows has no sh here; there the frontend refuses when a server is configured
         Agent::Codex if !(local && cfg!(windows)) => {
-            let rest = argv.split_off(1);
-            argv = ["sh", "-c", CODEX_WITHOUT_MCP, "sh"].map(String::from).into_iter().chain(rest).collect();
+            argv = ["sh", "-c", CODEX_WITHOUT_MCP, "sh"].map(String::from).into_iter().chain(argv).collect();
         }
         Agent::Codex => {}
         _ => return Err("Read-only sub-agents are only available for Claude and Codex".into()),
@@ -598,9 +612,9 @@ mod tests {
         let directory = std::env::temp_dir().join(format!("beckwell-codex-mcp-{}", std::process::id()));
         std::fs::create_dir_all(&directory).unwrap();
         std::fs::write(directory.join("config.toml"), "model = \"x\"\n[mcp_servers.one]\ncommand = \"a\"\n[mcp_servers.one.env]\nK = \"v\"\n  [mcp_servers.two-2]\n[other]\n").unwrap();
-        std::fs::write(directory.join("codex"), "#!/bin/sh\nprintf '%s\\n' \"$@\"\n").unwrap();
-        std::fs::set_permissions(directory.join("codex"), std::fs::Permissions::from_mode(0o755)).unwrap();
-        let argv = read_only_argv(Agent::Codex, true, vec!["codex".into(), "app-server".into()]).unwrap();
+        std::fs::write(directory.join("my-codex"), "#!/bin/sh\nprintf '%s\\n' \"$@\"\n").unwrap();
+        std::fs::set_permissions(directory.join("my-codex"), std::fs::Permissions::from_mode(0o755)).unwrap();
+        let argv = read_only_argv(Agent::Codex, true, vec!["my-codex".into(), "app-server".into()]).unwrap();
 
         let path = format!("{}:/usr/bin:/bin", directory.display());
         let output = std::process::Command::new(&argv[0]).args(&argv[1..]).env("CODEX_HOME", &directory).env("PATH", path).output().unwrap();
@@ -648,6 +662,18 @@ mod tests {
         // beckwell --target NAME --resume ID --ask-permissions DIRECTORY
         assert_eq!(argv(Agent::Claude, Permissions::Ask, Some("0451bf91")), [&base[..], &["--permission-mode", "default", "--resume", "0451bf91"]].concat());
         assert_eq!(argv(Agent::Codex, Permissions::AgentDefault, Some("0451bf91")), ["codex", "app-server"]);
+    }
+
+    #[test]
+    fn target_argv_replaces_the_command_and_keeps_the_arguments() {
+        let mut target = Target::local(None);
+        let argv = |target: &Target, agent| target_argv(target, agent, Permissions::AgentDefault, None, None).unwrap();
+        assert_eq!(argv(&target, Agent::OpenCode), ["opencode", "acp"]);
+
+        target.agent_commands = serde_yaml::from_str("opencode: opencode-min").unwrap();
+
+        assert_eq!(argv(&target, Agent::OpenCode), ["opencode-min", "acp"]);
+        assert_eq!(argv(&target, Agent::Codex), ["codex", "app-server"]);
     }
 
     #[test]
