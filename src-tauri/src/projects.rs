@@ -1134,7 +1134,7 @@ fn find_place(target: &crate::target::Target, config: &ProjectsConfig, project: 
 /// Checks where a sub-agent is to work, before it is recorded and started. Whether to ask the user is
 /// this machine's setting, also for a target: agents on the target could change the target's settings.
 #[tauri::command]
-pub async fn project_workplace(target: Option<String>, project: String, cwd: Option<String>, read_only: bool, agent: Option<crate::target::Agent>) -> Result<Workplace, String> {
+pub async fn project_workplace(target: Option<String>, project: String, cwd: Option<String>, read_only: bool, agent: Option<crate::target::Agent>, session: Option<String>) -> Result<Workplace, String> {
     tauri::async_runtime::spawn_blocking(move || {
         let config = crate::load_config()?.projects;
         let (target, _) = crate::resolve_target(target.as_deref())?;
@@ -1142,7 +1142,7 @@ pub async fn project_workplace(target: Option<String>, project: String, cwd: Opt
             remote::check_agent(&target, agent)?;
         }
         let place = find_place(&target, &config, &project, cwd.as_deref())?;
-        let request = Request { target: &target.name, project: &place.owner, cwd: &place.cwd, write: !read_only };
+        let request = Request { target: &target.name, session: session.as_deref().unwrap_or_default(), project: &place.owner, cwd: &place.cwd, write: !read_only };
         let allowed = config.confirm_subagents != ConfirmPolicy::Never && Approvals::open(Some(&config.root()))?.allows(request);
         Ok(Workplace { tree: place.tree, max_subagents: place.max_subagents, confirm: config.confirm_subagents, allowed, cwd: place.cwd })
     })
@@ -1150,10 +1150,10 @@ pub async fn project_workplace(target: Option<String>, project: String, cwd: Opt
     .map_err(|e| e.to_string())?
 }
 
-/// Remembers that the user allowed a project to use a working folder. Called only from the user's press on
+/// Remembers that the user allowed a session to use a working folder for a project. Called only from the user's press on
 /// the card, with the real path `project_workplace` returned.
 #[tauri::command]
-pub async fn project_folder_allow(target: Option<String>, project: String, cwd: String, read_only: bool) -> Result<(), String> {
+pub async fn project_folder_allow(target: Option<String>, session: Option<String>, project: String, cwd: String, read_only: bool) -> Result<(), String> {
     tauri::async_runtime::spawn_blocking(move || {
         let config = crate::load_config()?.projects;
         let (target, _) = crate::resolve_target(target.as_deref())?;
@@ -1161,7 +1161,7 @@ pub async fn project_folder_allow(target: Option<String>, project: String, cwd: 
         if place.cwd != cwd {
             return Err(format!("{cwd} is a different folder now"));
         }
-        Approvals::open(Some(&config.root()))?.allow(Request { target: &target.name, project: &place.owner, cwd: &cwd, write: !read_only })
+        Approvals::open(Some(&config.root()))?.allow(Request { target: &target.name, session: session.as_deref().unwrap_or_default(), project: &place.owner, cwd: &cwd, write: !read_only })
     })
     .await
     .map_err(|e| e.to_string())?

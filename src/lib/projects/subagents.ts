@@ -46,6 +46,8 @@ export type PendingApproval = {
   target: string;
   // The draftId of the main tab that asked
   parent: string;
+  // The session that asked, known by the app. The answer counts only for it: the project's name comes from the agent
+  session: string | null;
   action: 'start' | 'send';
   agent: ChatAgent;
   title: string;
@@ -68,6 +70,8 @@ export type SubagentPort = {
   open(agent: ChatAgent, info: SubagentInfo, prompt: string): void;
   chat(tabId: number): ChatHandle | undefined;
   mainChat(parent: string): ChatHandle | undefined;
+  // The ID of the session in the main tab. null before its first message
+  mainSession(parent: string): string | null;
   // The list of what the user is asked has changed
   showApprovals(approvals: PendingApproval[]): void;
   // Keeps the reports that could not be saved, for the next run of the app
@@ -188,8 +192,8 @@ export class SubagentManager {
     }
   }
 
-  #workplace(target: string, project: string, cwd: string | null, agent: ChatAgent, readOnly: boolean): Promise<Workplace> {
-    return this.port.invoke('project_workplace', { target, project, cwd, agent, readOnly: isEnforced(agent, readOnly) }) as Promise<Workplace>;
+  #workplace(session: string | null, target: string, project: string, cwd: string | null, agent: ChatAgent, readOnly: boolean): Promise<Workplace> {
+    return this.port.invoke('project_workplace', { session, target, project, cwd, agent, readOnly: isEnforced(agent, readOnly) }) as Promise<Workplace>;
   }
 
   #showApprovals() {
@@ -198,7 +202,7 @@ export class SubagentManager {
 
   // The tool call does not wait for the user, who may be away: the agent is told that it is pending, and hears only of a refusal
   #ask(approval: Omit<PendingApproval, 'id'>, run: () => Promise<void>) {
-    if (this.#approvals.some((a) => a.parent === approval.parent && a.action === approval.action && a.agent === approval.agent && a.cwd === approval.cwd && a.prompt === approval.prompt)) {
+    if (this.#approvals.some((a) => a.parent === approval.parent && a.session === approval.session && a.project === approval.project && a.action === approval.action && a.agent === approval.agent && a.cwd === approval.cwd && a.prompt === approval.prompt)) {
       throw new Error('The user has already been asked for this. Wait for the answer');
     }
     if (this.#approvals.filter((a) => a.parent === approval.parent).length >= MAX_PENDING) throw new Error('Too many requests are waiting for the user. Wait for the answers');
@@ -218,7 +222,7 @@ export class SubagentManager {
     this.#approvals = this.#approvals.filter((a) => a !== approval);
     this.#showApprovals();
     const what = `${approval.action === 'start' ? 'Starting' : 'Sending an instruction to'} sub-agent "${approval.title}" in ${approval.cwd}`;
-    const { target, project, cwd, agent, readOnly } = approval;
+    const { session, target, project, cwd, agent, readOnly } = approval;
     const tell = (text: string) => this.port.mainChat(approval.parent)?.enqueue(`[Beckwell] ${text}`);
     if (!allow) {
       tell(`${what} was refused by the user. Do not try it another way or ask again unless the user says so.`);
@@ -226,10 +230,11 @@ export class SubagentManager {
     }
     await this.#serialize(async () => {
       try {
+        if (this.port.mainChat(approval.parent) && this.port.mainSession(approval.parent) !== session) throw new Error('another session is open in this tab now');
         // The folder can have become another one while the card was waiting
-        const place = await this.#workplace(target, project, cwd, agent, readOnly);
+        const place = await this.#workplace(session, target, project, cwd, agent, readOnly);
         if (place.cwd !== cwd) throw new Error(`${cwd} is a different folder now (${place.cwd})`);
-        if (approval.remember) await this.port.invoke('project_folder_allow', { target, project, cwd, readOnly: approval.enforced });
+        if (approval.remember) await this.port.invoke('project_folder_allow', { session, target, project, cwd, readOnly: approval.enforced });
         if (!this.port.mainChat(approval.parent)) return;
         await approval.run();
       } catch (e) {
@@ -265,19 +270,20 @@ export class SubagentManager {
     if (!request.prompt.trim()) throw new Error('The prompt is empty');
     // Nothing would hold it to read-only, and read-only ones may share a working tree
     if (readOnly && agent === 'opencode') throw new Error('OpenCode cannot be started read-only. Use claude or codex, or start it without read_only');
-    const place = await this.#workplace(target, project, request.cwd, agent, readOnly);
+    const session = this.port.mainSession(parent);
+    const place = await this.#workplace(session, target, project, request.cwd, agent, readOnly);
     this.#checkLimits({ target, tree: place.tree, readOnly }, place.maxSubagents);
     if (place.confirm !== 'never' && (place.confirm === 'always' || !place.allowed)) {
-      return this.#ask({ target, parent, action: 'start', agent, title, project, cwd: place.cwd, readOnly, enforced: isEnforced(agent, readOnly), prompt: request.prompt, remember: place.confirm === 'new-folder' }, async () => {
+      return this.#ask({ session, target, parent, action: 'start', agent, title, project, cwd: place.cwd, readOnly, enforced: isEnforced(agent, readOnly), prompt: request.prompt, remember: place.confirm === 'new-folder' }, async () => {
         this.#checkLimits({ target, tree: place.tree, readOnly }, place.maxSubagents);
-        await this.#launch(parent, target, request, place);
+        await this.#launch(session, parent, target, request, place);
       });
     }
-    return this.#launch(parent, target, request, place);
+    return this.#launch(session, parent, target, request, place);
   }
 
-  async #launch(parent: string, target: string, { project, agent, title, readOnly, prompt }: StartRequest, place: Workplace) {
-    const folder = await this.#workplace(target, project, null, agent, true);
+  async #launch(session: string | null, parent: string, target: string, { project, agent, title, readOnly, prompt }: StartRequest, place: Workplace) {
+    const folder = await this.#workplace(session, target, project, null, agent, true);
     const record = (await this.port.invoke('project_subagent_add', {
       target,
       project,
@@ -285,7 +291,7 @@ export class SubagentManager {
       now: this.#now(),
     })) as SubagentRecord;
     const info: SubagentInfo = { id: record.id, target, project, parent, title: record.title, cwd: place.cwd, tree: place.tree, readOnly, running: true };
-    this.#allowed.add(`${target}\n${subagentName(info)}`);
+    this.#allowed.add(`${session}\n${target}\n${subagentName(info)}`);
     this.port.open(agent, info, firstPrompt(info, folder.cwd, prompt));
     return {
       subagent: subagentName(info),
@@ -301,14 +307,16 @@ export class SubagentManager {
     if (!tab || !chat) throw new Error(`The tab of ${name} is closed. Start a new sub-agent, and give it the earlier report if it needs it`);
     if (tab.state === 'stopped') throw new Error(`The agent of ${name} is not running. The user can start it again in its tab`);
     const { info } = tab;
-    const place = await this.#workplace(target, info.project, info.cwd, tab.agent, info.readOnly);
+    const session = this.port.mainSession(parent);
+    const place = await this.#workplace(session, target, info.project, info.cwd, tab.agent, info.readOnly);
     if (place.cwd !== info.cwd) throw new Error(`${info.cwd} is a different folder now (${place.cwd}). Start a new sub-agent`);
     if (!working(tab)) this.#checkLimits({ tabId: tab.tabId, target, tree: info.tree, readOnly: info.readOnly }, place.maxSubagents);
     // A sub-agent reopened from an earlier run can be in a folder that was never allowed
-    const known = `${target}\n${subagentName(info)}`;
+    // Also for one that another session started: that answer was not given to this one
+    const known = `${session}\n${target}\n${subagentName(info)}`;
     if (!answered && place.confirm !== 'never' && !place.allowed && !this.#allowed.has(known)) {
       const { title, project, cwd, readOnly } = info;
-      return this.#ask({ target, parent, action: 'send', agent: tab.agent, title, project, cwd, readOnly, enforced: isEnforced(tab.agent, readOnly), prompt: message, remember: place.confirm === 'new-folder' }, async () => {
+      return this.#ask({ session, target, parent, action: 'send', agent: tab.agent, title, project, cwd, readOnly, enforced: isEnforced(tab.agent, readOnly), prompt: message, remember: place.confirm === 'new-folder' }, async () => {
         this.#allowed.add(known);
         await this.#send(parent, target, name, message, true);
       });

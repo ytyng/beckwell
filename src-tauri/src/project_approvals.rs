@@ -1,8 +1,12 @@
-//! The working folders the user has allowed sub-agents of a project to use (`projects.confirmSubagents`).
+//! The working folders the user has allowed the sub-agents of a session to use for a project
+//! (`projects.confirmSubagents`).
 //!
 //! They are kept next to config.yaml, not in the projects folder: the agents can write there, and would
 //! be able to allow a folder themselves. Folders are compared by their real paths, exactly: neither a
 //! symlink nor a folder inside an allowed one is allowed by it.
+//!
+//! The project's name comes from the agent, so on its own it would let any session use what was allowed
+//! for another project. The session's ID comes from the app, and stays the same when it is resumed.
 
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
@@ -10,6 +14,7 @@ use std::sync::Mutex;
 use serde::{Deserialize, Serialize};
 
 const FILE_NAME: &str = "project-approvals.json";
+const MAX_APPROVALS: usize = 2000;
 
 static LOCK: Mutex<()> = Mutex::new(());
 
@@ -29,6 +34,8 @@ pub enum ConfirmPolicy {
 struct Approval {
     // The name of the connection target ("local" for this machine)
     target: String,
+    // The main session the user answered in
+    session: String,
     // The real path of the project folder on that target
     project: String,
     cwd: String,
@@ -36,10 +43,17 @@ struct Approval {
     write: bool,
 }
 
+impl Approval {
+    fn is_for(&self, request: Request) -> bool {
+        self.target == request.target && self.session == request.session && self.project == request.project && self.cwd == request.cwd
+    }
+}
+
 /// What is asked about: `write` is whether the sub-agent may change files.
 #[derive(Debug, Clone, Copy)]
 pub struct Request<'a> {
     pub target: &'a str,
+    pub session: &'a str,
     pub project: &'a str,
     pub cwd: &'a str,
     pub write: bool,
@@ -72,18 +86,21 @@ impl Approvals {
     }
 
     pub fn allows(&self, request: Request) -> bool {
-        self.load().iter().any(|a| a.target == request.target && a.project == request.project && a.cwd == request.cwd && (a.write || !request.write))
+        !request.session.is_empty() && self.load().iter().any(|a| a.is_for(request) && (a.write || !request.write))
     }
 
     pub fn allow(&self, request: Request) -> Result<(), String> {
         let _lock = LOCK.lock().unwrap_or_else(|p| p.into_inner());
-        if self.allows(request) {
+        // Without a session there is nothing to remember it for
+        if request.session.is_empty() || self.allows(request) {
             return Ok(());
         }
         let mut approvals = self.load();
-        let same = |a: &Approval| a.target == request.target && a.project == request.project && a.cwd == request.cwd;
-        approvals.retain(|a| !same(a));
-        approvals.push(Approval { target: request.target.into(), project: request.project.into(), cwd: request.cwd.into(), write: request.write });
+        approvals.retain(|a| !a.is_for(request));
+        // Sessions come and go, so the oldest are dropped
+        let old = approvals.len().saturating_sub(MAX_APPROVALS - 1);
+        approvals.drain(..old);
+        approvals.push(Approval { target: request.target.into(), session: request.session.into(), project: request.project.into(), cwd: request.cwd.into(), write: request.write });
         let text = serde_json::to_string_pretty(&approvals).map_err(|e| e.to_string())?;
         if let Some(directory) = self.path.parent() {
             std::fs::create_dir_all(directory).map_err(|e| format!("Failed to create {}: {e}", directory.display()))?;
@@ -103,10 +120,10 @@ mod tests {
         path
     }
 
-    const BASE: Request = Request { target: "local", project: "/p/a", cwd: "/repo", write: false };
+    const BASE: Request = Request { target: "local", session: "s-1", project: "/p/a", cwd: "/repo", write: false };
 
     #[test]
-    fn an_approval_covers_only_the_same_target_project_and_folder() {
+    fn an_approval_covers_only_the_same_target_session_project_and_folder() {
         let directory = directory("scope");
         let approvals = Approvals::at(directory.join(FILE_NAME), None).unwrap();
         assert!(!approvals.allows(BASE));
@@ -115,6 +132,9 @@ mod tests {
         assert!(approvals.allows(BASE));
         for other in [
             Request { target: "server", ..BASE },
+            // Another session naming this project
+            Request { session: "s-2", ..BASE },
+            Request { session: "", ..BASE },
             Request { project: "/p/b", ..BASE },
             Request { cwd: "/repo/sub", ..BASE },
             Request { cwd: "/", ..BASE },
@@ -126,6 +146,8 @@ mod tests {
         // A later read-only approval does not take the wider one back
         approvals.allow(BASE).unwrap();
         assert!(approvals.allows(Request { write: true, ..BASE }));
+        assert_eq!(approvals.load().len(), 1);
+        approvals.allow(Request { session: "", ..BASE }).unwrap();
         assert_eq!(approvals.load().len(), 1);
         std::fs::remove_dir_all(directory).unwrap();
     }

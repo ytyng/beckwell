@@ -21,7 +21,7 @@
       </div>
       <div class="mt-1 text-[#999]">
         It follows your own permission settings, not the ones of this tab.
-        {approval.remember ? `Allowing it also allows project ${approval.project} to use this folder${approval.enforced ? ' read-only' : ''} later without asking.` : ''}
+        {approval.remember ? `Allowing it also lets this session use this folder for project ${approval.project}${approval.enforced ? ' read-only' : ''} later without asking.` : ''}
       </div>
     </div>
     <button type="button" class="shrink-0 px-3 py-1 rounded bg-emerald-700 hover:bg-emerald-600 text-white" onclick={() => onAnswer(true)}>Allow</button>

@@ -13,13 +13,13 @@ function setup(max = 4) {
   const allowed = new Set<string>();
   const reports: any[] = [];
   const kept: UnsavedReport[][] = [];
-  const state = { confirm: 'never' as 'never' | 'always' | 'new-folder', movedTo: null as string | null, held: false, turnGoing: true, mainOpen: true, saveError: null as string | null };
+  const state = { session: 's-1' as string | null, confirm: 'never' as 'never' | 'always' | 'new-folder', movedTo: null as string | null, held: false, turnGoing: true, mainOpen: true, saveError: null as string | null };
   const manager = new SubagentManager({
     async invoke(command, args: any) {
       calls.push(command);
-      if (command === 'project_workplace') return { cwd: state.movedTo ?? args.cwd ?? `/p/${PROJECT}`, confirm: state.confirm, allowed: allowed.has(`${args.cwd} ${args.readOnly}`) || allowed.has(`${args.cwd} false`), tree: args.cwd?.split('/src')[0] ?? `/p/${PROJECT}`, maxSubagents: max };
+      if (command === 'project_workplace') return { cwd: state.movedTo ?? args.cwd ?? `/p/${PROJECT}`, confirm: state.confirm, allowed: [args.readOnly, false].some((readOnly) => allowed.has(`${args.session} ${args.project} ${args.cwd} ${readOnly}`)), tree: args.cwd?.split('/src')[0] ?? `/p/${PROJECT}`, maxSubagents: max };
       if (command === 'project_subagent_report') reports.push(args);
-      if (command === 'project_folder_allow') allowed.add(`${args.cwd} ${args.readOnly}`);
+      if (command === 'project_folder_allow') allowed.add(`${args.session} ${args.project} ${args.cwd} ${args.readOnly}`);
       if (command === 'project_subagent_add') return { id: tabs.length + 1, title: args.subagent.title };
       if (command === 'project_subagent_report') {
         if (state.saveError) throw state.saveError;
@@ -43,6 +43,7 @@ function setup(max = 4) {
         ? { enqueue: (text, options) => (told.push({ text, hold: options?.hold ?? false }), 'queued'), stopTurn: async () => false, recentText: () => '' }
         : undefined,
     showApprovals: (next) => approvals.splice(0, approvals.length, ...next),
+    mainSession: () => state.session,
     keepUnsaved: (list) => kept.push(list),
     now: () => new Date(2026, 11, 31),
   });
@@ -150,6 +151,41 @@ describe('asking the user first', () => {
     expect(told.map((t) => t.text)).toEqual([expect.stringContaining('refused by the user')]);
   });
 
+  it('does not let another session use what was allowed for a project by naming it', async () => {
+    const { manager, tools, tabs, approvals, state } = setup();
+    state.confirm = 'new-folder';
+    await tools.start(request({ readOnly: true }));
+    await manager.answer(approvals[0].id, true);
+    await manager.turnEnded(11, turn());
+    expect(tabs).toHaveLength(1);
+
+    state.session = 's-2';
+    await tools.start(request({ readOnly: true }));
+    expect(tabs).toHaveLength(1);
+    expect(approvals.map((a) => a.session)).toEqual(['s-2']);
+    // Nor through the sub-agent the first one started
+    expect(await tools.send(`${PROJECT}/1`, 'More')).toMatchObject({ state: 'waiting for the user' });
+
+    // The first session, resumed, is not asked again, but it is for another project
+    state.session = 's-1';
+    await tools.start(request({ readOnly: true }));
+    expect(tabs).toHaveLength(2);
+    await tools.start(request({ readOnly: true, project: '20261230-other' }));
+    expect(tabs).toHaveLength(2);
+    expect(approvals.at(-1)).toMatchObject({ session: 's-1', project: '20261230-other' });
+  });
+
+  it('does not give the answer to another session opened in the tab meanwhile', async () => {
+    const { manager, tools, tabs, approvals, state, told, allowed } = setup();
+    state.confirm = 'new-folder';
+    await tools.start(request());
+    state.session = 's-2';
+    await manager.answer(approvals[0].id, true);
+    expect(tabs).toEqual([]);
+    expect(allowed.size).toBe(0);
+    expect(told[0].text).toContain('another session');
+  });
+
   it('drops the request when the main tab closes', async () => {
     const { manager, tools, tabs, approvals, state } = setup();
     state.confirm = 'new-folder';
@@ -195,7 +231,7 @@ describe('asking the user first', () => {
     await tools.start(request({ agent: 'claude', readOnly: true }));
     expect(approvals[0]).toMatchObject({ readOnly: true, enforced: false });
     await manager.answer(approvals[0].id, true);
-    expect([...allowed]).toEqual(['/repo false']);
+    expect([...allowed]).toEqual([`s-1 ${PROJECT} /repo false`]);
   });
 
   it('checks the limits again when the answer comes', async () => {

@@ -174,9 +174,25 @@ describe('sub-agents through the page', () => {
     [...card.querySelectorAll('button')].find((b) => b.textContent === 'Allow')!.click();
     await vi.waitFor(() => expect(starts()).toHaveLength(3));
     flushSync();
-    expect(ipc.calls.find((c) => c.cmd === 'project_folder_allow')!.args).toEqual({ target: 'local', project: '20261231-x', cwd: '/repo', readOnly: false });
+    expect(ipc.calls.find((c) => c.cmd === 'project_folder_allow')!.args).toEqual({ session: 's-main', target: 'local', project: '20261231-x', cwd: '/repo', readOnly: false });
     expect(target.querySelector('[data-annotate="subagent-approval"]')).toBeNull();
     expect(target.querySelector('[data-tab-id]')!.textContent).not.toContain('!');
+  });
+
+  it('does not start the thread of a read-only Codex while an MCP server offers tools', async () => {
+    const readOnly = { ...subInfo, readOnly: true, running: false };
+    await openPage([mainTab, ...['d-1', 'd-2'].map((draftId) => ({ kind: 'chat', target: 'local', agent: 'codex', cwd: '/repo', draftId, subagent: readOnly }))]);
+    for (const [id, tools] of [[2, { write: {} }], [3, {}]] as const) {
+      expect(starts()[id - 1]).toMatchObject({ agent: 'codex', readOnly: true });
+      await vi.waitFor(() => expect(writes(id)).toHaveLength(1));
+      output(id, { id: writes(id)[0].id, result: {} });
+      await vi.waitFor(() => expect(writes(id).at(-1).method).toBe('mcpServerStatus/list'));
+      output(id, { id: writes(id).at(-1).id, result: { data: [{ name: 'files', tools }] } });
+    }
+    await vi.waitFor(() => expect(writes(3).at(-1).method).toBe('thread/start'));
+    expect(writes(3).at(-1).params).toMatchObject({ sandbox: 'read-only', approvalPolicy: 'never' });
+    expect(writes(2).some((m) => m.method === 'thread/start')).toBe(false);
+    expect(target.textContent).toContain('MCP servers offer tools');
   });
 
   it('works on the target of the main tab, with its records and its --ask-permissions', async () => {

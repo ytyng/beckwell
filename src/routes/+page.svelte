@@ -423,7 +423,8 @@
       trackChatTab(id);
     },
     chat: chatHandle,
-    mainChat: (parent) => chatHandle(tabs.find((t) => t.project && t.draftId === parent)?.id ?? -1),
+    mainChat: (parent) => chatHandle(mainTabId(parent)),
+    mainSession: (parent) => chatTabs[mainTabId(parent)]?.sessionKey() ?? null,
   });
 
   // Reports that could not be written to a target. In localStorage, so that they outlive the app
@@ -437,6 +438,8 @@
     }
   }
   const RETRY_REPORTS_MS = 60_000;
+
+  const mainTabId = (parent: string) => tabs.find((t) => t.project && t.draftId === parent)?.id ?? -1;
 
   function chatHandle(id: number) {
     const chat = chatTabs[id];

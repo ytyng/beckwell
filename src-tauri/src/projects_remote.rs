@@ -4,7 +4,10 @@
 //!
 //! - Values are always arguments (`$1` …) or standard input, never put into the text of a script
 //! - Symlinks are not followed and names are checked, as on the local side
-//! - A write sends whole files, checks that all of them arrived, and renames them into place. It is
+//! - A write sends whole files, checks that all of them arrived, and renames them into place. They are
+//!   collected in ~/.beckwell, not in the project, where an agent held to the projects folder by its
+//!   sandbox could put a symlink in the way. The script goes into the project's folder and checks where
+//!   it is before it writes, so the folder cannot be exchanged either. A write is
 //!   refused when `beckwell.json` changed since it was read (another tab or another machine), and
 //!   tried again from the start
 //! - The settings are the target's own `~/.config/beckwell/config.yaml` (`projects.dir`, `indexDir`,
@@ -47,18 +50,30 @@ t= lock=
 clean() { [ -z "$t" ] || rm -rf "$t"; [ -z "$lock" ] || rmdir "$lock" 2>/dev/null; }
 trap clean EXIT
 trap 'exit 1' HUP INT TERM
-# Puts standard input in a new folder inside $1, and checks that all $2 bytes arrived
-receive() {
-  mkdir "$1/.beckwell-$$" 2>/dev/null || fail "Failed to write in $1 on the target"
-  t="$1/.beckwell-$$"; off=0
-  cat > "$t/in" || fail "Failed to write in $1 on the target"
-  [ "$(wc -c < "$t/in" | tr -d ' ')" = "$2" ] || fail "The connection was cut while sending. Nothing was saved"
+# Goes into folder $2 of folder $1, which must be really there, and sets here to its real path
+enter() {
+  realdir "$1"
+  { cd -P -- "$1/$2" 2>/dev/null && here=$(pwd -P) && [ "$here" = "${real%/}/$2" ]; } || fail "$1/$2 is not a directory"
 }
-# Takes the next $2 bytes of it as the file $1
+# Collects standard input, and checks that all $1 bytes arrived
+receive() {
+  { mkdir -p "$HOME/.beckwell/staging" && t=$(mktemp -d "$HOME/.beckwell/staging/XXXXXXXXXX"); } 2>/dev/null || fail "Failed to write in ~/.beckwell on the target"
+  off=0
+  cat > "$t/in" || fail "Failed to write in ~/.beckwell on the target"
+  [ "$(wc -c < "$t/in" | tr -d ' ')" = "$1" ] || fail "The connection was cut while sending. Nothing was saved"
+}
+# Takes the next $2 bytes of it as the file $1 below the folder entered. The new file has a name nobody can
+# know before, is made only if nothing has that name, and is then renamed
 put() {
-  { [ ! -L "$1" ] && [ ! -d "$1" ]; } || fail "$1 is not a regular file"
   tail -c "+$((off + 1))" "$t/in" | head -c "$2" > "$t/out"
-  [ "$(wc -c < "$t/out" | tr -d ' ')" = "$2" ] && mv -f "$t/out" "$1" || fail "Failed to write $1 on the target"
+  [ "$(wc -c < "$t/out" | tr -d ' ')" = "$2" ] || fail "Failed to write $here/$1 on the target"
+  s=; case $1 in */*) s=/${1%/*} ;; esac
+  (
+    cd -P -- ".$s" && [ "$(pwd -P)" = "$here$s" ] || fail "$here$s is not a directory"
+    b=${1##*/}; n=".beckwell-${t##*/}"
+    { [ ! -L "$b" ] && [ ! -d "$b" ]; } || fail "$here/$1 is not a regular file"
+    { (set -C; cat "$t/out" > "$n") 2>/dev/null && mv -f "$n" "$b"; } || { rm -f "$n"; fail "Failed to write $here/$1 on the target"; }
+  ) || exit 1
   off=$((off + $2))
 }
 "#;
@@ -84,11 +99,12 @@ until mkdir "$1/$p" 2>/dev/null; do
   p="$2-$n"
 done
 d="$1/$p"
-undo() { clean; [ -f "$d/beckwell.json" ] || { rm -f "$d/PROJECT.md"; rmdir "$d" 2>/dev/null; }; }
+undo() { clean; [ -f "$d/beckwell.json" ] || { cd /; rm -f "$d/PROJECT.md"; rmdir "$d" 2>/dev/null; }; }
 trap undo EXIT
-receive "$d" "$(($3 + $4))"
-put "$d/PROJECT.md" "$3"
-put "$d/beckwell.json" "$4"
+enter "$1" "$p"
+receive "$(($3 + $4))"
+put PROJECT.md "$3"
+put beckwell.json "$4"
 printf '%s\n' "$p"
 "#;
 
@@ -111,24 +127,22 @@ printf '\n%s end\n' "$m"
 "#;
 
 // root, project, checksum of the record that was read, then names and sizes of the files, the record last
-const COMMIT_SCRIPT: &str = r#"project "$1" "$2"; sum=$3; shift 3
+const COMMIT_SCRIPT: &str = r#"project "$1" "$2"; enter "$1" "$2"; sum=$3; shift 3
 total=0; i=0
 for a do i=$((i + 1)); [ $((i % 2)) = 1 ] || total=$((total + a)); done
-receive "$d" "$total"
+receive "$total"
 i=0
-until mkdir "$d/.beckwell.lock" 2>/dev/null; do
+until mkdir .beckwell.lock 2>/dev/null; do
   # Left behind by a connection that was cut
-  [ -z "$(find "$d/.beckwell.lock" -prune -mmin +1 2>/dev/null)" ] || rmdir "$d/.beckwell.lock" 2>/dev/null
-  i=$((i + 1)); [ "$i" -le 50 ] || fail "$d is in use"
+  [ -z "$(find .beckwell.lock -prune -mmin +1 2>/dev/null)" ] || rmdir .beckwell.lock 2>/dev/null
+  i=$((i + 1)); [ "$i" -le 50 ] || fail "$here is in use"
   sleep 0.2
 done
-lock="$d/.beckwell.lock"
-[ "$(cksum < "$d/beckwell.json")" = "$sum" ] || fail "beckwell: changed"
+lock="$here/.beckwell.lock"
+{ [ ! -L beckwell.json ] && [ "$(cksum < beckwell.json)" = "$sum" ]; } || fail "beckwell: changed"
 while [ $# -gt 0 ]; do
-  case $1 in
-    */*) mkdir "$d/${1%/*}" 2>/dev/null; { [ -d "$d/${1%/*}" ] && [ ! -L "$d/${1%/*}" ]; } || fail "$d/${1%/*} is not a directory" ;;
-  esac
-  put "$d/$1" "$2"; shift 2
+  case $1 in */*) mkdir "${1%/*}" 2>/dev/null ;; esac
+  put "$1" "$2"; shift 2
 done
 echo saved
 "#;
@@ -159,9 +173,9 @@ printf '\n%s end\n' "$m"
 
 // index folder, machine, file name, size. The folder above the index is not created (see Index::write)
 const INDEX_WRITE_SCRIPT: &str = r#"for i in "$1" "$1/$2"; do [ -d "$i" ] || mkdir "$i" || fail "Failed to create $i on the target"; done
-[ ! -L "$1/$2" ] || fail "$1/$2 is not a directory"
-receive "$1/$2" "$4"
-put "$1/$2/$3" "$4"
+enter "$1" "$2"
+receive "$4"
+put "$3" "$4"
 "#;
 
 // root, project, cwd as given (may be empty). Prints cwd, the git working tree, and the project folder, all real
@@ -627,6 +641,7 @@ mod tests {
         assert!(std::fs::read_to_string(root.join(&info.project).join(SUMMARY_FILE)).unwrap().ends_with("日本語 $(touch x)\n\nwith 'quotes' and \\n\n"));
         assert_eq!(std::fs::read_to_string(root.join("CLAUDE.md")).unwrap(), ROOT_CLAUDE_MD);
         assert!(hidden(&root.join(&info.project)).is_empty());
+        assert_eq!(std::fs::read_dir(server.home.join(".beckwell/staging")).unwrap().count(), 0);
         let found = server.remote.search("日本語 login").unwrap();
         assert_eq!(found.matches[0].project, info.project);
         assert_eq!(found.matches.len(), 2);
@@ -751,6 +766,30 @@ mod tests {
             assert!(server.remote.read_file(&path).is_err(), "{path}");
         }
         assert!(!server.remote.list_files(&info.project).unwrap().iter().any(|e| e.name == "subagents" || e.name == SUMMARY_FILE));
+    }
+
+    // An agent that may write only in the projects folder, while a script is writing there
+    #[test]
+    fn a_folder_exchanged_during_a_write_does_not_lead_the_write_elsewhere() {
+        let server = server("exchange", "");
+        let project = server.remote.create("x", "X", None, NOW).unwrap().project;
+        let id = server.remote.add_subagent(&project, subagent(), NOW).unwrap().id;
+        let directory = server.home.join("beckwell-projects").join(&project);
+        let outside = server.home.join("outside");
+        std::fs::create_dir(&outside).unwrap();
+        // The lock keeps the script waiting after it has gone into the folder
+        std::fs::create_dir(directory.join(".beckwell.lock")).unwrap();
+        std::thread::scope(|scope| {
+            let write = scope.spawn(|| server.remote.save_report(&project, id, report("a", "k"), NOW));
+            std::thread::sleep(Duration::from_millis(900));
+            assert!(!std::fs::read_dir(&directory).unwrap().flatten().any(|e| e.file_name().to_string_lossy().starts_with(".beckwell-")));
+            std::os::unix::fs::symlink(&outside, directory.join(SUBAGENTS_DIR)).unwrap();
+            std::fs::rename(&directory, server.home.join("moved")).unwrap();
+            std::os::unix::fs::symlink(&outside, &directory).unwrap();
+            std::fs::remove_dir(server.home.join("moved/.beckwell.lock")).unwrap();
+            assert!(write.join().unwrap().is_err());
+        });
+        assert_eq!(std::fs::read_dir(&outside).unwrap().count(), 0);
     }
 
     #[test]
