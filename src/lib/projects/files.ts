@@ -1,4 +1,4 @@
-// What the file explorer of a project tab shows for a file
+// What the file explorer of a tab shows for a file
 
 /** One entry of a folder (Rust's projects::FileEntry). modified is in seconds */
 export type FileEntry = { name: string; directory: boolean; size: number; modified: number | null };
@@ -72,8 +72,14 @@ export function joinPath(folder: string, name: string): string {
   return folder === '' ? name : `${folder}/${name}`;
 }
 
-/** The folders above a path, from the projects folder down, to go back to */
-export function breadcrumbs(folder: string): { name: string; path: string }[] {
+/** The name of the folder an explorer starts at. null: the projects folder */
+export function rootName(base: string | null): string {
+  if (base === null) return 'Projects';
+  return base.split(/[/\\]/).filter(Boolean).at(-1) ?? (base || 'Files');
+}
+
+/** The folders above a path, from the one the explorer starts at down, to go back to */
+export function breadcrumbs(folder: string, root: string): { name: string; path: string }[] {
   const parts = folder === '' ? [] : folder.split('/');
-  return [{ name: 'Projects', path: '' }, ...parts.map((name, i) => ({ name, path: parts.slice(0, i + 1).join('/') }))];
+  return [{ name: root, path: '' }, ...parts.map((name, i) => ({ name, path: parts.slice(0, i + 1).join('/') }))];
 }

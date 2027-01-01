@@ -3,7 +3,7 @@ import { flushSync, mount, unmount } from 'svelte';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import FileExplorer from './FileExplorer.svelte';
 import FilePreview from './FilePreview.svelte';
-import { breadcrumbs, decodeText, editable, fileText, previewKind } from './files';
+import { breadcrumbs, decodeText, editable, fileText, previewKind, rootName } from './files';
 
 const disk = vi.hoisted(() => ({ folders: {} as Record<string, string[]>, files: {} as Record<string, string>, opened: [] as unknown[], written: [] as any[], writeError: null as string | null, writing: null as Promise<void> | null, reading: null as Promise<void> | null }));
 
@@ -60,7 +60,7 @@ const shows = (text: string) => vi.waitFor(() => (flushSync(), expect(target.tex
 
 function open(props: Record<string, unknown> = {}) {
   const calls = { onOpen: vi.fn(), onInsert: vi.fn((_: () => Promise<string>) => {}), onType: vi.fn((): string | void => {}) };
-  component = mount(FileExplorer, { target, props: { target: 'local', project: P, revision: 0, ...calls, ...props } as never });
+  component = mount(FileExplorer, { target, props: { target: 'local', base: null, project: P, revision: 0, ...calls, ...props } as never });
   return calls;
 }
 
@@ -105,7 +105,7 @@ describe('FileExplorer.svelte', () => {
     expect(onType).toHaveBeenCalledWith(`/projects/${P}/PROJECT.md`);
     rightClick('PROJECT.md');
     press('Reveal in');
-    expect(disk.opened).toEqual([{ target: 'local', path: `${P}/PROJECT.md`, reveal: true }]);
+    expect(disk.opened).toEqual([{ target: 'local', folder: null, path: `${P}/PROJECT.md`, reveal: true }]);
   });
 
   it('cannot open a folder in a pane, nor reveal a file of another machine', async () => {
@@ -132,7 +132,7 @@ describe('FileExplorer.svelte', () => {
 describe('FilePreview.svelte', () => {
   type Preview = { isDirty: () => boolean; leave: (then: () => void) => void; refresh: () => void };
   function show(name: string, on = 'local'): Preview {
-    component = mount(FilePreview, { target, props: { target: on, path: `${P}/${name}` } });
+    component = mount(FilePreview, { target, props: { target: on, base: null, path: `${P}/${name}` } });
     return component as Preview;
   }
   const buttons = () => [...target.querySelectorAll('button')].map((b) => b.textContent!.trim());
@@ -165,7 +165,7 @@ describe('FilePreview.svelte', () => {
     show('a.docx');
     await shows('no preview');
     press('Open');
-    expect(disk.opened).toEqual([{ target: 'local', path: `${P}/a.docx`, reveal: false }]);
+    expect(disk.opened).toEqual([{ target: 'local', folder: null, path: `${P}/a.docx`, reveal: false }]);
   });
 
   it('cannot open a file of another machine in an app here', async () => {
@@ -184,7 +184,7 @@ describe('FilePreview.svelte', () => {
     expect(preview()?.querySelector('h1')?.textContent).toBe('New');
     press('Save');
     await vi.waitFor(() => (flushSync(), expect(it.isDirty()).toBe(false)));
-    expect(disk.written).toEqual([{ target: 'local', path: `${P}/PROJECT.md`, text: '\ufeff# New\r\ny', original: '\ufeff# Title\r\nx' }]);
+    expect(disk.written).toEqual([{ target: 'local', folder: null, path: `${P}/PROJECT.md`, text: '\ufeff# New\r\ny', original: '\ufeff# Title\r\nx' }]);
   });
 
   it('keeps the edits when saving is refused, and while the file changes', async () => {
@@ -295,6 +295,10 @@ describe('files', () => {
   });
 
   it('lists the folders above a path', () => {
-    expect(breadcrumbs('p/a').map((c) => c.path)).toEqual(['', 'p', 'p/a']);
+    expect(breadcrumbs('p/a', 'work')).toEqual([{ name: 'work', path: '' }, { name: 'p', path: 'p' }, { name: 'a', path: 'p/a' }]);
+  });
+
+  it('names the folder an explorer starts at', () => {
+    expect([null, '/home/me/work/', 'C:\\Users\\me', '~', '/', ''].map(rootName)).toEqual(['Projects', 'work', 'me', '~', '/', 'Files']);
   });
 });

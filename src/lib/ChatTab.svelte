@@ -714,11 +714,13 @@
     }
   }
 
-  // For the tool panes (the files are of the projects: project tabs and their sub-agents)
+  // For the tool panes
   let currentProject = $state<string | null>(untrack(() => subagent?.project) ?? null);
   let filesRevision = $state(0);
   $effect(() => {
-    const context: ToolContext = { cwd: processCwd || reportedCwd || null, settled: launchedOnce && !starting, project: currentProject, filesRevision, backgroundTasks };
+    // A persistent session stays where it was started, whatever the cwd field had when this tab connected to it
+    const cwd = persistent ? reportedCwd || processCwd : processCwd || reportedCwd;
+    const context: ToolContext = { cwd: cwd || null, settled: launchedOnce && !starting, project: currentProject, filesRevision, backgroundTasks };
     untrack(() => onToolContext?.(context));
   });
 

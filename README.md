@@ -225,13 +225,14 @@ The row of buttons above a tab shows and hides its tool panes. They are placed a
 
 | Pane | What it shows | In |
 |---|---|---|
-| Files | The files of the project | Project tabs and their sub-agents |
-| Preview | The chosen file. Markdown can be edited | Project tabs and their sub-agents |
+| Files | The files of the project. In any other chat, those of the folder the agent works in, with its subfolders | Chat tabs |
+| Preview | The chosen file. Markdown can be edited | Chat tabs |
 | Terminal | A shell in the tab's directory (see "Terminal pane") | Chat and terminal tabs |
 | Sub-agents | The sub-agents and their state. Click one to go to its tab | Project tabs |
 | Background processes | The background tasks Claude Code is running | Chat tabs |
 
 - A narrow window shows only the chat. In a wider one panes open by themselves: the terminal from 1000px, the preview from 1200px once a file was chosen, the files from 1400px, and the two lists from 1400px while they have something to show. Change the widths in **Settings…** or with `toolPanes` (0: never). In a terminal tab nothing opens by itself
+- **Files** works the same in every chat tab, also on SSH and Kubernetes targets (see "Project tabs" for the previews and the menu). In a chat that is not a project it starts at the folder the agent was started in and does not go above it. Symlinks are not listed
 - Once you press a button, that pane stays as you chose in that tab, whatever the width. The choice is restored with the tab
 - Drag a bar between panes to change their sizes. Drag the header of a pane to move it: near the left or right edge of another pane to put it beside that one, or to its upper or lower half to stack them (up to 3). Esc cancels either. All tabs share one layout, and it is remembered
 

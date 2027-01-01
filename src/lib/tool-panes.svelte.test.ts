@@ -9,6 +9,7 @@ const ipc = vi.hoisted(() => ({
   listeners: new Map<string, Set<(event: { payload: unknown }) => void>>(),
   calls: [] as { cmd: string; args: any }[],
   typed: [] as string[],
+  tab: null as unknown,
   toolPanes: {} as Record<string, number>,
   targets: [] as unknown[],
   projects: [] as unknown[],
@@ -25,12 +26,13 @@ vi.mock('@tauri-apps/api/core', () => ({
       case 'get_targets':
         return { targets: ipc.targets, error: null };
       case 'get_startup_settings':
-        return { tab: null, restoreTabs: false, toolPanes: ipc.toolPanes };
+        return { tab: ipc.tab, restoreTabs: false, toolPanes: ipc.toolPanes };
       case 'projects_prepare':
         return '/projects';
       case 'agent_start':
-        return { cwd: args.cwd };
+        return { cwd: args.cwd || '/home/me/work' };
       case 'project_files':
+        if (args.folder && args.path === '') return [{ name: 'src', directory: true, size: 0, modified: 1 }, { name: 'README.md', directory: false, size: 1, modified: 1 }];
         return [{ name: 'PROJECT.md', directory: false, size: 1, modified: 1 }, { name: 'b.md', directory: false, size: 1, modified: 1 }];
       case 'project_file_read':
         return new TextEncoder().encode('# Title').buffer;
@@ -100,6 +102,7 @@ beforeEach(() => {
   ipc.calls = [];
   ipc.typed = [];
   ipc.targets = [];
+  ipc.tab = null;
   ipc.projects = [];
   ipc.toolPanes = { terminalMinWidth: 1000, previewMinWidth: 1200, filesMinWidth: 1400, listsMinWidth: 1400 };
   HTMLElement.prototype.scrollTo = () => {};
@@ -233,12 +236,32 @@ describe('tool panes', () => {
     expect(find('[data-annotate="pane-drop"]')).toBeNull();
   });
 
+  it('shows the files of the folder the agent works in, in a chat that is not a project', async () => {
+    ipc.tab = { target: 'local', mode: 'chat', agent: 'claude', project: false };
+    await open(900);
+    press('files');
+    await eventually(() => expect(button('src/')).toBeTruthy());
+    expect(of('project_files').at(-1)).toEqual({ target: 'local', folder: '/home/me/work', path: '' });
+    button('README.md').click();
+    await vi.waitFor(() => expect(of('open_preview_window')).toEqual([{ target: 'local', folder: '/home/me/work', path: 'README.md' }]));
+
+    button('src/').click();
+    await eventually(() => expect(button('b.md')).toBeTruthy());
+    expect(of('project_files').at(-1)).toMatchObject({ path: 'src' });
+    resizeTo(1200);
+    button('b.md').click();
+    await eventually(() => expect(pane('preview')?.querySelector('h1')?.textContent).toBe('Title'));
+    expect(of('project_file_read').at(-1)).toEqual({ target: 'local', folder: '/home/me/work', path: 'src/b.md' });
+    button('work', pane('files')!).click();
+    await eventually(() => expect(button('src/')).toBeTruthy());
+  });
+
   it('opens a file in a window of its own when this one is narrow, and in a pane when it is wide', async () => {
     await open(900);
     press('files');
     await eventually(() => expect(button('PROJECT.md')).toBeTruthy());
     button('PROJECT.md').click();
-    await vi.waitFor(() => expect(of('open_preview_window')).toEqual([{ target: 'local', path: 'PROJECT.md' }]));
+    await vi.waitFor(() => expect(of('open_preview_window')).toEqual([{ target: 'local', folder: null, path: 'PROJECT.md' }]));
     expect(shown()).toEqual(['files']);
 
     resizeTo(1200);

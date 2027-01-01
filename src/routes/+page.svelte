@@ -81,7 +81,7 @@
   // agentState is the state of the chat tab's agent (the tab bar indicator and color). Not saved
   // resume / notes are, for a chat tab moved over from another target, the ID of the session to continue and the notes shown first
   // side is the shell of the tab's terminal pane (shellId is the start_shell ID). It goes on while the pane is hidden. focus: take the focus when it starts.
-  // sideCwd is where a reopened tab's shell was; panes are the tool panes the user opened or closed in this tab; file is the one in its preview pane
+  // sideCwd is where a reopened tab's shell was; panes are the tool panes the user opened or closed in this tab; file is the one in its preview pane, below the folder base
   type SideInfo = { shellId: number; generation: number; cwd: string | null; focus: boolean };
   // autoTitle / summary are the tab name and summary set by the LLM (tabSummary in config.yaml; tab-summary.ts). If there is a name, it is shown instead of title.
   // userTitle is the name the user gave by double-clicking the tab (CYBERNEURA-DEV-1512). It takes priority over autoTitle and is never rewritten automatically.
@@ -90,7 +90,7 @@
   // attach is the ID of the persistent session a reopened chat tab connects to first. terminalAgent is what the terminal tab started (used when reopening)
   // submitMessage is text sent automatically after opening (--submit). Not written to tabs.json, so it is not sent twice when reopened
   // fromTop shows the resumed conversation from the beginning (--from-top). Not written to tabs.json either: a reopened tab opens at the last message
-  type TabInfo = { id: number; title: string; kind: TabKind; target: string; agent: ChatAgent; presetMessage?: string; submitMessage?: string; cwd?: string; agentState?: AgentState; resume?: string; attach?: string; notes?: TransferNote[]; model?: string; persistent?: boolean; askPermissions?: boolean; project?: boolean; subagent?: SubagentInfo; fromTop?: boolean; side?: SideInfo; sideCwd?: string | null; panes?: PaneToggles; file?: string; autoTitle?: string; userTitle?: string; summary?: string; userSummary?: string; terminalAgent?: Agent; draftId?: string; group?: number };
+  type TabInfo = { id: number; title: string; kind: TabKind; target: string; agent: ChatAgent; presetMessage?: string; submitMessage?: string; cwd?: string; agentState?: AgentState; resume?: string; attach?: string; notes?: TransferNote[]; model?: string; persistent?: boolean; askPermissions?: boolean; project?: boolean; subagent?: SubagentInfo; fromTop?: boolean; side?: SideInfo; sideCwd?: string | null; panes?: PaneToggles; file?: { base: string | null; path: string }; autoTitle?: string; userTitle?: string; summary?: string; userSummary?: string; terminalAgent?: Agent; draftId?: string; group?: number };
   // A tab the command line asked to open (Rust's cli::TabRequest)
   type CliTabRequest = TabSpec & { message: string | null; submit: boolean; cwd: string | null; resume: string | null; ask_permissions: boolean; from_top: boolean; title: string | null; summary: string | null };
   // startPromise: sending close_shell before start_shell finishes registering does nothing and leaves an orphan PTY, so closing waits for it
@@ -186,8 +186,14 @@
   function toolsOf(tab: TabInfo): ToolPaneId[] {
     if (tab.kind === 'launcher') return [];
     if (tab.kind === 'terminal') return ['terminal'];
-    if (tab.project) return ['files', 'preview', 'terminal', 'subagents', 'background'];
-    return tab.subagent ? ['files', 'preview', 'terminal', 'background'] : ['terminal', 'background'];
+    return tab.project ? ['files', 'preview', 'terminal', 'subagents', 'background'] : ['files', 'preview', 'terminal', 'background'];
+  }
+
+  /** The folder the files pane of a tab shows: null for the projects folder, undefined while it is not known */
+  function filesBase(tab: TabInfo): string | null | undefined {
+    if (tab.project || tab.subagent) return null;
+    const context = toolContexts[tab.id];
+    return context?.cwd ?? (context?.settled ? '' : undefined);
   }
 
   const subagentsOf = (tab: TabInfo) => (tab.project ? tabs.filter((t) => t.subagent && t.subagent.parent === tab.draftId).map(tabLink) : []);
@@ -282,19 +288,20 @@
   }
 
   /** Shows a file: in the preview pane, or in a window of its own when this one is too narrow for the pane */
-  async function openFile(tab: TabInfo, path: string, where: 'auto' | 'pane' | 'window') {
+  async function openFile(tab: TabInfo, base: string | null, path: string, where: 'auto' | 'pane' | 'window') {
     const wide = toolPaneWidths.previewMinWidth > 0 && windowWidth >= toolPaneWidths.previewMinWidth;
     if (where === 'window' || (where === 'auto' && !wide && tab.panes?.preview !== true)) {
-      await invoke('open_preview_window', { target: tab.target, path });
+      await invoke('open_preview_window', { target: tab.target, folder: base, path });
       return;
     }
     const preview = previews[tab.id];
     // Before asking whether the pane is open: with a file it can be open because of the width, and then it stays that way
-    tab.file ??= path;
+    const file = { base, path };
+    tab.file ??= file;
     if (!toolOpen(tab, 'preview')) setTool(tab, 'preview', true);
-    if (tab.file === path) preview?.refresh();
-    else if (preview) preview.leave(() => (tab.file = path));
-    else tab.file = path;
+    if (tab.file.base === base && tab.file.path === path) preview?.refresh();
+    else if (preview) preview.leave(() => (tab.file = file));
+    else tab.file = file;
   }
 
   /** Types a path at the prompt of the terminal pane. Returns why it could not */
@@ -2022,7 +2029,7 @@
             {id}
             box={toolBox(tab, id)}
             visible={front && open}
-            detail={id === 'preview' ? tab.file : id === 'terminal' ? terminalDetail(tab) : ''}
+            detail={id === 'preview' ? tab.file?.path : id === 'terminal' ? terminalDetail(tab) : ''}
             closeLabel={id === 'terminal' ? 'Close the terminal' : undefined}
             onClose={() => closeTool(tab, id)}
             onDragStart={(event) => startPaneDrag(event, id)}
@@ -2039,17 +2046,25 @@
                 onClose={() => closeSide(tab)}
               />
             {:else if id === 'files'}
-              <FileExplorer
-                target={tab.target}
-                project={context?.project ?? tab.subagent?.project ?? null}
-                revision={context?.filesRevision ?? 0}
-                selected={tab.file}
-                onOpen={(path, where) => openFile(tab, path, where)}
-                onInsert={(path) => chatTabs[tab.id]?.insertPath(path)}
-                onType={(path) => typePath(tab, path)}
-              />
+              {@const base = filesBase(tab)}
+              {#if base === undefined}
+                <div class="px-3 py-2 text-[#888]">The files are shown once the agent has started</div>
+              {:else}
+                {#key base}
+                  <FileExplorer
+                    target={tab.target}
+                    {base}
+                    project={context?.project ?? tab.subagent?.project ?? null}
+                    revision={context?.filesRevision ?? 0}
+                    selected={tab.file?.base === base ? tab.file?.path : undefined}
+                    onOpen={(path, where) => openFile(tab, base, path, where)}
+                    onInsert={(path) => chatTabs[tab.id]?.insertPath(path)}
+                    onType={(path) => typePath(tab, path)}
+                  />
+                {/key}
+              {/if}
             {:else if id === 'preview' && tab.file}
-              <FilePreview bind:this={previews[tab.id]} target={tab.target} path={tab.file} revision={context?.filesRevision ?? 0} />
+              <FilePreview bind:this={previews[tab.id]} target={tab.target} base={tab.file.base} path={tab.file.path} revision={context?.filesRevision ?? 0} />
             {:else if id === 'preview'}
               <div class="px-3 py-2 text-[#888]">Choose a file in the Files pane</div>
             {:else if id === 'subagents'}
