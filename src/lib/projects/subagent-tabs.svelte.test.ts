@@ -291,4 +291,29 @@ describe('sub-agents through the page', () => {
     expect(target.querySelector('[data-annotate="subagent-badge"]')).not.toBeNull();
     expect(users(1)).toEqual([]);
   });
+
+  const tabNames = () => [...target.querySelectorAll('[data-tab-id]')].map((tab) => tab.querySelector('.truncate')?.textContent);
+  const nested = (title: string) => [...target.querySelectorAll('.tab-family-child')].some((tab) => tab.textContent?.includes(title));
+
+  it('opens right after the main tab, before the tabs that follow', async () => {
+    await openPage([{ ...mainTab, userTitle: 'Main' }, { kind: 'chat', target: 'local', agent: 'claude', draftId: 'd-other', userTitle: 'Other' }]);
+    callTool('start_subagent', { project: '20261231-x', agent: 'claude', title: 'Fix it', prompt: 'Fix the bug', cwd: '/repo' });
+    await vi.waitFor(() => expect(starts()).toHaveLength(3));
+
+    expect(tabNames()).toEqual(['Main', 'Fix it', 'Other']);
+    expect(nested('Fix it')).toBe(true);
+  });
+
+  it('reopens scattered sub-agents after their main tab, and shows one as an ordinary tab once the main tab is closed', async () => {
+    const sub = { kind: 'chat', target: 'local', agent: 'claude', cwd: '/repo', draftId: 'd-sub', userTitle: 'Fix it', subagent: { ...subInfo, running: false } };
+    await openPage([{ ...mainTab, userTitle: 'Main' }, { kind: 'chat', target: 'local', agent: 'claude', draftId: 'd-other', userTitle: 'Other' }, sub]);
+
+    expect(tabNames()).toEqual(['Main', 'Fix it', 'Other']);
+    expect(nested('Fix it')).toBe(true);
+
+    target.querySelector<HTMLElement>('[data-tab-id] [aria-label="Close tab"]')!.click();
+    flushSync();
+    expect(tabNames()).toEqual(['Fix it', 'Other']);
+    expect(target.querySelector('.tab-family')).toBeNull();
+  });
 });

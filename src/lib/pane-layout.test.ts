@@ -96,11 +96,23 @@ describe('groups', () => {
     const start = entries([1, 2], [3, 4]);
 
     // Act
-    const moved = moveInGroups(start, 1, 3, false, 2)!;
+    const moved = moveInGroups(start, [1], 3, false, 2)!;
 
     // Assert
     expect(ids(groupsOf(moved))).toEqual([[2], [3, 1], [4]]);
     expect(groupsOf(moved).map((group) => group.key)).toEqual([0, 1, 2]);
+  });
+
+  it('moves several tabs next to each other and splits a large overflow into groups of the pane count', () => {
+    // Arrange
+    const start = entries([1, 2], [3, 4], [5, 6]);
+
+    // Act
+    const moved = moveInGroups(start, [1, 4, 5], 2, false, 2)!;
+
+    // Assert
+    expect(ids(groupsOf(moved))).toEqual([[2, 1], [4, 5], [3], [6]]);
+    expect(groupsOf(moved).map((group) => group.key)).toEqual([0, 3, 1, 2]);
   });
 
   it('removes a group emptied by the move and keeps the other keys', () => {
@@ -108,7 +120,7 @@ describe('groups', () => {
     const start = entries([1], [2, 3], [4]);
 
     // Act
-    const moved = moveInGroups(start, 1, 4, true, 2)!;
+    const moved = moveInGroups(start, [1], 4, true, 2)!;
 
     // Assert
     expect(groupsOf(moved)).toEqual([
@@ -119,7 +131,7 @@ describe('groups', () => {
 
   it('reorders within a single pane (one tab per group) like a plain list', () => {
     // Act
-    const moved = moveInGroups(regroup([1, 2, 3], 1), 3, 1, true, 1)!;
+    const moved = moveInGroups(regroup([1, 2, 3], 1), [3], 1, true, 1)!;
 
     // Assert
     expect(moved.map((entry) => entry.id)).toEqual([3, 1, 2]);
@@ -131,9 +143,9 @@ describe('groups', () => {
     const start = entries([1, 2], [3]);
 
     // Act / Assert
-    expect(moveInGroups(start, 1, 1, true, 2)).toBeNull();
-    expect(moveInGroups(start, 1, 2, true, 2)).toBeNull();
-    expect(moveInGroups(start, 9, 2, true, 2)).toBeNull();
+    expect(moveInGroups(start, [1], 1, true, 2)).toBeNull();
+    expect(moveInGroups(start, [1], 2, true, 2)).toBeNull();
+    expect(moveInGroups(start, [9], 2, true, 2)).toBeNull();
   });
 
   it('puts the visible group in reading order and drops tabs beyond the panes', () => {

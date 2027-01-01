@@ -9,6 +9,10 @@ const SCROLL_STEP = 8;
 export type TabDragOptions = {
   /** The tabs are laid out from top to bottom (the tab bar is on the left) */
   vertical?: boolean;
+  /** The tabs that move together with source, source included (only source when not given) */
+  movesWith?: (sourceId: number) => number[];
+  /** Where a tab released there really goes. null: it cannot go there. The insertion line is drawn at the returned place */
+  placeFor?: (sourceId: number, targetId: number, before: boolean) => { id: number; before: boolean } | null;
   /** On release. Move source before (before) or after target */
   onMove: (sourceId: number, targetId: number, before: boolean) => void;
   /** When a drag starts after crossing the threshold */
@@ -34,7 +38,25 @@ export function tabDrag(bar: HTMLElement, initial: TabDragOptions): ActionReturn
     if (target) target.item.dataset.tabDrop = target.before ? 'before' : 'after';
   }
 
-  function targetAt(x: number, y: number): DropTarget | undefined {
+  const idOf = (item: HTMLElement) => Number(item.dataset.tabId);
+
+  function targetAt(x: number, y: number, source: HTMLElement): DropTarget | undefined {
+    const hit = itemAt(x, y);
+    if (!hit || !options.placeFor) return hit;
+    const place = options.placeFor(idOf(source), idOf(hit.item), hit.before);
+    const item = place && bar.querySelector<HTMLElement>(`[data-tab-id="${place.id}"]`);
+    return item ? { item, before: place.before } : undefined;
+  }
+
+  function markDragged(source?: HTMLElement) {
+    const ids = source && (options.movesWith?.(idOf(source)) ?? [idOf(source)]);
+    for (const item of bar.querySelectorAll<HTMLElement>('[data-tab-id]')) {
+      if (ids?.includes(idOf(item))) item.dataset.tabDragging = '';
+      else delete item.dataset.tabDragging;
+    }
+  }
+
+  function itemAt(x: number, y: number): DropTarget | undefined {
     const rect = bar.getBoundingClientRect();
     if (x < rect.left || x >= rect.right || y < rect.top || y >= rect.bottom) return undefined;
     const items = Array.from(bar.querySelectorAll<HTMLElement>('[data-tab-id]'));
@@ -49,9 +71,11 @@ export function tabDrag(bar: HTMLElement, initial: TabDragOptions): ActionReturn
   }
 
   function updateTarget(x: number, y: number) {
-    markTarget(targetAt(x, y));
+    if (!drag) return;
+    markTarget(targetAt(x, y, drag.item));
     cancelAnimationFrame(scrollFrame);
-    if (!target) return;
+    // Scrolls also over a tab it cannot go to, because its own place can be further on
+    if (!itemAt(x, y)) return;
     const rect = bar.getBoundingClientRect();
     const [at, start, end] = options.vertical ? [y, rect.top, rect.bottom] : [x, rect.left, rect.right];
     const scroll = options.vertical ? 'scrollTop' : 'scrollLeft';
@@ -68,7 +92,7 @@ export function tabDrag(bar: HTMLElement, initial: TabDragOptions): ActionReturn
   function finish() {
     const previous = drag;
     drag = undefined;
-    if (previous) delete previous.item.dataset.tabDragging;
+    if (previous?.started) markDragged();
     markTarget();
     cancelAnimationFrame(scrollFrame);
     if (previous && bar.hasPointerCapture(previous.pointerId)) bar.releasePointerCapture(previous.pointerId);
@@ -95,7 +119,7 @@ export function tabDrag(bar: HTMLElement, initial: TabDragOptions): ActionReturn
       if (Math.hypot(event.clientX - drag.x, event.clientY - drag.y) < DRAG_THRESHOLD) return;
       drag.started = true;
       bar.setPointerCapture(event.pointerId);
-      drag.item.dataset.tabDragging = '';
+      markDragged(drag.item);
       options.onStart?.();
     }
     updateTarget(event.clientX, event.clientY);
@@ -105,9 +129,9 @@ export function tabDrag(bar: HTMLElement, initial: TabDragOptions): ActionReturn
     if (!drag || event.pointerId !== drag.pointerId) return;
     const source = drag.item;
     // Decide the insertion point again from the release position (tabs may have been added or removed after the last pointermove)
-    const drop = drag.started && !drag.cancelled ? targetAt(event.clientX, event.clientY) : undefined;
+    const drop = drag.started && !drag.cancelled ? targetAt(event.clientX, event.clientY, source) : undefined;
     finish();
-    if (drop) options.onMove(Number(source.dataset.tabId), Number(drop.item.dataset.tabId), drop.before);
+    if (drop) options.onMove(idOf(source), idOf(drop.item), drop.before);
   }
 
   function onLostCapture(event: PointerEvent) {
@@ -126,7 +150,7 @@ export function tabDrag(bar: HTMLElement, initial: TabDragOptions): ActionReturn
     event.stopPropagation();
     if (drag.cancelled) return;
     drag.cancelled = true;
-    delete drag.item.dataset.tabDragging;
+    markDragged();
     markTarget();
     cancelAnimationFrame(scrollFrame);
   }
