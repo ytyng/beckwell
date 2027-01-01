@@ -5,7 +5,7 @@ import type { SavedSessionSummaries } from './session-summaries';
 // byId means it matched by session ID rather than by title (the list highlights the ID to show why it stayed regardless of the title)
 export type SessionMatch = { session: SessionSummary; byId: boolean };
 
-const UUID = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/;
+export const UUID = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/;
 
 // Ignore full-width vs half-width and upper vs lower case
 function fold(text: string): string {

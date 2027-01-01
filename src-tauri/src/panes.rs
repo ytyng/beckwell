@@ -1,5 +1,5 @@
 //! Split pane settings (`panes` in config.yaml). Each time the window's tab area goes past a value,
-//! one more column / row is added. Validated on load, so the same rules apply when the Settings
+//! one more column / row is added (never by default). Validated on load, so the same rules apply when the Settings
 //! screen validates a save (`validate_config_doc`). The rules match `parseBreakpoints` in the
 //! frontend's `settings-form.ts`.
 
@@ -8,20 +8,11 @@ use serde::{Deserialize, Serialize};
 /// How many values each direction takes (up to 4 columns / 4 rows)
 pub const MAX_BREAKPOINTS: usize = 3;
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", try_from = "RawPanes")]
 pub struct PanesConfig {
     pub column_breakpoints: Vec<u32>,
     pub row_breakpoints: Vec<u32>,
-}
-
-impl Default for PanesConfig {
-    fn default() -> Self {
-        Self {
-            column_breakpoints: vec![1100],
-            row_breakpoints: Vec::new(),
-        }
-    }
 }
 
 #[derive(Deserialize)]

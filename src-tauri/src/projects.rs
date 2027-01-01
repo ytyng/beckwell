@@ -429,7 +429,7 @@ fn project_dirs(root: &Path) -> Result<Vec<(String, PathBuf)>, String> {
 }
 
 // FNV-1a. It only detects edits, and unlike std's hasher the value is the same in every build
-fn content_hash(text: &str) -> String {
+pub fn content_hash(text: &str) -> String {
     let hash = text.bytes().fold(0xcbf2_9ce4_8422_2325u64, |hash, byte| (hash ^ u64::from(byte)).wrapping_mul(0x0100_0000_01b3));
     format!("{hash:016x}")
 }
@@ -511,7 +511,6 @@ fn read_plain(path: &Path) -> std::io::Result<String> {
 }
 
 fn read_plain_bytes(path: &Path, max: u64) -> std::io::Result<Vec<u8>> {
-    use std::io::Read;
     let mut options = std::fs::OpenOptions::new();
     options.read(true);
     #[cfg(unix)]
@@ -523,7 +522,11 @@ fn read_plain_bytes(path: &Path, max: u64) -> std::io::Result<Vec<u8>> {
     if std::fs::symlink_metadata(path)?.is_symlink() {
         return Err(std::io::Error::other("it is a symbolic link"));
     }
-    let file = options.open(path)?;
+    read_regular(options.open(path)?, max)
+}
+
+fn read_regular(file: std::fs::File, max: u64) -> std::io::Result<Vec<u8>> {
+    use std::io::Read;
     if !file.metadata()?.is_file() {
         return Err(std::io::Error::other("it is not a regular file"));
     }
@@ -1114,6 +1117,176 @@ pub async fn project_file_open(target: Option<String>, path: String, reveal: boo
     on_target(target, open, |_| Err("Files on a target cannot be opened in an app here".into())).await
 }
 
+// Writes back the text of a Markdown file edited in the preview. original is what the edit started from: an agent may
+// have changed the file since, and its work must not be lost
+fn write_file(root: &Path, path: &str, text: &str, original: &str) -> Result<(), String> {
+    check_edit(path, text)?;
+    let _lock = WRITE_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+    let relative = path;
+    let path = explorer_path(root, relative)?;
+    #[cfg(unix)]
+    let saved = below::replace(root, &relative.split('/').collect::<Vec<_>>(), text, original);
+    #[cfg(not(unix))]
+    let saved = {
+        let folders = relative.rsplit_once('/').map_or("", |(folders, _)| folders);
+        let _held = hold(root, folders.split('/')).map_err(|e| describe("save", &path, e))?;
+        match read_plain_bytes(&path, PREVIEW_MAX_BYTES) {
+            Ok(current) if current == original.as_bytes() => return write_file_atomically(&path, text),
+            other => other.map(|_| false),
+        }
+    };
+    match saved {
+        Ok(true) => Ok(()),
+        Ok(false) => Err(EDIT_CONFLICT.into()),
+        Err(e) => Err(describe("save", &path, e)),
+    }
+}
+
+// Opens the folders on the way, so that none of them can be renamed or deleted (and so not swapped for a link) until the
+// returned handles are closed: they do not share deleting. That sharing is checked only for handles that can read the folder
+#[cfg(windows)]
+fn hold<'a>(root: &Path, folders: impl Iterator<Item = &'a str>) -> std::io::Result<Vec<std::fs::File>> {
+    use std::os::windows::fs::OpenOptionsExt;
+    const FILE_LIST_DIRECTORY: u32 = 1;
+    const FILE_SHARE_READ_WRITE: u32 = 3;
+    const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
+    const FILE_FLAG_BACKUP_SEMANTICS: u32 = 0x0200_0000;
+    let mut current = root.to_path_buf();
+    let mut held = Vec::new();
+    for folder in folders {
+        current.push(folder);
+        let handle = std::fs::OpenOptions::new()
+            .access_mode(FILE_LIST_DIRECTORY)
+            .share_mode(FILE_SHARE_READ_WRITE)
+            .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS)
+            .open(&current)?;
+        // false for a link
+        if !handle.metadata()?.is_dir() {
+            return Err(std::io::Error::other(format!("{} is not a directory", current.display())));
+        }
+        held.push(handle);
+    }
+    Ok(held)
+}
+
+// Replaces a file below the projects folder through open folders instead of paths: an agent can swap a folder for a
+// symlink at any moment, also between a check of the path and the write
+#[cfg(unix)]
+mod below {
+    use std::ffi::CString;
+    use std::fs::File;
+    use std::io::{Error, Result, Write};
+    use std::os::fd::{AsRawFd, FromRawFd};
+    use std::os::unix::fs::PermissionsExt;
+    use std::path::Path;
+
+    fn name(part: &str) -> Result<CString> {
+        CString::new(part).map_err(|_| Error::other("the path has a null character"))
+    }
+
+    fn open(folder: &File, part: &str, flags: libc::c_int) -> Result<File> {
+        let fd = unsafe { libc::openat(folder.as_raw_fd(), name(part)?.as_ptr(), flags | libc::O_NOFOLLOW | libc::O_CLOEXEC, 0o600 as libc::c_uint) };
+        if fd < 0 {
+            return Err(Error::last_os_error());
+        }
+        Ok(unsafe { File::from_raw_fd(fd) })
+    }
+
+    /// false: the file is no longer `original`, and stays as it is.
+    pub fn replace(root: &Path, parts: &[&str], text: &str, original: &str) -> Result<bool> {
+        let (last, folders) = parts.split_last().ok_or_else(|| Error::other("no file was given"))?;
+        // The projects folder itself is the user's choice, and may be a link
+        let mut folder = File::open(root)?;
+        for part in folders {
+            folder = open(&folder, part, libc::O_RDONLY | libc::O_DIRECTORY)?;
+        }
+        let temp = format!(".beckwell-{}.tmp", super::remote::new_mark());
+        let mut file = open(&folder, &temp, libc::O_WRONLY | libc::O_CREAT | libc::O_EXCL)?;
+        let (from, to) = (name(&temp)?, name(last)?);
+        let written = (|| {
+            file.write_all(text.as_bytes())?;
+            file.sync_all()?;
+            // Compared last, so that there is next to no time for an agent to write in between
+            let current = open(&folder, last, libc::O_RDONLY | libc::O_NONBLOCK)?;
+            // Keep who can read it. Nothing else of the mode (an agent may have set it)
+            file.set_permissions(std::fs::Permissions::from_mode(current.metadata()?.permissions().mode() & 0o777))?;
+            if super::read_regular(current, super::PREVIEW_MAX_BYTES)? != original.as_bytes() {
+                return Ok(false);
+            }
+            match unsafe { libc::renameat(folder.as_raw_fd(), from.as_ptr(), folder.as_raw_fd(), to.as_ptr()) } {
+                0 => Ok(true),
+                _ => Err(Error::last_os_error()),
+            }
+        })();
+        if !matches!(written, Ok(true)) {
+            unsafe { libc::unlinkat(folder.as_raw_fd(), from.as_ptr(), 0) };
+        }
+        written
+    }
+}
+
+const EDIT_CONFLICT: &str = "The file was changed by something else since you opened it. Copy your text, then discard the edit to read the file again";
+
+fn check_edit(path: &str, text: &str) -> Result<(), String> {
+    let lower = path.to_lowercase();
+    if !lower.ends_with(".md") && !lower.ends_with(".markdown") {
+        return Err("Only Markdown files can be edited here".into());
+    }
+    if text.len() as u64 > READ_MAX_BYTES {
+        return Err("The text is too long".into());
+    }
+    Ok(())
+}
+
+/// Saves a Markdown file edited in the preview.
+#[tauri::command]
+pub async fn project_file_write(target: Option<String>, path: String, text: String, original: String) -> Result<(), String> {
+    let again = (path.clone(), text.clone(), original.clone());
+    on_target(target, move |root| write_file(root, &path, &text, &original), move |remote| remote.write_file(&again.0, &again.1, &again.2)).await
+}
+
+/// The full path of a file or folder of the explorer.
+#[tauri::command]
+pub async fn project_path(target: Option<String>, path: String) -> Result<String, String> {
+    let again = path.clone();
+    let full = move |root: &Path| if path.is_empty() { Ok(path_text(root)) } else { explorer_path(root, &path).map(|path| path_text(&path)) };
+    on_target(target, full, move |remote| remote.full_path(&again)).await
+}
+
+/// A project in the list of a new project tab.
+#[derive(Debug, Serialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct ProjectEntry {
+    project: String,
+    title: String,
+    status: String,
+    updated_at: String,
+    // Oldest first
+    sessions: Vec<SessionRef>,
+}
+
+const LIST_LIMIT: usize = 300;
+
+// The last updated first. One broken record must not hide the others
+fn project_entries(records: impl Iterator<Item = (String, ProjectRecord)>) -> Vec<ProjectEntry> {
+    let mut entries: Vec<ProjectEntry> = records
+        .map(|(project, record)| ProjectEntry { project, title: record.title, status: record.status, updated_at: record.updated_at, sessions: session_refs(&record.sessions) })
+        .collect();
+    entries.sort_by(|a, b| b.updated_at.cmp(&a.updated_at));
+    entries.truncate(LIST_LIMIT);
+    entries
+}
+
+fn list_projects(root: &Path) -> Result<Vec<ProjectEntry>, String> {
+    Ok(project_entries(project_dirs(root)?.into_iter().filter_map(|(name, directory)| Some((name, read_record(&directory).ok()?)))))
+}
+
+/// The projects, from their records.
+#[tauri::command]
+pub async fn project_list(target: Option<String>) -> Result<Vec<ProjectEntry>, String> {
+    on_target(target, list_projects, |remote| remote.list_projects()).await
+}
+
 struct Place {
     cwd: String,
     tree: String,
@@ -1309,6 +1482,62 @@ mod tests {
         assert!(update_summary(&root.0, &info.project, update("  "), None, NOW).is_err());
         let bad = SummaryUpdate { status: Some("later".into()), ..update("a") };
         assert!(update_summary(&root.0, &info.project, bad, None, NOW).is_err());
+    }
+
+    #[test]
+    fn an_edit_is_saved_only_over_the_text_it_started_from() {
+        let root = Root::new("edit");
+        let project = create(&root.0, "x", "X", None, NOW).unwrap().project;
+        let (path, file) = (format!("{project}/a.md"), root.0.join(&project).join("a.md"));
+        std::fs::write(&file, "one\r\n").unwrap();
+        #[cfg(unix)]
+        std::fs::set_permissions(&file, std::os::unix::fs::PermissionsExt::from_mode(0o4644)).unwrap();
+        write_file(&root.0, &path, "two\r\n", "one\r\n").unwrap();
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "two\r\n");
+        #[cfg(unix)]
+        assert_eq!(std::os::unix::fs::PermissionsExt::mode(&std::fs::metadata(&file).unwrap().permissions()) & 0o7777, 0o644);
+        assert_eq!(write_file(&root.0, &path, "three", "one\r\n").unwrap_err(), EDIT_CONFLICT);
+        assert!(write_file(&root.0, &format!("{project}/beckwell.json"), "{}", "").is_err());
+        assert!(write_file(&root.0, &format!("{project}/../a.md"), "x", "").is_err());
+        assert!(write_file(&root.0, &format!("{project}/new.md"), "x", "").is_err());
+    }
+
+    // explorer_path refuses links as well. This is for a folder swapped after that check
+    #[test]
+    #[cfg(unix)]
+    fn a_save_does_not_follow_a_link_put_in_its_way() {
+        use std::os::unix::fs::symlink;
+        let root = Root::new("swap");
+        let (inside, outside) = (root.0.join("p"), root.0.join("outside"));
+        std::fs::create_dir_all(inside.join("real")).unwrap();
+        std::fs::create_dir_all(&outside).unwrap();
+        std::fs::write(outside.join("a.md"), "old").unwrap();
+        std::fs::write(inside.join("real/a.md"), "old").unwrap();
+        symlink(&outside, inside.join("folder")).unwrap();
+        symlink(outside.join("a.md"), inside.join("real/link.md")).unwrap();
+        assert!(below::replace(&root.0, &["p", "folder", "a.md"], "new", "old").is_err());
+        assert!(below::replace(&root.0, &["p", "real", "link.md"], "new", "old").is_err());
+        assert_eq!(std::fs::read_to_string(outside.join("a.md")).unwrap(), "old");
+        assert!(!below::replace(&root.0, &["p", "real", "a.md"], "new", "other").unwrap());
+        assert!(below::replace(&root.0, &["p", "real", "a.md"], "new", "old").unwrap());
+        assert_eq!(std::fs::read_to_string(inside.join("real/a.md")).unwrap(), "new");
+        // No temporary file is left
+        assert_eq!(std::fs::read_dir(inside.join("real")).unwrap().count(), 2);
+        assert_eq!(std::fs::read_dir(&outside).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn the_list_has_the_last_updated_project_first_with_its_sessions() {
+        let root = Root::new("list");
+        assert!(list_projects(&root.0.join("none")).unwrap().is_empty());
+        let old = create(&root.0, "old", "Old", session("a"), NOW).unwrap().project;
+        let new = create(&root.0, "new", "New", None, NOW).unwrap().project;
+        update_summary(&root.0, &old, update("text"), session("b"), "2099-01-01T00:00:00+09:00").unwrap();
+        let broken = create(&root.0, "broken", "Broken", None, NOW).unwrap();
+        std::fs::write(PathBuf::from(broken.path).join(RECORD_FILE), "{").unwrap();
+        let list = list_projects(&root.0).unwrap();
+        assert_eq!(list.iter().map(|e| e.project.as_str()).collect::<Vec<_>>(), [old.as_str(), new.as_str()]);
+        assert_eq!(list[0].sessions.iter().map(|s| s.session_id.as_str()).collect::<Vec<_>>(), ["a", "b"]);
     }
 
     #[cfg(unix)]

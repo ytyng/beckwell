@@ -6,6 +6,8 @@ import ChatTab from './ChatTab.svelte';
 
 // Run from the agent's output through to the tab bar dot, mocking Tauri's IPC and ACE
 
+// The tool panes have tests of their own (tool-panes.svelte.test.ts)
+const NO_TOOL_PANES = vi.hoisted(() => ({ terminalMinWidth: 0, previewMinWidth: 0, filesMinWidth: 0, listsMinWidth: 0 }));
 const ipc = vi.hoisted(() => ({
   listeners: new Map<string, Set<(event: { payload: unknown }) => void>>(),
   start: null as Promise<{ cwd: null }> | null,
@@ -31,10 +33,12 @@ vi.mock('@tauri-apps/api/core', () => ({
         return { nextTabId: 1, generation: 1 };
       case 'agent_reset':
         return { highestId: 0, generation: 1 };
+      case 'project_list':
+        return [];
       case 'get_targets':
         return { targets: [], error: null };
       case 'get_startup_settings':
-        return { tab: null, restoreTabs: ipc.restoreTabs, panes: ipc.panes, notifications: ipc.notifications, tabPosition: ipc.tabPosition };
+        return { tab: null, restoreTabs: ipc.restoreTabs, panes: ipc.panes, toolPanes: NO_TOOL_PANES, notifications: ipc.notifications, tabPosition: ipc.tabPosition };
       case 'hide_app':
         ipc.hidden++;
         return null;
@@ -79,7 +83,18 @@ vi.mock('@tauri-apps/api/window', () => ({
   }),
 }));
 vi.mock('$lib/show-window', () => ({ showWindowAfterFirstPaint: () => {} }));
-vi.mock('$lib/terminal-session', () => ({ TERMINAL_BG_COLOR: '#141414', TerminalSession: class {} }));
+vi.mock('$lib/terminal-session', () => ({
+  TERMINAL_BG_COLOR: '#141414',
+  // The terminal pane opens by itself in a window this wide
+  TerminalSession: class {
+    setActive() {}
+    async start() {}
+    async open() {}
+    async sendInput() {}
+    focus() {}
+    dispose() {}
+  },
+}));
 vi.mock('ace-builds', () => {
   const noop = () => {};
   const session = { setMode: noop, setUseWrapMode: noop, on: noop, destroy: noop, getValue: () => '' };
@@ -489,11 +504,13 @@ describe('tab bar focus', () => {
 });
 
 describe('split panes', () => {
+  beforeEach(() => {
+    ipc.panes ??= { columnBreakpoints: [1100], rowBreakpoints: [] };
+  });
   // Sets the tab area size and fires the ResizeObserver callbacks (jsdom does no layout)
   function resizeArea(width: number, height: number) {
-    Object.defineProperty(find('[data-annotate="tab-area"]'), 'clientWidth', { configurable: true, value: width });
+    for (const [key, value] of Object.entries({ clientWidth: width, clientHeight: height })) Object.defineProperty(find('[data-annotate="tab-area"]'), key, { configurable: true, value });
     const area = find('[data-annotate="tab-content"]') as HTMLElement;
-    Object.defineProperty(area, 'clientHeight', { configurable: true, value: height });
     area.getBoundingClientRect = () => ({ left: 0, top: 0, right: width, bottom: height, width, height, x: 0, y: 0, toJSON: () => ({}) }) as DOMRect;
     for (const callback of resizeCallbacks) callback();
     flushSync();
@@ -530,8 +547,8 @@ describe('split panes', () => {
 
     // Assert
     expect(wide).toEqual([
-      ['0%', '50%'],
-      ['50%', '50%'],
+      ['0px', '800px'],
+      ['800px', '800px'],
     ]);
     expect(narrow).toBe(1);
   });
@@ -770,20 +787,14 @@ describe('split panes', () => {
     expect(isActiveTab(chat)).toBe(true);
   });
 
-  it('raises the focused pane above the others only while split, and treats its overlays as the focused pane', async () => {
+  it('raises the focused pane above the others only while split', async () => {
     // Arrange
     await openTwo();
-    const [chat, launcher] = tabsInBar();
+    const [chat] = tabsInBar();
     const content = find('[data-annotate="tab-content"]')!;
     const chatRoot = content.querySelector<HTMLElement>(':scope > .z-10')!;
-    const overlay = document.createElement('button');
-    overlay.dataset.focusedPaneOverlay = '';
-    content.append(overlay);
 
     // Act
-    overlay.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, button: 0, clientX: 100, clientY: 100 }));
-    flushSync();
-    const launcherKept = isActiveTab(launcher);
     chat.querySelector('button')!.click();
     flushSync();
     const raisedWhenSplit = chatRoot.style.zIndex;
@@ -791,7 +802,6 @@ describe('split panes', () => {
     const raisedWhenSingle = chatRoot.style.zIndex;
 
     // Assert
-    expect(launcherKept).toBe(true);
     expect(raisedWhenSplit).toBe('25');
     expect(raisedWhenSingle).toBe('');
   });
@@ -990,7 +1000,7 @@ describe('split panes', () => {
     // Assert
     expect(target.querySelectorAll('[data-tab-id]')).toHaveLength(1);
     expect(launcher.style.backgroundColor).not.toBe('');
-    expect(panes().map((element) => element.style.left)).toEqual(['0%']);
+    expect(panes().map((element) => element.style.left)).toEqual(['0px']);
     expect(find('[data-annotate="empty-pane"]')).toBeTruthy();
   });
 });

@@ -175,22 +175,35 @@ describe('pane breakpoints', () => {
     expect(parseBreakpoints('1100, 1100').ok).toBe(false);
   });
 
-  it('shows the default when the file has no panes, and writes only what changed (an emptied field as an empty list)', () => {
+  it('shows the default when the file has no panes, and writes only what changed', () => {
     // Arrange
     const initial = initialValues(view({}));
-    const values = { ...initial, paneColumns: '', paneRows: '800' };
+    const values = { ...initial, paneColumns: '1100', paneRows: '800' };
 
     // Act
     const changes = buildChanges(values, initial, []);
 
     // Assert
-    expect(initial.paneColumns).toBe('1100');
+    expect(initial.paneColumns).toBe('');
     expect(initial.paneRows).toBe('');
     expect(buildChanges(initial, initial, [])).toEqual([]);
     expect(changes).toEqual([
-      { key: 'panes.columnBreakpoints', op: 'set', value: [] },
+      { key: 'panes.columnBreakpoints', op: 'set', value: [1100] },
       { key: 'panes.rowBreakpoints', op: 'set', value: [800] },
     ]);
+  });
+
+  it('sets, clears and checks the widths of the tool panes', () => {
+    const initial = initialValues(view({ toolPanes: { previewMinWidth: 900 } }));
+    expect(initial.toolPanes).toEqual({ terminalMinWidth: '', previewMinWidth: '900', filesMinWidth: '', listsMinWidth: '' });
+    expect(buildChanges(initial, initial, [])).toEqual([]);
+    const values = { ...initial, toolPanes: { ...initial.toolPanes, terminalMinWidth: '0', previewMinWidth: '' } };
+    expect(buildChanges(values, initial, [])).toEqual([
+      { key: 'toolPanes.terminalMinWidth', op: 'set', value: 0 },
+      { key: 'toolPanes.previewMinWidth', op: 'unset' },
+    ]);
+    const bad = { ...initial, toolPanes: { ...initial.toolPanes, filesMinWidth: '-1' } };
+    expect(validate(bad, initial, [])['toolPanes.filesMinWidth']).toBeTruthy();
   });
 
   it('reports a bad value and leaves it out of the changes', () => {

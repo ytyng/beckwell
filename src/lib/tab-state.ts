@@ -7,6 +7,7 @@
 // The page (+page.svelte) depends on Tauri and cannot be mounted in vitest, so this file depends on neither Tauri nor the DOM
 
 import { agentChoices, isAgent, isChatAgent, LOCAL_TARGET, projectAvailable, type Agent, type ChatAgent, type TargetInfo } from './tab-spec';
+import { TOOL_PANE_IDS, type PaneToggles } from './tool-panes';
 import type { SubagentInfo } from './projects/subagents';
 
 function parseSubagent(value: unknown): SubagentInfo | undefined {
@@ -24,14 +25,14 @@ export const TAB_STATE_VERSION = 1;
 export const SAVE_DELAY_MS = 1_000;
 export const SAVE_MAX_WAIT_MS = 5_000;
 
-// The sub-terminal that was open to the right of the tab (its width is recalculated when it opens)
+// The shell of the tab's terminal pane (it runs on while the pane is closed)
 export type SavedSide = { cwd: string | null };
 
 export type SavedLauncherTab = { kind: 'launcher' };
 // For a local tab, cwd is the directory the shell is currently in; for a remote one, it is what was given when it was opened. draft is the input area's draft.
 // autoTitle / summary are the tab name and summary set by the LLM. userTitle is the tab name set by the user (CYBERNEURA-DEV-1512),
 // and userSummary is the summary the user gave with --summary on the command line
-export type SavedTerminalTab = { kind: 'terminal'; target: string; agent: Agent; cwd?: string; draft?: string; autoTitle?: string; userTitle?: string; summary?: string; userSummary?: string; side?: SavedSide };
+export type SavedTerminalTab = { kind: 'terminal'; target: string; agent: Agent; cwd?: string; draft?: string; autoTitle?: string; userTitle?: string; summary?: string; userSummary?: string; side?: SavedSide; panes?: PaneToggles };
 // resume is the ID of the session to continue (only when its record is known to be on disk). persistent marks a persistent-session tab,
 // and attach is the ID of the persistent session to reattach to
 export type SavedChatTab = {
@@ -57,6 +58,8 @@ export type SavedChatTab = {
   summary?: string;
   userSummary?: string;
   side?: SavedSide;
+  // The tool panes the user opened or closed in this tab
+  panes?: PaneToggles;
 };
 export type SavedTab = SavedLauncherTab | SavedTerminalTab | SavedChatTab;
 
@@ -75,6 +78,14 @@ function parseSide(value: unknown): SavedSide | undefined {
   if (!value || typeof value !== 'object') return undefined;
   const cwd = (value as { cwd?: unknown }).cwd;
   return { cwd: typeof cwd === 'string' ? cwd : null };
+}
+
+// Before there were tool panes, a saved side meant an open terminal
+function parsePanes(tab: Record<string, unknown>): PaneToggles | undefined {
+  if (!tab.panes || typeof tab.panes !== 'object') return parseSide(tab.side) && { terminal: true };
+  const saved = tab.panes as Record<string, unknown>;
+  const known = TOOL_PANE_IDS.flatMap((id) => (typeof saved[id] === 'boolean' ? [[id, saved[id]]] : []));
+  return known.length > 0 ? Object.fromEntries(known) : undefined;
 }
 
 function parseTab(value: unknown): SavedTab | null {
@@ -97,6 +108,7 @@ function parseTab(value: unknown): SavedTab | null {
       summary: optionalString(tab.summary),
       userSummary: optionalString(tab.userSummary),
       side: parseSide(tab.side),
+      panes: parsePanes(tab),
     };
   }
   if (tab.kind === 'chat') {
@@ -120,6 +132,7 @@ function parseTab(value: unknown): SavedTab | null {
       summary: optionalString(tab.summary),
       userSummary: optionalString(tab.userSummary),
       side: parseSide(tab.side),
+      panes: parsePanes(tab),
     };
   }
   return null;

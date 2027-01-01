@@ -16,8 +16,8 @@ describe('parseSavedState', () => {
       active: 1,
       tabs: [
         { kind: 'launcher' },
-        { kind: 'chat', target: 'amedeo', agent: 'claude', cwd: '~/workspace', resume: 'abc', persistent: true, askPermissions: true, attach: 'p-1', model: 'opus', draft: 'hi', draftId: 'd-1', autoTitle: 'Fix', userTitle: 'Mine', summary: 'Fixing', userSummary: 'Given', side: { cwd: '/tmp' } },
-        { kind: 'terminal', target: 'local', agent: 'shell', cwd: '/Users/me', draft: 'ls', autoTitle: 'Build', userTitle: 'Builds', summary: 'Building', userSummary: 'Given too', side: { cwd: null } },
+        { kind: 'chat', target: 'amedeo', agent: 'claude', cwd: '~/workspace', resume: 'abc', persistent: true, askPermissions: true, attach: 'p-1', model: 'opus', draft: 'hi', draftId: 'd-1', autoTitle: 'Fix', userTitle: 'Mine', summary: 'Fixing', userSummary: 'Given', side: { cwd: '/tmp' }, panes: { terminal: false, files: true } },
+        { kind: 'terminal', target: 'local', agent: 'shell', cwd: '/Users/me', draft: 'ls', autoTitle: 'Build', userTitle: 'Builds', summary: 'Building', userSummary: 'Given too', side: { cwd: null }, panes: { terminal: true } },
         { kind: 'chat', target: 'amedeo', agent: 'opencode', resume: 'ses_1', model: 'openai/gpt-5' },
         { kind: 'chat', target: 'local', agent: 'codex', resume: 't-1', project: true },
         { kind: 'chat', target: 'local', agent: 'codex', draftId: 'd-2', subagent: { id: 1, target: 'local', project: '20261231-x', parent: 'd-1', title: 'Fix', cwd: '/r', tree: '/r', readOnly: false, running: true } },
@@ -55,6 +55,13 @@ describe('parseSavedState', () => {
         { kind: 'chat', target: 'local', agent: 'claude' },
       ],
     });
+  });
+
+  it('opens the terminal of a tab saved by a version that had only that pane', () => {
+    const tab = (extra: object) => parseSavedState(JSON.stringify({ version: TAB_STATE_VERSION, active: 0, tabs: [{ kind: 'chat', target: 'local', agent: 'claude', ...extra }] }))!.tabs[0] as { panes?: unknown };
+    expect(tab({ side: { cwd: '/tmp' } }).panes).toEqual({ terminal: true });
+    expect(tab({ side: { cwd: '/tmp' }, panes: { terminal: false } }).panes).toEqual({ terminal: false });
+    expect(tab({}).panes).toBeUndefined();
   });
 
   it('returns null for missing, broken or unknown versions', () => {

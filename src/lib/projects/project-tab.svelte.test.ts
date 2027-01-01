@@ -10,6 +10,8 @@ const ipc = vi.hoisted(() => ({
   listeners: new Map<string, Set<(event: { payload: unknown }) => void>>(),
   calls: [] as { cmd: string; args: any }[],
   prepareError: null as string | null,
+  sessions: '',
+  projects: [] as unknown[],
 }));
 
 vi.mock('@tauri-apps/api/core', () => ({
@@ -21,7 +23,8 @@ vi.mock('@tauri-apps/api/core', () => ({
     }
     if (cmd === 'agent_start') return { cwd: args.cwd };
     if (cmd === 'project_create') return { project: '20261231-x', path: '/projects/20261231-x', title: 'X' };
-    if (cmd === 'claude_sessions') return '';
+    if (cmd === 'claude_sessions') return ipc.sessions;
+    if (cmd === 'project_list') return ipc.projects;
     return null;
   },
 }));
@@ -59,6 +62,8 @@ beforeEach(() => {
   processId = 0;
   ipc.calls = [];
   ipc.prepareError = null;
+  ipc.sessions = '';
+  ipc.projects = [];
 });
 
 afterEach(async () => {
@@ -125,6 +130,30 @@ describe('a project tab', () => {
     open({ project: true });
     await vi.waitFor(() => expect(target.textContent).toContain('Failed to create /projects'));
     expect(of('agent_start')).toEqual([]);
+  });
+
+  it('lists the projects with who worked on them, and goes on with one of them', async () => {
+    ipc.projects = [
+      { project: 'p-1', title: 'Mine', status: 'active', updatedAt: '2026-03-01T00:00:00Z', sessions: [{ agent: 'claude', sessionId: 's-old' }] },
+      { project: 'p-2', title: 'Theirs', status: 'active', updatedAt: '2026-02-01T00:00:00Z', sessions: [{ agent: 'codex', sessionId: 't-old' }] },
+    ];
+    const onOpenSession = vi.fn(async (..._: unknown[]) => 'Codex is not available here');
+    open({ project: true, onOpenSession });
+    await vi.waitFor(() => expect(written().length).toBeGreaterThan(0));
+    output({ type: 'control_response', response: { subtype: 'success', request_id: 'initialize', response: {} } });
+    await vi.waitFor(() => (flushSync(), expect(target.querySelectorAll('[data-row]')).toHaveLength(2)));
+
+    const rows = [...target.querySelectorAll('[data-row]')];
+    expect(rows.map((row) => row.textContent)).toEqual([expect.stringMatching(/Mine.*Claude/s), expect.stringMatching(/Theirs.*Codex/s)]);
+    // Another agent's session needs a tab of that agent
+    rows[1].querySelector('button')!.click();
+    expect(onOpenSession).toHaveBeenCalledWith(expect.objectContaining({ agent: 'codex', sessionId: 't-old' }), expect.any(Function));
+    // Refused: this tab stays, and tells why
+    await vi.waitFor(() => (flushSync(), expect(target.textContent).toContain('Codex is not available here')));
+    expect(of('agent_start')).toHaveLength(1);
+    rows[0].querySelector('button')!.click();
+    await vi.waitFor(() => expect(of('agent_start')).toHaveLength(2));
+    expect(of('agent_start')[1]).toMatchObject({ resume: 's-old' });
   });
 
   it('adds nothing to an ordinary tab', async () => {

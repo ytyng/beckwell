@@ -5,6 +5,7 @@
 
 import { ALL_AGENTS, CHAT_AGENTS, LOCAL_TARGET, projectUnavailable, type Agent } from './tab-spec';
 import { DEFAULT_PANE_BREAKPOINTS, MAX_SPLITS } from './pane-layout';
+import { DEFAULT_TOOL_PANE_WIDTHS, type ToolPaneWidths } from './tool-panes';
 
 export const CONFIG_OVERRIDE_COMMAND_KEY = 'config_override_command';
 
@@ -111,6 +112,8 @@ export interface FormValues {
   /// Split panes (panes): numbers separated by commas or spaces. Empty means never split (an empty list)
   paneColumns: string;
   paneRows: string;
+  /// From which window widths tool panes open by themselves (toolPanes). Empty means the default
+  toolPanes: Record<keyof ToolPaneWidths, string>;
   notifyWaiting: Toggle;
   notifyFinished: Toggle;
   projectsDir: string;
@@ -201,6 +204,10 @@ function startupTabToConfig(values: FormValues): Record<string, unknown> {
   return { target: values.startupTabTarget, mode: values.startupTabMode, agent: values.startupTabAgent, ...(values.startupTabProject ? {} : { project: false }) };
 }
 
+const TOOL_PANE_KEYS = Object.keys(DEFAULT_TOOL_PANE_WIDTHS) as (keyof ToolPaneWidths)[];
+
+const numberText = (value: unknown) => (typeof value === 'number' ? String(value) : '');
+
 export function initialValues(view: SettingsView): FormValues {
   const v = view.local.values ?? {};
   const startupTab = obj(v.startupTab);
@@ -226,6 +233,7 @@ export function initialValues(view: SettingsView): FormValues {
     tabPosition: str(v.tabPosition),
     paneColumns: breakpointsText(obj(v.panes).columnBreakpoints, DEFAULT_PANE_BREAKPOINTS.columnBreakpoints),
     paneRows: breakpointsText(obj(v.panes).rowBreakpoints, DEFAULT_PANE_BREAKPOINTS.rowBreakpoints),
+    toolPanes: Object.fromEntries(TOOL_PANE_KEYS.map((key) => [key, numberText(obj(v.toolPanes)[key])])) as FormValues['toolPanes'],
     notifyWaiting: toggle(notifications.waiting),
     notifyFinished: toggle(notifications.finished),
     projectsDir: str(obj(v.projects).dir),
@@ -342,6 +350,10 @@ export function validate(values: FormValues, initial: FormValues, overridden: st
     const parsed = parseBreakpoints(now);
     add(key, now.trim() !== before.trim(), parsed.ok ? null : parsed.message);
   }
+  for (const key of TOOL_PANE_KEYS) {
+    const now = values.toolPanes[key].trim();
+    add(`toolPanes.${key}`, now !== initial.toolPanes[key].trim(), now === '' || /^\d{1,5}$/.test(now) ? null : 'Enter a whole number (0: never)');
+  }
   if (values.apiKeyMode === 'direct' && values.apiKeyInput.trim() !== '' && /\s/.test(values.apiKeyInput.trim())) {
     add('tabSummary.apiKey', true, 'The API key has no spaces');
   }
@@ -398,6 +410,11 @@ export function buildChanges(values: FormValues, initial: FormValues, overridden
   ] as const) {
     const parsed = parseBreakpoints(now);
     if (now.trim() !== before.trim() && parsed.ok) changes.push({ key, op: 'set', value: parsed.value });
+  }
+  for (const key of TOOL_PANE_KEYS) {
+    const now = values.toolPanes[key].trim();
+    if (now === initial.toolPanes[key].trim()) continue;
+    changes.push(now === '' ? { key: `toolPanes.${key}`, op: 'unset' } : { key: `toolPanes.${key}`, op: 'set', value: Number(now) });
   }
   const tab = (v: FormValues) => (v.startupTabEnabled ? JSON.stringify(startupTabToConfig(v)) : '');
   if (tab(values) !== tab(initial)) {

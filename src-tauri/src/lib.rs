@@ -21,6 +21,7 @@ mod notices;
 mod notify;
 mod panes;
 mod persistent_session;
+mod preview_window;
 mod project_approvals;
 mod projects;
 #[cfg(target_os = "macos")]
@@ -30,6 +31,7 @@ mod settings;
 mod tab_state;
 mod tab_summary;
 mod target;
+mod tool_panes;
 mod update;
 
 // The PTY of one tab
@@ -116,6 +118,9 @@ struct Config {
     // Split the tab area into panes by window size (panes.rs)
     #[serde(default)]
     panes: panes::PanesConfig,
+    // When the tool panes of a tab open by themselves (tool_panes.rs)
+    #[serde(rename = "toolPanes", default)]
+    tool_panes: tool_panes::ToolPanesConfig,
     // Which OS notifications chat tabs show (notify.rs)
     #[serde(default)]
     notifications: notify::NotificationsConfig,
@@ -697,6 +702,10 @@ fn handle_menu_event(app_handle: &AppHandle, event: tauri::menu::MenuEvent) {
             let _ = window.set_focus();
         }
     }
+    // Cmd+W in a preview window closes that window, not a tab of the main one
+    if action == "close_tab" && preview_window::close_focused(app_handle) {
+        return;
+    }
     if matches!(
         action,
         "new_tab"
@@ -1079,6 +1088,8 @@ struct StartupSettings {
     tab_position: TabPosition,
     // Split panes. The defaults when the settings cannot be read
     panes: panes::PanesConfig,
+    // When the tool panes of a tab open by themselves
+    tool_panes: tool_panes::ToolPanesConfig,
     // Which OS notifications chat tabs show
     notifications: notify::NotificationsConfig,
 }
@@ -1104,6 +1115,7 @@ async fn get_startup_settings() -> StartupSettings {
         restore_tabs: config.restore_tabs.unwrap_or(true),
         tab_position: config.tab_position,
         panes: config.panes,
+        tool_panes: config.tool_panes,
         notifications: config.notifications,
     }
 }
@@ -1281,6 +1293,10 @@ pub fn run() {
             projects::project_files,
             projects::project_file_read,
             projects::project_file_open,
+            projects::project_file_write,
+            projects::project_path,
+            projects::project_list,
+            preview_window::open_preview_window,
             projects::project_workplace,
             projects::project_folder_allow,
             projects::project_subagent_add,
