@@ -256,7 +256,7 @@ describe('sub-agents through the page', () => {
     expect(target.textContent).toContain('Review');
   });
 
-  it('keeps the report waiting while the user has stopped the main session', async () => {
+  it('sends a report to the main session also after the user has stopped it', async () => {
     await startSubagent();
     // The main session gets a first report and is stopped while it answers
     output(2, result('First'));
@@ -267,9 +267,6 @@ describe('sub-agents through the page', () => {
 
     output(2, result('Second'));
 
-    await vi.waitFor(() => expect(target.querySelector('[data-annotate="message-queue"]')?.textContent).toContain('held'));
-    expect(users(1)).toHaveLength(1);
-    target.querySelector<HTMLButtonElement>('button[aria-label="Resume"]')!.click();
     await vi.waitFor(() => expect(users(1)).toHaveLength(2));
     expect(users(1)[1]).toContain('Second');
   });

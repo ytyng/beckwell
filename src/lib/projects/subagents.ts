@@ -33,8 +33,8 @@ export type UnsavedReport = { target: string; project: string; id: number; now: 
 
 /** What can be done with an open chat tab */
 export type ChatHandle = {
-  // held: the user stopped this tab, so the message waits until they resume it
-  enqueue(text: string, options?: { hold?: boolean }): 'queued' | 'held';
+  // Sent when the agent is idle, also after the user stopped it. hold: waits until the user resumes the queue
+  enqueue(text: string, options?: { hold?: boolean }): void;
   // Stops the turn, and drops instructions that have not been sent. false: no turn was going
   stopTurn(): Promise<boolean>;
   recentText(): string;
@@ -332,8 +332,7 @@ export class SubagentManager {
     }
     // The answer goes to the session that asked
     tab.info.parent = parent;
-    const result = chat.enqueue(`[Beckwell] From the main session:\n\n${message}`);
-    if (result === 'held') return { subagent: name, note: 'The user stopped this sub-agent, so the message waits in its queue until the user resumes it. Tell the user' };
+    chat.enqueue(`[Beckwell] From the main session:\n\n${message}`);
     tab.info.running = true;
     return { subagent: name, note: 'Sent. Its report arrives here as a message when it ends its turn' };
   }

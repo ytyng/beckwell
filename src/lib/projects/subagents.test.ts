@@ -13,7 +13,7 @@ function setup(max = 4) {
   const allowed = new Set<string>();
   const reports: any[] = [];
   const kept: UnsavedReport[][] = [];
-  const state = { skip: false, asks: false, session: 's-1' as string | null, confirm: 'never' as 'never' | 'always' | 'new-folder', movedTo: null as string | null, held: false, turnGoing: true, mainOpen: true, saveError: null as string | null };
+  const state = { skip: false, asks: false, session: 's-1' as string | null, confirm: 'never' as 'never' | 'always' | 'new-folder', movedTo: null as string | null, turnGoing: true, mainOpen: true, saveError: null as string | null };
   const manager = new SubagentManager({
     async invoke(command, args: any) {
       calls.push(command);
@@ -34,13 +34,13 @@ function setup(max = 4) {
       sent.push({ tabId: 10 + info.id, text: prompt });
     },
     chat: (tabId) => ({
-      enqueue: (text) => (sent.push({ tabId, text }), state.held ? 'held' : 'queued'),
+      enqueue: (text) => void sent.push({ tabId, text }),
       stopTurn: async () => state.turnGoing,
       recentText: () => 'recent',
     }),
     mainChat: (parent) =>
       state.mainOpen && parent === MAIN
-        ? { enqueue: (text, options) => (told.push({ text, hold: options?.hold ?? false }), 'queued'), stopTurn: async () => false, recentText: () => '' }
+        ? { enqueue: (text, options) => void told.push({ text, hold: options?.hold ?? false }), stopTurn: async () => false, recentText: () => '' }
         : undefined,
     showApprovals: (next) => approvals.splice(0, approvals.length, ...next),
     mainSession: () => state.session,
@@ -378,18 +378,18 @@ describe('the end of a turn', () => {
 });
 
 describe('sending, reading and listing', () => {
-  it('sends to the same conversation and says when the user has stopped it', async () => {
-    const { manager, tools, sent, tabs, state } = setup();
+  it('sends to the same conversation, also after the user has stopped it', async () => {
+    const { manager, tools, sent, tabs } = setup();
     await tools.start(request());
     await manager.turnEnded(11, turn());
     await tools.send(`${PROJECT}/1`, 'More');
     expect(sent.at(-1)).toMatchObject({ tabId: 11, text: expect.stringContaining('More') });
     expect(tabs[0].info.running).toBe(true);
 
-    await manager.turnEnded(11, turn());
-    state.held = true;
-    expect(JSON.stringify(await tools.send(`${PROJECT}/1`, 'Again'))).toContain('The user stopped');
-    expect(tabs[0].info.running).toBe(false);
+    await manager.turnEnded(11, turn({ outcome: 'stopped' }));
+    expect(JSON.stringify(await tools.send(`${PROJECT}/1`, 'Again'))).toContain('Sent');
+    expect(sent.at(-1)!.text).toContain('Again');
+    expect(tabs[0].info.running).toBe(true);
   });
 
   it('checks the working tree again before an idle one goes on', async () => {
