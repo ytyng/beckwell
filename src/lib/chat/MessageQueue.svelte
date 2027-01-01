@@ -26,7 +26,7 @@
     {#if held > 0 || pause === 'sessions'}
       <button type="button" class="px-2 py-0.5 rounded bg-[#5a3d14] hover:bg-[#6d4a19] text-white" title="Resume: send all the queued messages in order when the agent is idle" aria-label="Resume" onclick={onResume}><ChatActionIcon name="resume" /></button>
     {/if}
-    <span class="min-w-0">{hasSendable(queue) ? pauseText(pause) : 'sent when you press Resume or send a message'}</span>
+    <span class="min-w-0">{hasSendable(queue) ? pauseText(pause) : 'sent when you press Resume, or after your next message'}</span>
   </div>
   <div class="max-h-56 overflow-y-auto">
     {#each queue as entry, index (entry.id)}

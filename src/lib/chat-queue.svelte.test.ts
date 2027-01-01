@@ -163,16 +163,50 @@ describe('messages after Stop', () => {
     expect(sent()).toEqual(['work', 'report', 'old']);
   });
 
-  it('sends what was held, in order, with the next message of the user', async () => {
+  it('sends the next message of the user first, and then what was held, in order', async () => {
+    await open();
+    await type('work');
+    await type('old 1');
+    await type('old 2');
+    await press('Stop');
+    await interrupted();
+    await type('correction');
+    expect(sent()).toEqual(['work', 'correction']);
+    expect(queued()).toEqual(['old 1', 'old 2']);
+
+    // The mark of what was held is gone by now, but it still comes after
+    await type('correction 2');
+    expect(queued()).toEqual(['correction 2', 'old 1', 'old 2']);
+    for (let i = 0; i < 4; i++) await endTurn();
+    expect(sent()).toEqual(['work', 'correction', 'correction 2', 'old 1', 'old 2']);
+  });
+
+  it('does the same while the agent is still stopping, without overtaking a report that waits', async () => {
     await open();
     await type('work');
     await type('old');
     await press('Stop');
+    tab!.enqueue('report');
+    await type('correction');
+    await type('correction 2');
+    expect(queued()).toEqual(['report', 'correction', 'correction 2', 'old']);
     await interrupted();
-    await type('next');
-    await endTurn();
+    for (let i = 0; i < 4; i++) await endTurn();
+    expect(sent()).toEqual(['work', 'report', 'correction', 'correction 2', 'old']);
+  });
 
-    expect(sent()).toEqual(['work', 'old', 'next']);
+  it('sends in the order of the queue after Resume, also what the user types then', async () => {
+    await open();
+    await type('work');
+    await type('old 1');
+    await type('old 2');
+    await press('Stop');
+    await interrupted();
+    await press('Resume');
+    await type('later');
+    expect(queued()).toEqual(['old 2', 'later']);
+    for (let i = 0; i < 3; i++) await endTurn();
+    expect(sent()).toEqual(['work', 'old 1', 'old 2', 'later']);
   });
 });
 
@@ -205,6 +239,22 @@ describe('Stop while a message waits for its image', () => {
     expect(sent()).toEqual(['work', 'report']);
     expect(queued()).toEqual(['old', expect.stringContaining('written before the second Stop')]);
     expect(queueElement()!.textContent).toContain('2 held');
+  });
+
+  it('does not send what was held before a new message that still waits for its image', async () => {
+    await open();
+    await type('work');
+    await type('old');
+    await press('Stop');
+    await interrupted();
+    await type('correction');
+    const finishImage = await sendWithSlowImage('look ');
+    await endTurn();
+    expect(sent()).toEqual(['work', 'correction']);
+    await finishImage();
+    expect(sent()).toEqual(['work', 'correction', expect.stringContaining('look')]);
+    await endTurn();
+    expect(sent().at(-1)).toBe('old');
   });
 
   it('sends the message when nothing was stopped meanwhile', async () => {

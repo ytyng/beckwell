@@ -21,7 +21,7 @@
   import type { SavedSessionSummaries } from '$lib/chat/session-summaries';
   import ChatMenu from '$lib/chat/ChatMenu.svelte';
   import UsageBars from '$lib/chat/UsageBars.svelte';
-  import { createQueued, hasSendable, holdQueued, mergeUp, pauseOf, releaseQueued, takeNext, type HoldReason, type QueuedMessage } from '$lib/chat/queue';
+  import { addQueued, createQueued, hasEarlier, hasSendable, holdQueued, mergeUp, pauseOf, releaseBehind, resumeQueued, takeNext, type HoldReason, type QueuedMessage } from '$lib/chat/queue';
   import { isExternalLink, LINK_ATTRIBUTE } from '$ai-chat/markdown.ts';
   import { COPY_BUTTON_CLASS, handleCopyClick } from '$ai-chat/copy.ts';
   import { PROJECT_INSTRUCTIONS } from '$lib/projects/instructions';
@@ -1085,12 +1085,12 @@
     const choosing = isResumeCommand(text);
     // A message of the user is the signal to go on with what was held, and without choosing a session
     if (!heldMeanwhile && !choosing) {
-      releaseQueued(queue);
+      releaseBehind(queue);
       closeSessionPicker();
     }
-    // While waiting for a response, queue it. Also queue it behind what is not sent yet, which a direct send would overtake.
+    // While waiting for a response, queue it. Also queue it behind what is not sent yet and was never held, which a direct send would overtake.
     // Sending while the sandbox setting is being written would have the turn stopped by the relaunch after the write, so queue it
-    if (waiting || heldMeanwhile || (hasSendable(queue) && !choosing)) queue.push(createQueued(text, heldMeanwhile ? lastHold : null));
+    if (waiting || heldMeanwhile || (hasEarlier(queue) && !choosing)) addQueued(queue, createQueued(text, heldMeanwhile ? lastHold : null));
     else await dispatch(text, true);
   }
 
@@ -1133,7 +1133,8 @@
   // When the agent can accept input, send the oldest message that is not held. Sending makes it busy, so the next one goes after the response ends
   $effect(() => {
     if (queuePause || !hasSendable(queue)) return;
-    const text = takeNext(queue);
+    // While a sent message waits for its image (sending), what it goes before is not sent
+    const text = takeNext(queue, sending);
     if (text) untrack(() => dispatch(text));
   });
 
@@ -1150,7 +1151,7 @@
   }
 
   function resumeQueue() {
-    releaseQueued(queue);
+    resumeQueued(queue);
     closeSessionPicker();
   }
 
@@ -1343,7 +1344,7 @@
   // A message from the app (a sub-agent's report, or an instruction of the main session). It goes through the queue, so the user sees it before it is sent.
   // It is sent also after the user stopped this agent, going past what was held then. hold: it waits until the user resumes the queue
   export function enqueue(text: string, options: { hold?: boolean } = {}) {
-    queue.push(createQueued(text, options.hold ? 'reopened' : null, true));
+    addQueued(queue, createQueued(text, options.hold ? 'reopened' : null, true));
   }
 
   // Stops the turn for the main session, and drops what it had not sent yet

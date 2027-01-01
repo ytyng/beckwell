@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { createQueued, hasSendable, holdQueued, mergeUp, pauseOf, releaseQueued, rowsFor, takeNext, type DispatchState, type Pause } from './queue';
+import { addQueued, createQueued, hasEarlier, hasSendable, holdQueued, mergeUp, pauseOf, releaseBehind, resumeQueued, rowsFor, takeNext, type DispatchState, type Pause, type QueuedMessage } from './queue';
 
 const queueOf = (...texts: string[]) => texts.map((text) => createQueued(text));
 const texts = (queue: { text: string }[]) => queue.map((entry) => entry.text);
@@ -86,20 +86,59 @@ describe('takeNext', () => {
 });
 
 describe('holding', () => {
+  const add = (queue: QueuedMessage[], ...added: string[]) => added.forEach((text) => addQueued(queue, createQueued(text)));
+
   it('holds only what is queued at that time, and sends the rest in order', () => {
     const queue = queueOf('old 1', 'old 2');
     holdQueued(queue, 'stop');
-    queue.push(...queueOf('new 1', 'new 2'));
+    add(queue, 'new 1', 'new 2');
 
-    expect(takeNext(queue)).toBe('new 1');
-    expect(takeNext(queue)).toBe('new 2');
-    expect(takeNext(queue)).toBeNull();
+    expect(texts(queue)).toEqual(['new 1', 'new 2', 'old 1', 'old 2']);
+    expect([takeNext(queue), takeNext(queue), takeNext(queue)]).toEqual(['new 1', 'new 2', null]);
     expect(hasSendable(queue)).toBe(false);
     expect(texts(queue)).toEqual(['old 1', 'old 2']);
+  });
 
-    queue.push(...queueOf('next'));
-    releaseQueued(queue);
-    expect([takeNext(queue), takeNext(queue), takeNext(queue)]).toEqual(['old 1', 'old 2', 'next']);
+  it('puts every later message before what the next message of the user released', () => {
+    const queue = queueOf('old 1', 'old 2');
+    holdQueued(queue, 'stop');
+    add(queue, 'report');
+    releaseBehind(queue);
+    add(queue, 'next 1');
+    releaseBehind(queue);
+    add(queue, 'next 2');
+    expect(texts(queue)).toEqual(['report', 'next 1', 'next 2', 'old 1', 'old 2']);
+    expect(queue.some((entry) => entry.held)).toBe(false);
+  });
+
+  it('puts later messages behind what Resume released', () => {
+    const queue = queueOf('old');
+    holdQueued(queue, 'stop');
+    expect(hasEarlier(queue)).toBe(false);
+    resumeQueued(queue);
+    expect(hasEarlier(queue)).toBe(true);
+    add(queue, 'next');
+    expect(texts(queue)).toEqual(['old', 'next']);
+  });
+
+  it('does not let later messages overtake one that a released message was merged into', () => {
+    const queue = queueOf('old');
+    holdQueued(queue, 'stop');
+    add(queue, 'first', 'second');
+    releaseBehind(queue);
+    mergeUp(queue, 2);
+    add(queue, 'third');
+    expect(texts(queue)).toEqual(['first', 'second\n\nold', 'third']);
+  });
+
+  it('puts what is held again at a second Stop in the order it would have been sent', () => {
+    const queue = queueOf('old');
+    holdQueued(queue, 'stop');
+    releaseBehind(queue);
+    add(queue, 'correction');
+    holdQueued(queue, 'stop');
+    add(queue, 'correction 2');
+    expect(texts(queue)).toEqual(['correction 2', 'correction', 'old']);
   });
 
   it('keeps the first reason', () => {
@@ -112,7 +151,7 @@ describe('holding', () => {
   it.each(['command', 'sandbox'] as const)('does not hold the messages of the app when a %s fails', (reason) => {
     const queue = [createQueued('mine'), createQueued('report', null, true)];
     holdQueued(queue, reason);
-    expect(queue.map((entry) => entry.held)).toEqual([reason, null]);
+    expect(queue.map((entry) => [entry.text, entry.held])).toEqual([['report', null], ['mine', reason]]);
   });
 
   it('holds the messages of the app too at Stop', () => {
@@ -124,7 +163,7 @@ describe('holding', () => {
   it.each([['stop', null], [null, 'stop']] as const)('keeps a merged message held when one of them was (%s, %s)', (above, below) => {
     const queue = [createQueued('a', above), createQueued('b', below)];
     mergeUp(queue, 1);
-    expect(queue.map((entry) => entry.held)).toEqual(['stop']);
+    expect(queue.map((entry) => [entry.held, entry.yields])).toEqual([['stop', true]]);
   });
 });
 

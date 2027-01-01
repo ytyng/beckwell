@@ -7,12 +7,21 @@
 export type HoldReason = 'stop' | 'restart' | 'command' | 'sandbox' | 'reopened' | 'write';
 
 // fromApp: a sub-agent's report or an instruction of the main session, not something the user typed
-export type QueuedMessage = { id: number; text: string; held: HoldReason | null; fromApp: boolean };
+// yields: it was held, and what the user or the app adds goes before it, also once the user's next message has released it
+export type QueuedMessage = { id: number; text: string; held: HoldReason | null; yields: boolean; fromApp: boolean };
 
 let nextId = 0;
 
 export function createQueued(text: string, held: HoldReason | null = null, fromApp = false): QueuedMessage {
-  return { id: ++nextId, text, held, fromApp };
+  return { id: ++nextId, text, held, yields: held !== null, fromApp };
+}
+
+// The queue is kept in the order of sending: what was never held, what was released by a message of the user, what is held
+const rank = (entry: QueuedMessage) => (entry.held ? 2 : entry.yields ? 1 : 0);
+
+export function addQueued(queue: QueuedMessage[], entry: QueuedMessage) {
+  const index = queue.findIndex((other) => rank(other) > rank(entry));
+  queue.splice(index < 0 ? queue.length : index, 0, entry);
 }
 
 // Holds what is in the queue now. What is added later is not held, so nothing new waits for an old Stop
@@ -21,15 +30,29 @@ export function holdQueued(queue: QueuedMessage[], reason: HoldReason) {
     // The app's messages do not assume that the user's command worked
     if (entry.fromApp && (reason === 'command' || reason === 'sandbox')) continue;
     entry.held ??= reason;
+    entry.yields = true;
   }
+  const sorted = [...queue].sort((a, b) => rank(a) - rank(b));
+  if (sorted.some((entry, index) => entry !== queue[index])) queue.splice(0, queue.length, ...sorted);
 }
 
-export function releaseQueued(queue: QueuedMessage[]) {
+// For the user's next message, which goes first: it may correct what was held. What was held follows it and the ones after it
+export function releaseBehind(queue: QueuedMessage[]) {
   for (const entry of queue) entry.held = null;
+}
+
+// For Resume: everything goes out as it stands, and what is added later goes after it
+export function resumeQueued(queue: QueuedMessage[]) {
+  for (const entry of queue) Object.assign(entry, { held: null, yields: false });
 }
 
 export function hasSendable(queue: QueuedMessage[]): boolean {
   return queue.some((entry) => !entry.held);
+}
+
+// Whether a new message has to wait behind something
+export function hasEarlier(queue: QueuedMessage[]): boolean {
+  return queue.some((entry) => rank(entry) === 0);
 }
 
 // Separator used when merging several instructions into one
@@ -42,16 +65,20 @@ export function mergeUp(queue: QueuedMessage[], index: number): boolean {
   const text = queue[index].text;
   above.text = above.text && text ? `${above.text}${MERGE_SEPARATOR}${text}` : above.text || text;
   // What was held must not go out by being merged into something that is not
-  above.held ??= queue[index].held;
+  if (queue[index].held) {
+    above.held ??= queue[index].held;
+    above.yields = true;
+  }
   above.fromApp &&= queue[index].fromApp;
   queue.splice(index, 1);
   return true;
 }
 
-// Take the next instruction to send from the queue, going past the held ones. Instructions that were emptied are dropped instead of sent. null if there is nothing to send
-export function takeNext(queue: QueuedMessage[]): string | null {
+// Take the next instruction to send from the queue, going past the held ones. Instructions that were emptied are dropped instead of sent. null if there is nothing to send.
+// newComing: a new message of the user is about to be added, so what yields to it has to wait
+export function takeNext(queue: QueuedMessage[], newComing = false): string | null {
   for (;;) {
-    const index = queue.findIndex((entry) => !entry.held);
+    const index = queue.findIndex((entry) => (newComing ? rank(entry) === 0 : !entry.held));
     if (index < 0) return null;
     const text = queue.splice(index, 1)[0].text.trim();
     if (text) return text;
