@@ -20,7 +20,8 @@
   import SessionPicker from '$lib/chat/SessionPicker.svelte';
   import type { SavedSessionSummaries } from '$lib/chat/session-summaries';
   import ChatMenu from '$lib/chat/ChatMenu.svelte';
-  import { canDispatch, createQueued, mergeUp, takeNext, type QueuedMessage } from '$lib/chat/queue';
+  import UsageBars from '$lib/chat/UsageBars.svelte';
+  import { addQueued, createQueued, hasEarlier, hasSendable, holdQueued, mergeUp, pauseOf, releaseBehind, resumeQueued, takeNext, type HoldReason, type QueuedMessage } from '$lib/chat/queue';
   import { isExternalLink, LINK_ATTRIBUTE } from '$ai-chat/markdown.ts';
   import { COPY_BUTTON_CLASS, handleCopyClick } from '$ai-chat/copy.ts';
   import { PROJECT_INSTRUCTIONS } from '$lib/projects/instructions';
@@ -40,7 +41,7 @@
   import { openUrl } from '@tauri-apps/plugin-opener';
   import { commandCompletions, isCommandPrefix, isResumeCommand, matchesCommand, withAppCommands } from '$lib/chat/slash-commands';
   import { attachmentMarker, extensionForMime, imageFiles, isImagePath, quotePath } from '$lib/chat/attachments';
-  import type { BackgroundTask, ChatHost, ChatProtocol, Item, ModelChoice, NoteLevel, PermissionDecision, PermissionItem, PermissionSuggestion, QuestionItem, RemoteControlState, SessionInfo, SessionSummary, SlashCommand } from '$ai-chat/types.ts';
+  import type { BackgroundTask, ChatHost, ChatProtocol, ContextUsage, Item, ModelChoice, NoteLevel, PermissionDecision, PermissionItem, PermissionSuggestion, QuestionItem, RateLimitWindow, RemoteControlState, SessionInfo, SessionSummary, SlashCommand } from '$ai-chat/types.ts';
 
   type Props = {
     // The tab of the focused pane (it receives keys, search, Esc and the input focus)
@@ -147,20 +148,14 @@
   let sending = $state(false);
   // Instructions sent while waiting for a response. Each time the agent can accept input, the oldest one is sent, one at a time
   let queue = $state<QueuedMessage[]>([]);
-  // After Stop / Restart, the queue is not sent automatically (so the next instruction does not start right after stopping). Resume or a direct send releases it
-  let queueHeld = $state(false);
-  // Number of times the queue was held. When sending, tells whether Stop / Restart happened while waiting for attachments after Queue was pressed
+  // Number of times the queue was held, and why last. When sending, tells whether Stop / Restart happened while waiting for attachments after Queue was pressed
   let holdSerial = 0;
+  let lastHold: HoldReason = 'stop';
 
-  // Whether the hold is only that the agent was (re)started with nothing queued. The app may then queue and send by itself (enqueue),
-  // which must not happen after the user stopped the agent
-  let heldByStart = false;
-  // initialSubmit is in the queue, waiting for the first launch
-  let submitPending = false;
-
-  function holdQueue(start = false) {
-    heldByStart = start && (!queueHeld || heldByStart) && queue.length === 0;
-    queueHeld = true;
+  // Only what is in the queue now is held. Resume, or the next message of the user, releases it
+  function holdQueue(reason: HoldReason) {
+    holdQueued(queue, reason);
+    lastHold = reason;
     holdSerial++;
   }
   // Sequence number of the sent turn. If the turn changed while awaiting during a stop, do not stop the next turn
@@ -180,6 +175,8 @@
   let launching = $state(false);
   let session = $state<SessionInfo | null>(null);
   let usage = $state<string | null>(null);
+  let rateLimits = $state.raw<RateLimitWindow[]>([]);
+  let contextUsage = $state.raw<ContextUsage | null>(null);
   // Whether Claude Code's sandbox is enabled. When unknown (remote targets, Codex) it is null and nothing is shown
   let sandbox = $state<boolean | null>(null);
   // While the sandbox setting is being written. If pressed again during this time, do not overlap the setting write and the relaunch
@@ -219,6 +216,9 @@
   const canReconnect = $derived(persistent && !running && !starting && persistentId !== null && !persistentEnded);
   // While /resume is showing the list, even in the middle of a conversation
   let sessionPickerOpen = $state(false);
+  // While /resume is reading the list
+  let sessionPickerLoading = $state(false);
+  const choosingSession = $derived(sessionPickerOpen || sessionPickerLoading);
   let sessionPicker = $state<{ focusFilter: () => void }>();
   // While waiting for an answer to a permission prompt or question, it is the user's turn (`isWaitingForInput`). Do not show that the agent is working;
   // tell the page so it marks the tab bar (so the user notices even if a tab behind is waiting)
@@ -246,7 +246,7 @@
       live: ready,
       busy,
       stopped: turnStopped,
-      continues: (queue.length > 0 && !queueHeld) || sending || commandsRunning > 0,
+      continues: (hasSendable(queue) && !choosingSession) || sending || commandsRunning > 0,
     });
     if (attention) untrack(() => onAttention?.(attention));
   });
@@ -466,7 +466,11 @@
             await invoke('agent_write', { id, line: JSON.stringify(payload) });
             return true;
           } catch (e) {
-            if (current()) note(String(e), 'error');
+            if (current()) {
+              note(String(e), 'error');
+              // The turn ends here, and the rest of the queue would be lost one after another in the same way
+              holdQueue('write');
+            }
             return false;
           }
         });
@@ -496,6 +500,8 @@
       },
       setSession: (value) => current() && (session = value),
       setUsage: (value) => current() && (usage = value),
+      setRateLimits: (value) => current() && (rateLimits = value),
+      setContextUsage: (value) => current() && (contextUsage = value),
       // When no working directory was specified remotely, this is the first time the actual directory is known
       setWorkingDirectory: (cwd) => {
         if (!current()) return;
@@ -589,19 +595,21 @@
   // When switching to a different one from the current persistent session, the current one is ended if nobody has used it, and left on the target if it has been used
   // (it can be reattached from the list). Only with end (the Restart button) is the one this tab is attached to ended even if it has been used.
   // After a disconnect another tab may have taken it over, so even with end it is kept if in use.
-  // relaunch means the user is in the middle of this session (not opening it), so the screen stays at the end
-  async function startSession(resume: string | null = null, attach: string | null = null, end = false, relaunch = false) {
-    if (starting || moving) return;
+  // relaunch means the app itself restarts the agent in the middle of this session, so the screen stays at the end.
+  // Returns whether the agent was launched
+  async function startSession(resume: string | null = null, attach: string | null = null, end = false, relaunch = false): Promise<boolean> {
+    if (starting || moving) return false;
     starting = true;
-    // After relaunching, do not silently start sending the queued instructions
-    holdQueue(true);
+    // When the user restarts the agent or opens another session, do not silently start sending what was queued for the one before.
+    // The first launch, a relaunch by the app and a reconnection go on with the same work
+    if (launchedOnce && !relaunch && !(attach !== null && attach === persistentId)) holdQueue('restart');
     try {
       const wasConnected = running;
       if (running) {
         await invoke('agent_stop', { id: processId });
         running = false;
       }
-      if (destroyed) return;
+      if (destroyed) return false;
       const nextPersistentId = persistent ? (attach ?? crypto.randomUUID()) : null;
       // Reattaching to the same persistent session. Tasks keep running on the target, so keep the last list until the replay replaces it
       // (do not clear it even if attaching fails. If the list is not empty, the record has task events and the replay always resends them)
@@ -611,7 +619,7 @@
         // Keep sessions that have Remote Control connected, since they may be in use on another device (End and the ✕ in the list do end them)
         const result = remoteControl && !(end && wasConnected) ? 'kept' : await stopPersistent(previous, !(end && wasConnected));
         // If it could not be ended, do not start a new one (leave it so the user can go back to the current session with Reconnect / End)
-        if (result === null || destroyed) return;
+        if (result === null || destroyed) return false;
         // The screen is cleared after this, so show it after the launch finishes
         if (result === 'kept') {
           pendingNotes.push({ text: `the persistent session ${previous.slice(0, 8)} keeps running on ${target}. Connect to it again or end it from the session list`, level: 'info' });
@@ -631,13 +639,14 @@
       followBottom = openingAt === null;
       heldAtReply = false;
       session = null;
+      contextUsage = null;
       busy = false;
       turnStopped = false;
       ready = false;
       responded = false;
       pastSessions = [];
       projectList = [];
-      sessionPickerOpen = false;
+      closeSessionPicker();
       // Do not keep the commands reported by the previous process (including per-working-directory skills) until the new process reports
       commands = withAppCommands([]);
       remoteControl = null;
@@ -650,7 +659,7 @@
       reportedCwd = '';
       // The root can be moved in the settings between launches, so ask every time
       if (project) cwdInput = await invoke<string>('projects_prepare', { target });
-      if (destroyed) return;
+      if (destroyed) return false;
       const cwd = cwdInput || null;
       // Output can arrive before the launch response, so create it first
       protocol = createProtocol(agent, createHost(id), {
@@ -684,7 +693,7 @@
         await invoke('agent_stop', { id });
         // A new persistent session that has not been sent anything is ended, since nobody will attach to it
         if (nextPersistentId && attach === null) void stopPersistent(nextPersistentId, true);
-        return;
+        return false;
       }
       // null when no working directory was specified remotely. Leave the cwd field empty so Restart also launches without one.
       // Also null when attached to a persistent session (we do not move to the directory it was launched in). The cwd field keeps the session's value entered before attaching
@@ -704,9 +713,11 @@
         startedProtocol.start({ cwd: started.cwd });
         if (active) editor?.focus();
       }
+      return true;
     } catch (e) {
       abandonOpening();
       note(String(e), 'error');
+      return false;
     } finally {
       starting = false;
       launching = false;
@@ -851,8 +862,8 @@
     if (!busy || stopping || !protocol) return;
     stopping = true;
     turnStopped = true;
-    // We stop in order to slip in the next instruction, so do not start sending the queued instructions at the end of the turn
-    holdQueue();
+    // We stop in order to slip in the next instruction, so do not start sending what was queued before at the end of the turn
+    holdQueue('stop');
     const id = processId;
     const turn = turnSerial;
     const current = protocol;
@@ -922,7 +933,7 @@
     // When refusing, hold the queue (do not send instructions queued on the assumption that the sandbox was toggled, without toggling it)
     const refuse = (text: string) => {
       note(text, 'error');
-      holdQueue();
+      holdQueue('sandbox');
     };
     if (remote) return refuse('The sandbox setting can only be changed on the local target');
     // /sandbox on / off can be sent even mid-response. Relaunching would stop the running turn, so refuse
@@ -944,9 +955,8 @@
       sandboxRead++;
       sandbox = enabled;
       cwdInput = processCwd;
-      await startSession(session?.sessionId || processResume, null, false, true);
-      // Also when startSession returns without relaunching (e.g. mid-launch), do not send instructions queued for the process before the toggle
-      holdQueue();
+      // When it did not relaunch, do not send the instructions queued on the assumption that the sandbox was toggled
+      if (!(await startSession(session?.sessionId || processResume, null, false, true))) holdQueue('sandbox');
     } catch (e) {
       // Also when it could not be written, do not send instructions queued on the assumption that it was toggled
       refuse(String(e));
@@ -995,9 +1005,11 @@
   async function openSessionPicker(focusFilter: boolean) {
     const id = processId;
     const request = ++sessionPickerRequest;
+    sessionPickerLoading = true;
     await Promise.all([loadPastSessions(id), ...(project ? [loadProjects(id)] : [])]);
     // If we relaunched or another message was sent while waiting for the list, do not open the list afterwards
     if (id !== processId || request !== sessionPickerRequest) return;
+    sessionPickerLoading = false;
     if (pastSessions.length === 0 && projectList.length === 0) {
       note('No previous sessions in this directory');
       return;
@@ -1013,6 +1025,12 @@
     const focusedElement = document.activeElement;
     if (focusedElement && focusedElement !== document.body && !rootElement?.contains(focusedElement)) return;
     sessionPicker?.focusFilter();
+  }
+
+  function closeSessionPicker() {
+    sessionPickerOpen = false;
+    sessionPickerLoading = false;
+    sessionPickerRequest++;
   }
 
   // When a model is chosen in the ⋮ menu. With agents that can switch while running, switch on the spot
@@ -1060,29 +1078,27 @@
       await dispatch(text, true);
       return;
     }
-    // While waiting for a response, queue it. Even if the response ended while waiting for attachments, if there is an unsent queue, queue behind it
-    // (sending directly would overtake earlier queued instructions). A held queue may be overtaken, since a direct send is the signal to resume
-    // Sending while the sandbox setting is being written would have the turn stopped by the relaunch after the write, so queue it
-    if (pressedBusy || pressedCommand || busy || sandboxChanging || commandsRunning > 0 || (queue.length > 0 && !queueHeld)) {
-      // When queueing into an empty queue, do not carry over the hold from an earlier Stop / Restart
-      // (the hold is for instructions queued at the time of Stop; instructions typed after Stop may be sent as soon as it stops).
-      // An instruction where Stop was pressed after it was submitted was written before Stop, so keep it held
-      if (queue.length === 0 && pressedHold === holdSerial) queueHeld = false;
-      queue.push(createQueued(text));
-      return;
+    // While an answer is open, the agent is in the middle of a turn even when it is not busy (a turn it began by itself)
+    const waiting = pressedBusy || pressedCommand || busy || sandboxChanging || commandsRunning > 0 || waitingForInput;
+    // When Stop was pressed after it was submitted, it was written before Stop, so it is held like the others
+    const heldMeanwhile = pressedHold !== holdSerial;
+    const choosing = isResumeCommand(text);
+    // A message of the user is the signal to go on with what was held, and without choosing a session
+    if (!heldMeanwhile && !choosing) {
+      releaseBehind(queue);
+      closeSessionPicker();
     }
-    // Since the user sent it themselves, it is fine to move on to the next instruction
-    queueHeld = false;
-    await dispatch(text, true);
+    // While waiting for a response, queue it. Also queue it behind what is not sent yet and was never held, which a direct send would overtake.
+    // Sending while the sandbox setting is being written would have the turn stopped by the relaunch after the write, so queue it
+    if (waiting || heldMeanwhile || (hasEarlier(queue) && !choosing)) addQueued(queue, createQueued(text, heldMeanwhile ? lastHold : null));
+    else await dispatch(text, true);
   }
 
   // Send the user's message (directly from the input box, or the head of the queue). typed means it was sent directly from the input box
   async function dispatch(text: string, typed = false) {
     if (!protocol) return;
     if (isResumeCommand(text)) {
-      // While the list is shown we are not busy, so do not send the rest of the queue (sending would advance sessionPickerRequest and the list would disappear).
-      // If a session is chosen, startSession keeps the hold; to proceed without choosing, Resume or a direct send releases it
-      holdQueue();
+      // The queue waits while the list is shown (choosingSession). If a session is chosen, startSession holds what was queued for this one
       await openSessionPicker(typed);
       return;
     }
@@ -1094,14 +1110,13 @@
       try {
         const result = await protocol.runCommand(text);
         // If it failed, do not auto-send the instructions queued while waiting (Resume sends them)
-        if (result && !result.ok && id === processId) holdQueue();
+        if (result && !result.ok && id === processId) holdQueue('command');
       } finally {
         if (id === processId) commandsRunning--;
       }
       return;
     }
-    sessionPickerOpen = false;
-    sessionPickerRequest++;
+    closeSessionPicker();
     turnSerial++;
     turnStopped = false;
     busy = true;
@@ -1114,10 +1129,12 @@
     await protocol.send(text);
   }
 
-  // When the agent can accept input, send the head of the queue. Sending makes it busy, so the next one goes after the response ends
+  const queuePause = $derived(pauseOf({ running, starting, ready, responded, moving, waitingForInput, choosingSession, busy: busy || sandboxChanging || commandsRunning > 0 }));
+  // When the agent can accept input, send the oldest message that is not held. Sending makes it busy, so the next one goes after the response ends
   $effect(() => {
-    if (moving || sandboxChanging || commandsRunning > 0 || !canDispatch({ queued: queue.length, held: queueHeld, busy, ready, responded, running, starting })) return;
-    const text = takeNext(queue);
+    if (queuePause || !hasSendable(queue)) return;
+    // While a sent message waits for its image (sending), what it goes before is not sent
+    const text = takeNext(queue, sending);
     if (text) untrack(() => dispatch(text));
   });
 
@@ -1134,7 +1151,8 @@
   }
 
   function resumeQueue() {
-    queueHeld = false;
+    resumeQueued(queue);
+    closeSessionPicker();
   }
 
   // suggestion: the rule to save along with an allow (only from the button that shows it in full)
@@ -1324,22 +1342,17 @@
   }
 
   // A message from the app (a sub-agent's report, or an instruction of the main session). It goes through the queue, so the user sees it before it is sent.
-  // After the user stopped this agent, it stays held there. hold keeps it held in any case
-  export function enqueue(text: string, options: { hold?: boolean } = {}): 'queued' | 'held' {
-    const release = !options.hold && heldByStart && queue.length === 0;
-    queue.push(createQueued(text));
-    if (release) queueHeld = false;
-    else if (options.hold) holdQueue();
-    return queueHeld && !submitPending ? 'held' : 'queued';
+  // It is sent also after the user stopped this agent, going past what was held then. hold: it waits until the user resumes the queue
+  export function enqueue(text: string, options: { hold?: boolean } = {}) {
+    addQueued(queue, createQueued(text, options.hold ? 'reopened' : null, true));
   }
 
-  // Stops the turn for the main session, and drops what it had not sent yet. Unlike the user's Stop, a later message is sent
+  // Stops the turn for the main session, and drops what it had not sent yet
   // Returns whether a turn was going
   export async function stopTurn(): Promise<boolean> {
     queue = [];
     const stopped = busy;
     await interrupt();
-    if (queue.length === 0) heldByStart = true;
     return stopped;
   }
 
@@ -1704,16 +1717,9 @@
 
     // Queued before the launch, so that a message from enqueue does not overtake it
     const submit = untrack(() => initialSubmit);
-    if (submit) {
-      queue.push(createQueued(submit));
-      submitPending = true;
-    }
+    if (submit) queue.push(createQueued(submit));
     // Launch after registering listen (the order that does not miss output right after the process starts)
     await startSession(untrack(() => initialResume) ?? null, untrack(() => (persistent ? initialAttach : undefined)) ?? null);
-
-    // startSession holds the queue, so release it. If launching fails it stays in the queue and the user can resend it
-    if (submit && !destroyed) queueHeld = false;
-    submitPending = false;
   });
 
   onDestroy(() => {
@@ -1886,16 +1892,17 @@
     {/if}
   {/if}
 
-  {#if session || usage}
-    <div class="flex gap-4 px-3 py-1 shrink-0 bg-[#1a1208] border-b border-[#333] text-[11px] text-[#999] font-mono truncate">
+  {#if session || usage || rateLimits.length > 0 || contextUsage}
+    <!-- The bars keep their size (wrapping in a pane narrower than all of them), and the text on the left is cut off -->
+    <div class="flex items-center gap-4 px-3 py-1 shrink-0 bg-[#1a1208] border-b border-[#333] text-[11px] text-[#999] font-mono">
       {#if session}
-        <span>session {session.sessionId.slice(0, 8)}</span>
-        <span>{session.model}</span>
-        <span>{session.detail}</span>
+        <div class="min-w-0 truncate" data-annotate="session-info">
+          <span>session {session.sessionId.slice(0, 8)}</span>
+          <span class="ms-3">{session.model}</span>
+          <span class="ms-3">{session.detail}</span>
+        </div>
       {/if}
-      {#if usage}
-        <span class="ms-auto">{usage}</span>
-      {/if}
+      <UsageBars {rateLimits} context={contextUsage} text={rateLimits.length > 0 ? null : usage} {now} />
     </div>
   {/if}
 
@@ -2106,7 +2113,7 @@
   {/if}
 
   {#if queue.length > 0}
-    <MessageQueue {queue} held={queueHeld} onEdit={editQueued} onMerge={mergeQueued} onRemove={removeQueued} onResume={resumeQueue} />
+    <MessageQueue {queue} pause={queuePause} onEdit={editQueued} onMerge={mergeQueued} onRemove={removeQueued} onResume={resumeQueue} />
   {/if}
 
   <div class="flex shrink-0 border-t border-[#444]">

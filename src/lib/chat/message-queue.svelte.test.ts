@@ -2,13 +2,13 @@
 import { flushSync, mount, unmount } from 'svelte';
 import { describe, expect, it, vi } from 'vitest';
 import MessageQueue from './MessageQueue.svelte';
-import { createQueued, type QueuedMessage } from './queue';
+import { createQueued, type Pause, type QueuedMessage } from './queue';
 
-function mountQueue(texts: string[], held = false) {
+function mountQueue(texts: string[], pause: Pause | null = 'busy', held = 0) {
   const target = document.createElement('div');
   const handlers = { onEdit: vi.fn(), onMerge: vi.fn(), onRemove: vi.fn(), onResume: vi.fn() };
-  const queue = $state<QueuedMessage[]>(texts.map(createQueued));
-  const component = mount(MessageQueue, { target, props: { queue, held, ...handlers } });
+  const queue = $state<QueuedMessage[]>(texts.map((text, index) => createQueued(text, index < held ? 'stop' : null)));
+  const component = mount(MessageQueue, { target, props: { queue, pause, ...handlers } });
   flushSync();
   const buttons = () => Array.from(target.querySelectorAll('button'));
   const button = (label: string) => buttons().find((b) => b.getAttribute('aria-label') === label || b.textContent?.trim() === label) as HTMLButtonElement;
@@ -70,16 +70,29 @@ describe('MessageQueue.svelte', () => {
     unmount(component);
   });
 
-  it('shows the held state with a Resume button after Stop or Restart', () => {
+  it('tells which messages are held and why, with a Resume button', () => {
     // Arrange
-    const { target, button, handlers, component } = mountQueue(['first'], true);
+    const { target, button, handlers, component } = mountQueue(['first', 'second'], 'busy', 1);
 
     // Act
     button('Resume').click();
 
     // Assert
-    expect(target.textContent).toContain('held');
+    expect(target.textContent).toContain('1 held');
+    expect([...target.querySelectorAll('[data-annotate="held-reason"]')].map((e) => e.textContent)).toEqual(['held: queued before Stop']);
+    expect(target.textContent).toContain('sent in order when the agent is idle');
     expect(handlers.onResume).toHaveBeenCalledTimes(1);
+    unmount(component);
+  });
+
+  it.each<[Pause, string, boolean]>([
+    ['answer', 'waiting for your answer', false],
+    ['stopped', 'the agent is not running', false],
+    ['sessions', 'the session list is open', true],
+  ])('tells why it waits (%s)', (pause, text, resumable) => {
+    const { target, button, component } = mountQueue(['first'], pause);
+    expect(target.textContent).toContain(text);
+    expect(Boolean(button('Resume'))).toBe(resumable);
     unmount(component);
   });
 

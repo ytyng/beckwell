@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
-import { canDispatch, createQueued, mergeUp, rowsFor, takeNext, type DispatchState } from './queue';
+import { addQueued, createQueued, hasEarlier, hasSendable, holdQueued, mergeUp, pauseOf, releaseBehind, resumeQueued, rowsFor, takeNext, type DispatchState, type Pause, type QueuedMessage } from './queue';
 
-const queueOf = (...texts: string[]) => texts.map(createQueued);
+const queueOf = (...texts: string[]) => texts.map((text) => createQueued(text));
 const texts = (queue: { text: string }[]) => queue.map((entry) => entry.text);
 
 describe('mergeUp', () => {
@@ -85,23 +85,108 @@ describe('takeNext', () => {
   });
 });
 
-describe('canDispatch', () => {
-  const idle: DispatchState = { queued: 1, held: false, busy: false, ready: true, responded: true, running: true, starting: false };
+describe('holding', () => {
+  const add = (queue: QueuedMessage[], ...added: string[]) => added.forEach((text) => addQueued(queue, createQueued(text)));
 
-  it('sends when the agent is running, ready and idle', () => {
-    expect(canDispatch(idle)).toBe(true);
+  it('holds only what is queued at that time, and sends the rest in order', () => {
+    const queue = queueOf('old 1', 'old 2');
+    holdQueued(queue, 'stop');
+    add(queue, 'new 1', 'new 2');
+
+    expect(texts(queue)).toEqual(['new 1', 'new 2', 'old 1', 'old 2']);
+    expect([takeNext(queue), takeNext(queue), takeNext(queue)]).toEqual(['new 1', 'new 2', null]);
+    expect(hasSendable(queue)).toBe(false);
+    expect(texts(queue)).toEqual(['old 1', 'old 2']);
   });
 
-  it.each<[string, Partial<DispatchState>]>([
-    ['the queue is empty', { queued: 0 }],
-    ['the queue is held after Stop or Restart', { held: true }],
-    ['the agent is busy', { busy: true }],
-    ['the agent is not ready yet', { ready: false }],
-    ['nothing has arrived from the process yet', { responded: false }],
-    ['the process is not running', { running: false }],
-    ['the process is being restarted', { starting: true }],
-  ])('does not send while %s', (_label, change) => {
-    expect(canDispatch({ ...idle, ...change })).toBe(false);
+  it('puts every later message before what the next message of the user released', () => {
+    const queue = queueOf('old 1', 'old 2');
+    holdQueued(queue, 'stop');
+    add(queue, 'report');
+    releaseBehind(queue);
+    add(queue, 'next 1');
+    releaseBehind(queue);
+    add(queue, 'next 2');
+    expect(texts(queue)).toEqual(['report', 'next 1', 'next 2', 'old 1', 'old 2']);
+    expect(queue.some((entry) => entry.held)).toBe(false);
+  });
+
+  it('puts later messages behind what Resume released', () => {
+    const queue = queueOf('old');
+    holdQueued(queue, 'stop');
+    expect(hasEarlier(queue)).toBe(false);
+    resumeQueued(queue);
+    expect(hasEarlier(queue)).toBe(true);
+    add(queue, 'next');
+    expect(texts(queue)).toEqual(['old', 'next']);
+  });
+
+  it('does not let later messages overtake one that a released message was merged into', () => {
+    const queue = queueOf('old');
+    holdQueued(queue, 'stop');
+    add(queue, 'first', 'second');
+    releaseBehind(queue);
+    mergeUp(queue, 2);
+    add(queue, 'third');
+    expect(texts(queue)).toEqual(['first', 'second\n\nold', 'third']);
+  });
+
+  it('puts what is held again at a second Stop in the order it would have been sent', () => {
+    const queue = queueOf('old');
+    holdQueued(queue, 'stop');
+    releaseBehind(queue);
+    add(queue, 'correction');
+    holdQueued(queue, 'stop');
+    add(queue, 'correction 2');
+    expect(texts(queue)).toEqual(['correction 2', 'correction', 'old']);
+  });
+
+  it('keeps the first reason', () => {
+    const queue = queueOf('a');
+    holdQueued(queue, 'stop');
+    holdQueued(queue, 'restart');
+    expect(queue[0].held).toBe('stop');
+  });
+
+  it.each(['command', 'sandbox'] as const)('does not hold the messages of the app when a %s fails', (reason) => {
+    const queue = [createQueued('mine'), createQueued('report', null, true)];
+    holdQueued(queue, reason);
+    expect(queue.map((entry) => [entry.text, entry.held])).toEqual([['report', null], ['mine', reason]]);
+  });
+
+  it('holds the messages of the app too at Stop', () => {
+    const queue = [createQueued('report', null, true)];
+    holdQueued(queue, 'stop');
+    expect(hasSendable(queue)).toBe(false);
+  });
+
+  it.each([['stop', null], [null, 'stop']] as const)('keeps a merged message held when one of them was (%s, %s)', (above, below) => {
+    const queue = [createQueued('a', above), createQueued('b', below)];
+    mergeUp(queue, 1);
+    expect(queue.map((entry) => [entry.held, entry.yields])).toEqual([['stop', true]]);
+  });
+});
+
+describe('pauseOf', () => {
+  const idle: DispatchState = { running: true, starting: false, ready: true, responded: true, moving: false, waitingForInput: false, choosingSession: false, busy: false };
+
+  it('sends when the agent is running, ready and idle', () => {
+    expect(pauseOf(idle)).toBeNull();
+  });
+
+  it.each<[Pause, Partial<DispatchState>]>([
+    ['busy', { busy: true }],
+    ['starting', { ready: false }],
+    // Nothing has arrived from the process yet
+    ['starting', { responded: false }],
+    ['starting', { starting: true, running: false }],
+    ['stopped', { running: false, ready: false }],
+    ['moving', { moving: true }],
+    ['answer', { waitingForInput: true }],
+    ['answer', { waitingForInput: true, busy: true }],
+    ['sessions', { choosingSession: true }],
+  ])('does not send: %s %o', (pause, change) => {
+    expect(pauseOf({ ...idle, ...change })).toBe(pause);
   });
 });
 
