@@ -40,6 +40,7 @@
   import CloseTabConfirm from '$lib/CloseTabConfirm.svelte';
   import TabTooltip from '$lib/TabTooltip.svelte';
   import { tabDrag } from '$lib/tab-drag';
+  import { addToFamily, draggedTabs, dropPlace, familyParts, gatherFamilies, moveFamily } from '$lib/tab-families';
   import { LEFT_TAB_BAR_WIDTH, tabSideFor, type TabPosition, type TabSide } from '$lib/tab-position';
   import {
     addToGroups,
@@ -48,7 +49,6 @@
     DEFAULT_PANE_BREAKPOINTS,
     gridFor,
     groupsOf,
-    moveInGroups,
     neighbor,
     regroup,
     slotAt,
@@ -145,6 +145,8 @@
   const paneCapacity = $derived(capacityOf(grid));
   const split = $derived(paneCapacity > 1);
   const tabGroups = $derived(groupsOf(tabs.map((t) => ({ id: t.id, group: t.group ?? 0 }))));
+  const familyEntries = $derived(tabs.map((t) => ({ id: t.id, group: t.group ?? 0, main: (t.subagent && mainTabOf(t.subagent)?.id) ?? null })));
+  const tabParts = $derived(familyParts(familyEntries));
   const visibleGroup = $derived.by(() => {
     if (activeTabId !== null) return tabs.find((t) => t.id === activeTabId)?.group ?? null;
     return emptyPane?.group ?? tabGroups[0]?.key ?? null;
@@ -454,6 +456,23 @@
     return classes.join(' ');
   }
 
+  /** The classes of the frame around a main tab and its sub-agents (app.css) */
+  function tabFamilyClasses(id: number): string {
+    const part = tabParts.get(id);
+    if (!part) return '';
+    const classes = ['tab-family'];
+    if (part !== 'main') classes.push('tab-family-child');
+    if (part === 'main' || part === 'detached') classes.push('tab-family-first');
+    if (part === 'last' || part === 'detached') classes.push('tab-family-last');
+    return classes.join(' ');
+  }
+
+  /** For a sub-agent away from its main tab: whose it is, since the frame cannot show it */
+  function detachedFrom(tab: TabInfo): string | undefined {
+    const main = tabParts.get(tab.id) === 'detached' && tab.subagent ? mainTabOf(tab.subagent) : undefined;
+    return main && `Sub-agent of "${shownTitle(main.id)}"`;
+  }
+
   /** A pane's rect in px, within the chat box */
   function slotBox(slot: Slot, box: Box): Box {
     const rect = slotRect(slot, grid);
@@ -640,12 +659,12 @@
 
   // A replacement (Open on the new tab screen, Move…) keeps the position and the group. A new tab joins the end of the visible group
   // if it has room, otherwise starts a new group at the right end
-  // behind: the ID of the tab to open it beside, without bringing the new one to the front (a sub-agent)
-  function addTab(tab: TabInfo, replaceId?: number, behind?: number) {
+  // mainId: the ID of the main tab of a sub-agent, which opens in its family without coming to the front
+  function addTab(tab: TabInfo, replaceId?: number, mainId?: number) {
     if (tab.kind !== 'launcher') void loadAvatar(tab.target);
     const index = replaceId === undefined ? -1 : tabs.findIndex((t) => t.id === replaceId);
     if (index === -1) {
-      const entries = addToGroups(tabs.map((t) => ({ id: t.id, group: t.group ?? 0 })), tab.id, behind === undefined ? visibleGroup : (tabs.find((t) => t.id === behind)?.group ?? null), paneCapacity);
+      const entries = mainId === undefined ? addToGroups(familyEntries, tab.id, visibleGroup, paneCapacity) : addToFamily(familyEntries, tab.id, mainId, paneCapacity);
       const at = entries.findIndex((entry) => entry.id === tab.id);
       tab.group = entries[at].group;
       tabs.splice(at, 0, tab);
@@ -655,7 +674,7 @@
     }
     if (replaceId !== undefined) summarizer?.untrack(replaceId);
     if (replaceId !== undefined) toolContexts = { ...toolContexts, [replaceId]: undefined };
-    if (behind === undefined) activateTab(tab.id);
+    if (mainId === undefined) activateTab(tab.id);
   }
 
   function draftStorage(): Storage | undefined {
@@ -887,10 +906,14 @@
   const tabBarLayoutKey = $derived(
     [tabSide, activeTabId, ...tabs.map((t) => `${t.id}:${tabNameOverride(t.userTitle, t.autoTitle) ?? t.title}:${t.agentState ?? ''}`)].join('\u0000'),
   );
+  function withMain(tab: TabInfo, text: string): string {
+    const from = detachedFrom(tab);
+    return from ? `${text}\n${from}` : text;
+  }
   /** The tab description (the front tab's title attribute). The user's name goes first so it can be read even when truncated */
   function tabHoverText(tab: TabInfo, hasAvatar: boolean): string {
     const hover = tabHoverTitle(tab.title, tab.target, hasAvatar);
-    return tabTitle(tab.userTitle ? `${tab.userTitle}\n${hover}` : hover, tab.agentState === 'needs-answer');
+    return withMain(tab, tabTitle(tab.userTitle ? `${tab.userTitle}\n${hover}` : hover, tab.agentState === 'needs-answer'));
   }
   /**
    * The tooltip heading. The name shown in the tab bar (the user's name or the LLM's name) first, and the original title (with the target) on the next line.
@@ -899,7 +922,7 @@
   function tabTooltipTitle(tab: TabInfo, hasAvatar: boolean): string {
     const hover = tabHoverTitle(tab.title, tab.target, hasAvatar);
     const name = tabNameOverride(tab.userTitle, tab.autoTitle);
-    return tabTitle(name && name !== hover ? `${name}\n${hover}` : hover, tab.agentState === 'needs-answer');
+    return withMain(tab, tabTitle(name && name !== hover ? `${name}\n${hover}` : hover, tab.agentState === 'needs-answer'));
   }
   function hideTabTooltip() {
     hoveredTab = null;
@@ -1179,7 +1202,11 @@
   async function restoreTabs(saved: SavedTab[], active: number | null) {
     restoring = true;
     try {
-      const opened = saved.map((tab) => {
+      const ordered = gatherFamilies(saved, (tab) => {
+        const parent = tab.kind === 'chat' ? tab.subagent?.parent : undefined;
+        return parent === undefined ? undefined : saved.find((t) => t.kind === 'chat' && t.project && t.draftId === parent);
+      });
+      const opened = ordered.map((tab) => {
         if (tab.kind === 'launcher') return createLauncherTab();
         const id = tab.kind === 'terminal'
           ? createTerminalTab(tab.target, tab.agent, undefined, tab.draft, tab.cwd)
@@ -1199,7 +1226,7 @@
         }
         return id;
       });
-      const activeId = active === null ? undefined : opened[active];
+      const activeId = active === null ? undefined : opened[ordered.indexOf(saved[active])];
       if (activeId !== undefined) activateTab(activeId);
       await tick();
       subagents.tellInterrupted();
@@ -1291,6 +1318,15 @@
     const anchor = activeTabId === null ? tabGroups.find((g) => g.key === visibleGroup)?.ids[0] : undefined;
     grid = next;
     if (capacityChanged) {
+      // Bring back the sub-agents that the previous groups kept away from their main tab
+      const gathered = gatherFamilies(tabs, (t) => t.subagent && mainTabOf(t.subagent));
+      if (gathered.some((tab, index) => tab.id !== tabs[index].id)) {
+        // WebKit takes the focus from a moved name input without a blur
+        const renaming = renamingTabId !== null;
+        finishRenameTab(true);
+        tabs = gathered;
+        if (renaming) focusFocusedPane();
+      }
       const entries = regroup(tabs.map((t) => t.id), paneCapacity);
       tabs.forEach((tab, index) => (tab.group = entries[index].group));
       if (activeTabId === null && tabs.length > 0) activateTabQuietly(anchor ?? tabs[0].id);
@@ -1416,20 +1452,22 @@
     return next.ids[Math.min(position, next.ids.length - 1)];
   }
 
-  // Dragging in the tab bar. A tab can move into another group, and an overflow starts a new group to its right. The visible group
+  // Dragging in the tab bar. The place comes from dropPlace, and a main tab takes its sub-agents along. A tab can move into another group, and an overflow starts a new group to its right. The visible group
   // is the focused tab's group (if that tab moves to another group, that group is shown).
   // Reorders do not happen in rapid succession, so save right away without throttling
   function reorderTab(sourceId: number, targetId: number, before: boolean) {
-    const moved = moveInGroups(tabs.map((t) => ({ id: t.id, group: t.group ?? 0 })), sourceId, targetId, before, paneCapacity);
+    const moved = moveFamily(familyEntries, sourceId, { id: targetId, before }, paneCapacity);
     if (!moved) return;
+    const besideEmptyPane = activeTabId === null && emptyPane ? tabs.find((t) => t.group === emptyPane!.group)?.id : undefined;
     const byId = new Map(tabs.map((t) => [t.id, t]));
     tabs = moved.map((entry) => {
       const tab = byId.get(entry.id)!;
       tab.group = entry.group;
       return tab;
     });
-    // If the last tab of the group whose empty pane had the focus moved, follow that tab (the group is gone)
-    if (activeTabId === null && emptyPane && !tabs.some((t) => t.group === emptyPane!.group)) activateTab(sourceId);
+    // If the last tab of the group whose empty pane had the focus moved, follow that tab (the group is gone).
+    // It is not always the dragged one: a main tab takes its sub-agents along
+    if (besideEmptyPane !== undefined && !tabs.some((t) => t.group === emptyPane?.group)) activateTab(besideEmptyPane);
     void saver.flush();
   }
 
@@ -1782,16 +1820,16 @@
     class="flex shrink-0 bg-[#141414] border-[#333] text-xs select-none {tabsOnLeft ? 'flex-col border-r' : 'items-stretch h-8 border-b'}"
     style:width={tabsOnLeft ? `${LEFT_TAB_BAR_WIDTH}px` : undefined}
   >
-    <div class="flex {tabsOnLeft ? 'tab-bar-left flex-col min-h-0 overflow-x-hidden overflow-y-auto' : 'flex-1 min-w-0 overflow-x-auto'}" data-annotate="tab-bar" bind:this={tabBarElement} use:tabDrag={{ vertical: tabsOnLeft, onMove: reorderTab, onStart: startTabDrag, onEnd: endTabDrag }}>
+    <div class="flex {tabsOnLeft ? 'tab-bar-left flex-col min-h-0 overflow-x-hidden overflow-y-auto' : 'flex-1 min-w-0 overflow-x-auto'}" data-annotate="tab-bar" bind:this={tabBarElement} use:tabDrag={{ vertical: tabsOnLeft, movesWith: (id) => draggedTabs(familyEntries, id), placeFor: (source, target, before) => dropPlace(familyEntries, source, target, before), onMove: reorderTab, onStart: startTabDrag, onEnd: endTabDrag }}>
       <!-- Tabs stay in a single keyed each (wrapping them in per-group elements would recreate the tab elements on a regroup:
            a name being edited loses its selection, and Chromium sends a mouseenter to the tab under the pointer).
-           While split, the group frames are drawn with per-tab classes (tabGroupClasses) -->
+           The group frames while split (tabGroupClasses) and the frames around sub-agents (tabFamilyClasses) are drawn with per-tab classes -->
       {#each tabs as tab, index (tab.id)}
         {@const avatar = avatarOf(tab)}
         <!-- The pointer entering and leaving is only for showing the tooltip (TabTooltip); the buttons inside handle the actions -->
         <!-- svelte-ignore a11y_no_static_element_interactions -->
         <div
-          class="group relative touch-none flex items-center border-[#333] cursor-default {tabsOnLeft ? 'h-8 shrink-0 border-b' : 'min-w-0 max-w-[200px] border-r'} {tabClasses(tab.id === activeTabId, tab.agentState === 'needs-answer')} {tabGroupClasses(tab.id)}"
+          class="group relative touch-none flex items-center border-[#333] cursor-default {tabsOnLeft ? 'h-8 shrink-0 border-b' : 'min-w-0 max-w-[200px] border-r'} {tabFamilyClasses(tab.id)} {tabClasses(tab.id === activeTabId, tab.agentState === 'needs-answer')} {tabGroupClasses(tab.id)}"
           data-tab-id={tab.id}
           style={tab.id === activeTabId ? `background-color: ${TERMINAL_BG_COLOR};` : ''}
           title={tab.id === activeTabId ? tabSummaryTitle(tabHoverText(tab, avatar !== undefined), summaryBarShown ? undefined : tabSummaryOverride(tab.userSummary, tab.summary)) : undefined}
@@ -1801,6 +1839,9 @@
           }}
           onmousedown={() => (hoveredTab = null)}
         >
+          {#if tabParts.has(tab.id) && tabParts.get(tab.id) !== 'main'}
+            <span class="tab-family-chip" aria-hidden="true"></span>
+          {/if}
           {#if renamingTabId === tab.id}
             <!-- The tab name input box (CYBERNEURA-DEV-1512). Keys are stopped here and not passed to the tab or input box shortcuts
                  (Cmd+1–9 are caught by the window capture, so they still work while editing) -->
@@ -1835,6 +1876,9 @@
             ondblclick={() => startRenameTab(tab.id)}
           >
             {@render tabIndicator(tab, index)}
+            {#if detachedFrom(tab)}
+              <span class="shrink-0 text-[#a59ac4]" role="img" aria-label={detachedFrom(tab)} data-annotate="detached-subagent">↳</span>
+            {/if}
             {#if tab.kind === 'terminal'}
               <span class="shrink-0 font-mono text-[10px] text-[#666]">&gt;_</span>
             {/if}

@@ -92,7 +92,8 @@ function flatten(groups: readonly { key: number; ids: number[] }[]): GroupEntry[
   return groups.flatMap((group) => group.ids.map((id) => ({ id, group: group.key })));
 }
 
-function unusedKey(entries: readonly GroupEntry[]): number {
+/** A number for a new group */
+export function unusedKey(entries: readonly GroupEntry[]): number {
   return entries.reduce((max, entry) => Math.max(max, entry.group), -1) + 1;
 }
 
@@ -113,22 +114,23 @@ export function addToGroups(entries: readonly GroupEntry[], id: number, visibleK
 }
 
 /**
- * Moves source before (before) or after target, into target's group. The overflow (the last tab) starts a new group right after it.
- * null when neither the order nor the groups change
+ * Moves the sources, next to each other, before (before) or after target, into target's group. The overflow (the tabs at the end)
+ * starts new groups right after it. null when neither the order nor the groups change
  */
-export function moveInGroups(entries: readonly GroupEntry[], sourceId: number, targetId: number, before: boolean, capacity: number): GroupEntry[] | null {
-  if (sourceId === targetId) return null;
+export function moveInGroups(entries: readonly GroupEntry[], sourceIds: readonly number[], targetId: number, before: boolean, capacity: number): GroupEntry[] | null {
+  if (sourceIds.includes(targetId) || !sourceIds.every((id) => entries.some((entry) => entry.id === id))) return null;
   const groups = groupsOf(entries);
-  const source = groups.find((group) => group.ids.includes(sourceId));
   const destination = groups.find((group) => group.ids.includes(targetId));
-  if (!source || !destination) return null;
-  source.ids.splice(source.ids.indexOf(sourceId), 1);
-  destination.ids.splice(destination.ids.indexOf(targetId) + (before ? 0 : 1), 0, sourceId);
+  if (!destination) return null;
+  for (const group of groups) group.ids = group.ids.filter((id) => !sourceIds.includes(id));
+  destination.ids.splice(destination.ids.indexOf(targetId) + (before ? 0 : 1), 0, ...sourceIds);
   const kept = groups.filter((group) => group.ids.length > 0);
-  const index = kept.indexOf(destination);
-  if (destination.ids.length > Math.max(1, capacity)) {
-    kept.splice(index + 1, 0, { key: unusedKey(entries), ids: destination.ids.splice(Math.max(1, capacity)) });
-  }
+  const size = Math.max(1, capacity);
+  const overflow = destination.ids.splice(size);
+  const firstKey = unusedKey(entries);
+  const added: typeof groups = [];
+  while (overflow.length > 0) added.push({ key: firstKey + added.length, ids: overflow.splice(0, size) });
+  kept.splice(kept.indexOf(destination) + 1, 0, ...added);
   const moved = flatten(kept);
   const same = moved.length === entries.length && moved.every((entry, i) => entry.id === entries[i].id && entry.group === entries[i].group);
   return same ? null : moved;

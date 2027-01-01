@@ -229,6 +229,41 @@ describe('tabDrag', () => {
     // Assert
     expect(onMove).not.toHaveBeenCalled();
   });
+
+  it('marks the tabs that move along, and draws the line and drops where placeFor says', () => {
+    // Arrange
+    const { items, onMove, action, pointer } = ctx;
+    action.update?.({ onMove, movesWith: (id) => [id, 2], placeFor: () => ({ id: 2, before: false }) });
+
+    // Act
+    pointer('pointerdown', items[0].firstChild!, 50);
+    pointer('pointermove', window, 210);
+    const dragged = items.map((item) => 'tabDragging' in item.dataset);
+    const marked = items.map((item) => item.dataset.tabDrop);
+    pointer('pointerup', window, 210, 0);
+
+    // Assert
+    expect(dragged).toEqual([true, true, false]);
+    expect(marked).toEqual([undefined, 'after', undefined]);
+    expect(onMove).toHaveBeenCalledWith(1, 2, false);
+    expect(items.some((item) => 'tabDragging' in item.dataset)).toBe(false);
+  });
+
+  it('does not move where placeFor has no place', () => {
+    // Arrange
+    const { items, onMove, action, pointer } = ctx;
+    action.update?.({ onMove, placeFor: () => null });
+
+    // Act
+    pointer('pointerdown', items[0].firstChild!, 50);
+    pointer('pointermove', window, 280);
+    const marked = items.some((item) => 'tabDrop' in item.dataset);
+    pointer('pointerup', window, 280, 0);
+
+    // Assert
+    expect(marked).toBe(false);
+    expect(onMove).not.toHaveBeenCalled();
+  });
 });
 
 describe('tabDrag with the tab bar on the left', () => {
