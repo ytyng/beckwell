@@ -13,6 +13,7 @@ This app aims for a user experience like Claude Desktop, and makes chatting with
 - **Chat tab**: a chat screen that talks to Claude Code, Codex and OpenCode in JSON, without going through a terminal
 - **Terminal tab**: an xterm.js terminal (WebGL rendering, Nerd Font support) and an ACE editor input area. Command + Enter sends the input to the terminal
 - **Multiple tabs**: chats and terminals side by side in the same tab bar
+- **Tool panes**: files, a file preview with a Markdown editor, a terminal, the sub-agents and the background processes, in panes around the chat
 - **Remote targets**: open chats and terminals on an SSH server or inside a Kubernetes deployment
 - **Persistent sessions**: keep Claude on an SSH target running even when the connection drops or the tab is closed, and reconnect later to continue
 - **Cmd + click to open links**: opens URLs in the terminal in the default browser
@@ -41,7 +42,7 @@ Not available on Windows:
 
 - Showing and switching Claude's sandbox (Claude Code's sandbox does not exist on Windows). The `claude-code` provider for tab names and summaries is also unavailable, because it is started with the sandbox required (unverified). The `fm` provider is macOS only
 - The op-bridge reverse tunnel (`opBridge` is ignored)
-- Opening a sub-terminal in "the directory the shell is currently in" (it opens in the directory the tab was opened in). Tab restore also goes back to the directory the tab was opened in, not where the shell `cd`'d to
+- Opening the terminal pane in "the directory the shell is currently in" (it opens in the directory the tab was opened in). Tab restore also goes back to the directory the tab was opened in, not where the shell `cd`'d to
 - Recording Objective-C exceptions (`exceptions.log`)
 
 ## Tech stack
@@ -127,7 +128,8 @@ The Release also carries the signed update files (`Beckwell.app.tar.gz`, the `.e
 beckwell/
 ├── src/                      # Frontend source code
 │   ├── routes/              # SvelteKit routes
-│   │   ├── +page.svelte    # Main page (tabs, input area for terminals)
+│   │   ├── +page.svelte    # Main page (tabs, tool panes, input area for terminals)
+│   │   ├── preview/        # A window that shows one file
 │   │   └── +layout.svelte  # Layout
 │   ├── lib/
 │   │   ├── ChatTab.svelte       # The screen of one chat tab
@@ -135,8 +137,10 @@ beckwell/
 │   │   ├── NewTab.svelte        # The new tab screen
 │   │   ├── tab-spec.ts          # What is chosen on a new tab
 │   │   ├── terminal-session.ts  # The xterm of one terminal tab
-│   │   ├── SideTerminal.svelte  # The terminal that opens beside a chat tab
-│   │   ├── side-terminal.ts     # How that pane widens the window, and width calculations
+│   │   ├── tool-panes.ts        # Layout of the panes of a tab
+│   │   ├── panes/               # The tool bar and the frame and small lists of the panes
+│   │   ├── projects/            # Project tabs: tools, sub-agents, file list, file preview
+│   │   ├── SideTerminal.svelte  # The terminal pane
 │   │   └── show-window.ts       # Showing the window after the first render
 │   └── app.css             # Global styles
 ├── src-tauri/               # Tauri (Rust) source code
@@ -215,9 +219,25 @@ When a reply ends, or a permission request or a question arrives, in a chat tab 
 - Turn each of them off in **Settings…**, or with `notifications` in the configuration file
 - On macOS, the OS asks for notification permission the first time. Until it is allowed, nothing appears (change it in System Settings → Notifications → Beckwell; banners do not appear during a Focus mode either)
 
+### Tool panes
+
+The row of buttons above a tab shows and hides its tool panes. They are placed around the chat (or the terminal of a terminal tab), and the window never changes its size for them.
+
+| Pane | What it shows | In |
+|---|---|---|
+| Files | The files of the project | Project tabs and their sub-agents |
+| Preview | The chosen file. Markdown can be edited | Project tabs and their sub-agents |
+| Terminal | A shell in the tab's directory (see "Terminal pane") | Chat and terminal tabs |
+| Sub-agents | The sub-agents and their state. Click one to go to its tab | Project tabs |
+| Background processes | The background tasks Claude Code is running | Chat tabs |
+
+- A narrow window shows only the chat. In a wider one panes open by themselves: the terminal from 1000px, the preview from 1200px once a file was chosen, the files from 1400px, and the two lists from 1400px while they have something to show. Change the widths in **Settings…** or with `toolPanes` (0: never). In a terminal tab nothing opens by itself
+- Once you press a button, that pane stays as you chose in that tab, whatever the width. The choice is restored with the tab
+- Drag a bar between panes to change their sizes. Drag the header of a pane to move it: near the left or right edge of another pane to put it beside that one, or to its upper or lower half to stack them (up to 3). Esc cancels either. All tabs share one layout, and it is remembered
+
 ### Split panes
 
-When the tab area of the window (its width includes a side terminal opened to the right of a tab) gets larger than the values in the `panes` setting, the tabs are laid out in panes. Each value the width goes past adds a column, and each value the height goes past adds a row (up to 3 values each, so up to 4 x 4). By default, a width over 1100 gives two columns side by side, and rows are not split.
+Tabs can be shown side by side. This is off by default: set the widths and heights from which to split in **Settings…** or with `panes`. Each value the width of the tab area (with the tool panes) goes past adds a column, and each value the height goes past adds a row (up to 3 values each, so up to 4 x 4). The tool panes shown are those of the focused tab.
 
 - While split, the tab bar draws the tabs in groups. A group holds up to one tab per pane. Clicking a tab shows its group and focuses that pane. The frame of the visible group and the frame of the focused pane are blue
 - A group's tabs fill the panes from left to right, starting at the top row. Unused panes stay empty (tabs of other groups are not brought in). Clicking an empty pane opens a new tab screen in that group
@@ -247,7 +267,7 @@ The state of the open tabs is written to `~/.config/beckwell/tabs.json` (the sam
 |---|---|
 | Chat | Target, agent, the `cwd` field, the continuation of the conversation (Claude uses `--resume`, Codex `thread/resume`; persistent sessions reconnect), model, the input box draft |
 | Terminal | Target, what to start, working directory (locally, where the shell `cd`'d to), the input area draft |
-| Both | Tab order, the front tab, tab names and summaries given by the LLM, whether a sub-terminal was open (and its working directory) |
+| Both | Tab order, the front tab, tab names and summaries given by the LLM, the tool panes you opened or closed (and the directory of the terminal pane) |
 
 A terminal tab just opens a new shell; the screen output and running programs do not come back (a terminal tab that starts Claude / Codex becomes a new interactive session). A chat tab's conversation continues only if that session's record still exists (a session where nothing was sent opens as a new session; if the record has been deleted, a note says the start failed, so start a new session with Start). Tabs for targets removed from the configuration are not opened. Changes in the last second or so before quitting (a draft being typed, etc.) may be lost.
 
@@ -283,7 +303,7 @@ Starts Claude Code (the `claude` command in stream-json mode) or Codex (`codex a
 - For local Claude, Claude Code's sandbox state (`Sandbox` / `No Sandbox`) appears at the top. Clicking `Sandbox` disables the sandbox for that working directory and restarts as a continuation of the same session. What it rewrites is `sandbox.enabled` in `.claude/settings.local.json` at the root of the Git repository (outside a repository, the working directory) (the same place as Claude Code's `/sandbox`). The sandbox of other sessions in the same repository is disabled too. This file is created if it does not exist, so keep it out of Git. `/sandbox on` enables it again
 - Local Claude can use Claude in Chrome (the Chrome extension) (it is started with `--chrome`). On remote targets it is not available, because the other side cannot connect to your local Chrome
 - A Claude session can be moved with Move… to another target (or another directory on the same target) and continued there (see below)
-- Pressing the terminal icon at the top opens a sub-terminal to the right of the chat (see "Sub-terminal" below)
+- The buttons above the tab open a terminal and other panes beside the chat (see "Tool panes")
 - Closing the tab ends the session (except persistent sessions; see below)
 
 On remote targets, the `claude` / `codex` command must be installed on the server and logged in. Connecting to a macOS target over ssh can end up `Not logged in`, because the credentials (Keychain) cannot be read.
@@ -325,13 +345,16 @@ A project tab is for asking without first choosing a repository or folder. On th
 - The agent runs in the projects folder (`~/beckwell-projects`, or `projects.dir`). For work worth keeping, it creates `<YYYYMMDD>-<topic>/` there and keeps a summary of the conversation in `PROJECT.md`. Small questions are just answered
 - `beckwell.json` in the same folder is written by the app: the machine, the start date, the status and the sessions the work was done in
 - Ask "have we done this before?" and the agent searches the records of past projects
-- For a large part of the work, or one that belongs in a repository, the agent starts sub-agents (Claude, Codex or OpenCode, on the same target). Each one is an ordinary chat tab in the right folder: watch it, answer its permission requests, or write to it. The bar at the top of the project tab lists them
+- For a large part of the work, or one that belongs in a repository, the agent starts sub-agents (Claude, Codex or OpenCode, on the same target). Each one is an ordinary chat tab in the right folder: watch it, answer its permission requests, or write to it. The **Sub-agents** pane lists them, and while it is closed, the bar at the top of the project tab
 - When a sub-agent ends its turn, its answer is saved in `subagents/` in the project folder and sent to the project tab. If you have stopped the project tab, it waits in the queue until you press Resume
 - With `projects.indexDir` set to a folder your machines share (for example `~/Library/Mobile Documents/com~apple~CloudDocs/beckwell-index` in iCloud Drive), the summary of each project is also copied to `<indexDir>/<machine>/<project>.md`. An agent on another machine then answers "we are already doing this, on that machine, in that session". It is off by default, because the summaries leave the machine. Only summaries are shared, not the files or the conversation, and each machine writes only its own folder, so the machines need different names
 - The first time a session uses a folder for a project's sub-agent, a card shows the agent, the folder and the whole prompt, and nothing starts until you press **Allow**. The folder is then remembered for that session and project, also when the session is resumed. On a target with `skipPermissions`, the card warns that the sub-agent will not ask about anything after that. Another session that takes up the project is asked again (a read-only permission does not cover changing files). Folders inside it are asked about separately. `projects.confirmSubagents` can also be `always` or `never`. The answers are kept in `project-approvals.json` next to the configuration file; delete it to be asked again
 - Up to 4 sub-agents work at a time (`projects.maxSubagents`), and two of them cannot change files in the same git working tree at once. Sub-agents use your own permission settings. A read-only one cannot write at all in Codex, and runs without MCP servers; in Claude the edit tools are off, but a shell command can still write if your rules allow it, so it is asked about as one that can change files; OpenCode cannot be started read-only
 - Quitting Beckwell cuts off the sub-agents that are working. On the next launch their tabs reopen, and the project tab shows a held message about each
-- **Files** in the header shows the files of the project beside the conversation, with previews of Markdown, PDF, images, CSV / TSV, `.xlsx` (the values of the first 1000 rows and 100 columns) and text. Web pages are shown as text. Other files, such as `.xls` and `.docx`, open in the default app
+- A new project tab lists your projects to go on with: every one that has a `beckwell.json`, whichever agent worked on it, and the sessions of this tab's agent that belong to no project. `Claude` / `Codex` marks tell who worked on each. Choosing a session of the other agent opens it with that agent in the same tab
+- The **Files** pane shows the files of the project. Click a file for a preview of Markdown, PDF, images, CSV / TSV, `.xlsx` (the values of the first 1000 rows and 100 columns) and text: in the **Preview** pane when the window is at least 1200px wide, otherwise in a window of its own. Web pages are shown as text. Other files, such as `.xls` and `.docx`, open in the default app
+- Right-click a file for **Open in Pane**, **Open in New Window**, **Reveal in Finder**, **Copy Full Path**, **Insert Path into Chat** (`[@/full/path]`) and **Type Path into Terminal** (typed, not run)
+- **Edit** in the preview of a Markdown file opens an editor (⌘S saves), and **Preview** shows the result. If the file was changed on the disk meanwhile, by the agent for example, it is not overwritten: you are told, and keep your edits until you discard them. Closing the tab or the window, or choosing another file, asks about unsaved edits; quitting with ⌘Q does not
 - If you edit `PROJECT.md` yourself, the agent has to carry your edits over before it can replace the file
 - `AGENTS.md` and `CLAUDE.md` in the projects folder explain the layout to agents opened there outside Beckwell. They are created once and never overwritten
 - **On an SSH target**, the agent, its sub-agents and the records are all on the target. The folder and the limits come from the `projects` section of `~/.config/beckwell/config.yaml` on the target, if it has one (its `config_override_command` is not run); otherwise the defaults are used. Only `confirmSubagents` is taken from this machine, and the allowed folders are kept here, because agents on the target could change the settings there. The target needs only a plain `sh`. **Files** previews files up to 20 MB from there
@@ -352,15 +375,13 @@ Choosing Claude / Codex as the Agent runs that command (on remote targets, you a
 
 Exiting the shell (`exit`) closes the tab.
 
-### Sub-terminal
+### Terminal pane
 
-You can open another terminal to the right of chat tabs and terminal tabs. In a chat tab, use the icon in the header; in a terminal tab, the semi-transparent icon overlaid at the top right.
+Another terminal beside a chat tab or a terminal tab. Show it with the terminal button above the tab; in a chat tab it also opens by itself in a window at least 1000px wide.
 
 - It is a shell on the same target and working directory as the tab (`startupCommand` is not run). In a local terminal tab, it opens in the directory that shell is currently in
-- Whether it is open is per tab; new tabs have it closed. Drag the divider to change its width
-- If there is free space to the right of the window on the screen (or the left, if not enough), the window is widened by half its current width (at least 400px). When there is no space, or the window is already widened for another tab, it splits the current content 2:1 without widening
-- Closing it with ✕ (or, in a chat tab, the icon in the header) restores the original width if this tab widened the window (not if you resized the window after it was widened)
-- Pressing ⌘F in the sub-terminal searches it, including the scrollback. Enter / ⇧Enter (or ⌘G / ⌘⇧G) move to the next / previous match, and Esc closes. If one line is selected in the terminal when you open the search bar, that becomes the search term
+- The button hides the pane and keeps the shell running. ✕ in the pane ends the shell
+- Pressing ⌘F in the terminal pane searches it, including the scrollback. Enter / ⇧Enter (or ⌘G / ⌘⇧G) move to the next / previous match, and Esc closes. If one line is selected in the terminal when you open the search bar, that becomes the search term
 
 ### Command line
 
@@ -460,7 +481,7 @@ ${HOME}/.config/beckwell/config.yaml
 
 ### Settings screen
 
-**Settings…** (Cmd+,) in the app menu edits this file with a form. It covers adding and editing targets (`targets`), the startup tab, the position of the tab bar (`tabPosition`) and split panes (`panes`) (both applied as soon as they are saved), tab names and summaries (`tabSummary`), and `config_override_command`.
+**Settings…** (Cmd+,) in the app menu edits this file with a form. It covers adding and editing targets (`targets`), the startup tab, the position of the tab bar (`tabPosition`), the tool panes (`toolPanes`) and split panes (`panes`) (all applied as soon as they are saved), tab names and summaries (`tabSummary`), and `config_override_command`.
 
 - The API key (`tabSummary.apiKey`) is not shown on screen. Choosing "Get it from 1Password (recommended) — see below" lets you copy an example of the YAML to store in 1Password and the `op read "op://<vault>/<item>/<field>"` to write in `config_override_command`. "Enter it here (stored as plain text in config.yaml)" writes it to config.yaml in plain text
 - Values provided by `config_override_command` show "Overridden by 1Password", cannot be edited, and are never written back to config.yaml. **Test** runs the command and shows only the number of values it overrides
@@ -557,8 +578,10 @@ tabSummary:
   - `maxSubagents`: how many sub-agents may work at the same time (default 4, 1 to 16)
   - `confirmSubagents`: when to ask before a sub-agent starts: `new-folder` (default), `always` or `never`
   - `indexDir`: a folder shared between machines, to which the summaries are copied (default: none). The folder above it must exist
+- `toolPanes`: from which window width the tool panes open by themselves (optional). 0: never. See "Tool panes"
+  - `terminalMinWidth` (default 1000), `previewMinWidth` (default 1200; in a narrower window a file opens in a window of its own), `filesMinWidth` (default 1400), `listsMinWidth` (default 1400; sub-agents and background processes)
 - `panes`: split panes (optional). See "Split panes"
-  - `columnBreakpoints`: add a column each time the width goes past one of these (default `[1100]`). Up to 3 ascending whole numbers greater than 0. `[]` never splits side by side
+  - `columnBreakpoints`: add a column each time the width goes past one of these (default `[]`). Up to 3 ascending whole numbers greater than 0. `[]` never splits side by side
   - `rowBreakpoints`: add a row each time the height goes past one of these (default `[]`). The same rules as `columnBreakpoints`
 
 ### Tab names and summaries

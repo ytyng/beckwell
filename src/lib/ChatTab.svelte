@@ -12,7 +12,6 @@
   import { createProtocol, formatAge, formatElapsed, modelChoices, type ChatAgent } from '$lib/chat';
   import { parsePersistentSessions, type PersistentSummary } from '$lib/chat/persistent';
   import Markdown from '$lib/chat/Markdown.svelte';
-  import TerminalIcon from '$lib/TerminalIcon.svelte';
   import ChatActionIcon from '$lib/chat/ChatActionIcon.svelte';
   import { addInputTab, initialInputTabs, inputTabsDraft, MAX_INPUT_TABS, switchInputTab, type InputTabs } from '$lib/chat/input-tabs';
   import QuestionCard from '$lib/chat/QuestionCard.svelte';
@@ -27,7 +26,9 @@
   import { PROJECT_INSTRUCTIONS } from '$lib/projects/instructions';
   import { createProjectTools, PROJECT_TOOL_SERVER } from '$lib/projects/tools';
   import type { PendingApproval, SubagentTools, TurnEnd } from '$lib/projects/subagents';
-  import FileExplorer from '$lib/projects/FileExplorer.svelte';
+  import ProjectPicker from '$lib/projects/ProjectPicker.svelte';
+  import { projectOfSession, type ProjectEntry, type RowSession } from '$lib/projects/project-list';
+  import type { ToolContext } from '$lib/tool-panes';
   import ApprovalCard from '$lib/projects/ApprovalCard.svelte';
   import SubagentBar, { type SubagentLink } from '$lib/projects/SubagentBar.svelte';
   import { ruleText } from '$lib/chat/rule-text';
@@ -76,9 +77,14 @@
     onAttention?: (attention: Attention) => void;
     // Called after the session record has been moved to another target. The page replaces this tab with one that resumes at the destination
     onMoveSession?: (move: { target: string; cwd: string; resume: string; notes: TransferNote[]; message: string; model: string }) => void;
-    // Whether a terminal is open beside this tab. onToggleTerminal opens it (with this tab's target and cwd) or closes it
-    terminalOpen?: boolean;
-    onToggleTerminal?: (cwd: string | null) => void;
+    // What the tool panes of this tab need to know
+    onToolContext?: (context: ToolContext) => void;
+    // These are shown in their tool panes, so not here
+    subagentsInPane?: boolean;
+    tasksInPane?: boolean;
+    // In a project tab: a session of another agent was chosen in the list. The page opens it in the place of this tab
+    // Returns why it could not. draft is read when this tab is about to be replaced; null: it has to stay
+    onOpenSession?: (session: RowSession, draft: () => string | null) => Promise<string | void>;
     // Model for the first launch (the one chosen in the tab before the move). Empty means the default model
     initialModel?: string;
     // Persistent session (only Claude on an ssh target). Runs the agent detached on the target,
@@ -115,7 +121,7 @@
     // Tab names and summaries remembered per session. Shown in the list of sessions to resume
     sessionSummaries?: SavedSessionSummaries;
   };
-  let { active, visible, rect, target, avatar, agent, presetMessage, initialSubmit, initialCwd, initialResume, initialAttach, initialNotes, initialModel, persistent = false, askPermissions = false, project = false, subagentTools, subagents = [], approvals = [], onAnswerApproval, mainTab, subagent, onShowTab, onTurnStart, onTurnEnd, initialFromTop = false, generation, allocateProcessId, onTitleChange, onAgentStateChange, onAttention, onMoveSession, terminalOpen = false, onToggleTerminal, onActivity, onStateChange, summaryBar = false, summaryAvailable = false, onToggleSummaryBar, sessionSummaries }: Props = $props();
+  let { active, visible, rect, target, avatar, agent, presetMessage, initialSubmit, initialCwd, initialResume, initialAttach, initialNotes, initialModel, persistent = false, askPermissions = false, project = false, subagentTools, subagents = [], approvals = [], onAnswerApproval, mainTab, subagent, onShowTab, onTurnStart, onTurnEnd, initialFromTop = false, generation, allocateProcessId, onTitleChange, onAgentStateChange, onAttention, onMoveSession, onToolContext, subagentsInPane = false, tasksInPane = false, onOpenSession, onActivity, onStateChange, summaryBar = false, summaryAvailable = false, onToggleSummaryBar, sessionSummaries }: Props = $props();
   const remote = target !== LOCAL_TARGET;
   const agentLabel = AGENT_LABELS[agent];
   // Replaced by the list the agent reports once it launches (Claude)
@@ -191,6 +197,8 @@
   let sandboxRead = 0;
   // Past sessions that can be resumed. The list is shown on screen until the conversation starts
   let pastSessions = $state<SessionSummary[]>([]);
+  // In a project tab: the projects on the target, shown in the same place together with the sessions
+  let projectList = $state<ProjectEntry[]>([]);
   // ID of the persistent session this tab is (or was) attached to. The directory name on the target
   let persistentId = $state<string | null>(null);
   // The agent of the attached persistent session has exited. There is nothing to reattach to
@@ -211,7 +219,7 @@
   const canReconnect = $derived(persistent && !running && !starting && persistentId !== null && !persistentEnded);
   // While /resume is showing the list, even in the middle of a conversation
   let sessionPickerOpen = $state(false);
-  let sessionPicker = $state<SessionPicker>();
+  let sessionPicker = $state<{ focusFilter: () => void }>();
   // While waiting for an answer to a permission prompt or question, it is the user's turn (`isWaitingForInput`). Do not show that the agent is working;
   // tell the page so it marks the tab bar (so the user notices even if a tab behind is waiting)
   const waitingForInput = $derived(isWaitingForInput(items));
@@ -286,7 +294,7 @@
   // Whether the conversation has started. If there are only notes and app-side commands (/status etc.), it has not started yet
   const startsConversation = (item: Item) => item.kind !== 'note' && item.kind !== 'command';
   const showPastSessions = $derived(
-    pastSessions.length > 0 && (sessionPickerOpen || !items.some(startsConversation)),
+    (pastSessions.length > 0 || projectList.length > 0) && (sessionPickerOpen || !items.some(startsConversation)),
   );
   const showRunningSessions = $derived(runningSessions.length > 0 && !items.some(startsConversation));
   let logElement: HTMLDivElement;
@@ -306,9 +314,11 @@
   // $state because it is used to show the Move button
   let processResume = $state<string | null>(null);
   // Value of the cwd field when the current process was launched. The list of past sessions is for this directory
-  let processCwd = '';
+  let processCwd = $state('');
   // Working directory reported by the agent (when launched remotely without one specified, processCwd is empty and only this is known)
-  let reportedCwd = '';
+  let reportedCwd = $state('');
+  // The first launch is over, so the directory is as known as it gets
+  let launchedOnce = $state(false);
   let rootElement = $state<HTMLDivElement>();
   // Note to show after the resumed conversation has been laid out, when the process was relaunched after a stop
   let restartNote: string | null = null;
@@ -469,6 +479,7 @@
         ready = value;
         if (value) openFromTop = false;
         if (value && processResume === null) loadPastSessions(id);
+        if (value && project) loadProjects(id);
         if (value && persistent) loadRunningSessions(id);
         if (value && restartNote) {
           note(restartNote);
@@ -536,6 +547,19 @@
       if (id === processId) pastSessions = list;
     } catch (e) {
       if (id === processId) note(`Could not list the past sessions: ${e}`);
+    }
+  }
+
+  async function loadProjects(id: number) {
+    const resumed = processResume;
+    try {
+      const list = await invoke<ProjectEntry[]>('project_list', { target });
+      if (id !== processId) return;
+      projectList = list;
+      if (resumed) currentProject = projectOfSession(list, resumed) ?? currentProject;
+    } catch (e) {
+      // The sessions are listed anyway
+      if (id === processId) note(`Could not list the projects: ${e}`);
     }
   }
 
@@ -612,6 +636,7 @@
       ready = false;
       responded = false;
       pastSessions = [];
+      projectList = [];
       sessionPickerOpen = false;
       // Do not keep the commands reported by the previous process (including per-working-directory skills) until the new process reports
       commands = withAppCommands([]);
@@ -685,13 +710,17 @@
     } finally {
       starting = false;
       launching = false;
+      launchedOnce = true;
     }
   }
 
-  // The files of the projects, beside the conversation (project tabs and their sub-agents)
-  let filesOpen = $state(false);
+  // For the tool panes (the files are of the projects: project tabs and their sub-agents)
   let currentProject = $state<string | null>(untrack(() => subagent?.project) ?? null);
   let filesRevision = $state(0);
+  $effect(() => {
+    const context: ToolContext = { cwd: processCwd || reportedCwd || null, settled: launchedOnce && !starting, project: currentProject, filesRevision, backgroundTasks };
+    untrack(() => onToolContext?.(context));
+  });
 
   // The session recorded in a project (the one calling the tool). A call can only come from a session that has started
   function projectSession() {
@@ -937,6 +966,24 @@
     startSession(sessionId);
   }
 
+  // From the list of projects. The latest session of a project can be one of the other agent
+  async function resumeProjectSession(chosen: RowSession, of: string | null) {
+    if (starting) return;
+    if (chosen.agent !== agent) {
+      const wasBusy = busy;
+      const problem = await onOpenSession?.(chosen, () => {
+        // An image still being saved, or a turn started meanwhile, would be lost with this tab
+        if (sending || pendingBatches > 0 || (busy && !wasBusy)) return null;
+        // The queued instructions go along with the draft, as in Move…
+        return [draftText(), ...queue.map(({ text }) => text)].map((text) => text.trim()).filter(Boolean).join('\n\n');
+      });
+      if (problem) note(problem);
+      return;
+    }
+    currentProject = of;
+    resumeSession(chosen.sessionId);
+  }
+
   // Number of the request waiting for the /resume list. Advanced when another message is sent during the wait, which invalidates the old request
   let sessionPickerRequest = 0;
 
@@ -946,10 +993,10 @@
   async function openSessionPicker(focusFilter: boolean) {
     const id = processId;
     const request = ++sessionPickerRequest;
-    await loadPastSessions(id);
+    await Promise.all([loadPastSessions(id), ...(project ? [loadProjects(id)] : [])]);
     // If we relaunched or another message was sent while waiting for the list, do not open the list afterwards
     if (id !== processId || request !== sessionPickerRequest) return;
-    if (pastSessions.length === 0) {
+    if (pastSessions.length === 0 && projectList.length === 0) {
       note('No previous sessions in this directory');
       return;
     }
@@ -1378,6 +1425,16 @@
     );
   }
 
+  /** Puts a file of the target into the message, e.g. from the files pane */
+  export function insertPath(path: () => Promise<string>) {
+    if (moving) return;
+    insertInOrder([{ label: 'the path', text: async () => attachmentMarker(await path()) }]);
+  }
+
+  function insertText(text: string) {
+    insertInOrder([{ label: text, text: async () => text }]);
+  }
+
   // Pasted images. Caught before ACE receives them as text, placed in tmp, and a marker is inserted
   function handlePaste(event: ClipboardEvent) {
     const files = imageFiles(event.clipboardData);
@@ -1749,30 +1806,6 @@
         />
       </label>
     </div>
-    {#if project || subagent}
-      <button
-        type="button"
-        class="px-2 h-7 rounded {filesOpen ? 'bg-[#4a4a4a] hover:bg-[#555] text-white' : 'bg-[#333] hover:bg-[#444] text-[#ccc]'}"
-        title={filesOpen ? 'Close the files' : 'Show the files of the project'}
-        aria-pressed={filesOpen}
-        onclick={() => (filesOpen = !filesOpen)}
-        data-annotate="toggle-files"
-      >Files</button>
-    {/if}
-    {#if onToggleTerminal}
-      <button
-        type="button"
-        class="flex items-center justify-center w-8 h-7 rounded disabled:opacity-40 {terminalOpen ? 'bg-[#4a4a4a] hover:bg-[#555] text-white' : 'bg-[#333] hover:bg-[#444] text-[#ccc]'}"
-        title={terminalOpen ? 'Close the terminal' : `Open a terminal on ${target} in the working directory of this chat`}
-        aria-label={terminalOpen ? 'Close the terminal' : 'Open a terminal'}
-        aria-pressed={terminalOpen}
-        disabled={!terminalOpen && starting}
-        onclick={() => onToggleTerminal(processCwd || reportedCwd || null)}
-        data-annotate="toggle-terminal"
-      >
-        <TerminalIcon />
-      </button>
-    {/if}
     {#if movableSessionId && onMoveSession}
       <button
         type="button"
@@ -1864,11 +1897,10 @@
     </div>
   {/if}
 
-  {#if subagents.length > 0}
+  {#if subagents.length > 0 && !subagentsInPane}
     <SubagentBar {subagents} onShow={(tabId) => onShowTab?.(tabId)} />
   {/if}
 
-  <div class="flex flex-1 min-h-0">
   <div class="relative flex-1 min-w-0 min-h-0 flex flex-col">
     {#if findOpen}
       <!-- Esc is handled on the whole find bar (so it can be closed even after focus moves to the previous / next buttons) -->
@@ -2034,7 +2066,22 @@
           </div>
         </div>
       {/if}
-      {#if showPastSessions}
+      {#if showPastSessions && project}
+        <ProjectPicker
+          bind:this={sessionPicker}
+          projects={projectList}
+          sessions={pastSessions}
+          summaries={sessionSummaries}
+          {agent}
+          disabled={starting}
+          onResume={resumeProjectSession}
+          onContinue={(name, title) => {
+            currentProject = name;
+            insertText(`Continue the project ${name} (${title}).`);
+          }}
+          onLeave={focusInput}
+        />
+      {:else if showPastSessions}
         <SessionPicker bind:this={sessionPicker} sessions={pastSessions} summaries={sessionSummaries} disabled={starting} onResume={resumeSession} onLeave={focusInput} />
       {/if}
     </div>
@@ -2046,10 +2093,6 @@
         data-annotate="waiting-below"
       >Waiting for your answer ↓</button>
     {/if}
-  </div>
-  {#if filesOpen}
-    <FileExplorer {target} project={currentProject} revision={filesRevision} onClose={() => (filesOpen = false)} />
-  {/if}
   </div>
 
   {#if approvals.length > 0}
@@ -2125,7 +2168,7 @@
     {/if}
   </div>
 
-  {#if backgroundTasks.length > 0}
+  {#if backgroundTasks.length > 0 && !tasksInPane}
     <BackgroundTasks tasks={backgroundTasks} onClose={focusInput} />
   {/if}
 </div>

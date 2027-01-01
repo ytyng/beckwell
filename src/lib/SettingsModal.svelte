@@ -26,6 +26,7 @@
     type Toggle,
   } from './settings-form';
   import { AGENT_LABELS, CHAT_AGENTS } from './tab-spec';
+  import { DEFAULT_TOOL_PANE_WIDTHS } from './tool-panes';
 
   interface Props {
     onClose: () => void;
@@ -48,6 +49,13 @@
   let view = $state<SettingsView | null>(null);
   let loadError = $state<string | null>(null);
   let initial = $state<FormValues | null>(null);
+  const TOOL_PANE_FIELDS = [
+    { key: 'terminalMinWidth', label: 'Terminal' },
+    { key: 'previewMinWidth', label: 'File preview (narrower: a window of its own)' },
+    { key: 'filesMinWidth', label: 'Files of a project' },
+    { key: 'listsMinWidth', label: 'Sub-agents and background processes, while there are any' },
+  ] as const;
+
   let values = $state<FormValues | null>(null);
   let saving = $state(false);
   let loadingOverride = $state(false);
@@ -413,7 +421,7 @@
         <!-- Panes -->
         <section class="flex flex-col gap-2">
           <div role="heading" aria-level="3" class={heading}>Panes</div>
-          <span class={muted}>Splits the tab area of the window into panes when it is larger than these sizes (in points; the width includes the terminal beside a tab). Each pane shows a tab of the selected group.</span>
+          <span class={muted}>Splits the tab area of the window into panes when it is larger than these sizes (in points; the width includes the tool panes). Each pane shows a tab of the selected group.</span>
           <div class="grid grid-cols-2 gap-2">
             <label class="flex flex-col gap-1">
               <span>Add a column past these widths <span class={muted}>(panes.columnBreakpoints)</span></span>
@@ -427,6 +435,23 @@
           <span class={muted}>Up to 3 ascending whole numbers, separated by commas. Empty never splits that way. Applied when saved.</span>
           {@render notes('panes.columnBreakpoints')}
           {@render notes('panes.rowBreakpoints')}
+        </section>
+
+        <!-- Tool panes -->
+        <section class="flex flex-col gap-2">
+          <div role="heading" aria-level="3" class={heading}>Tool panes</div>
+          <span class={muted}>The panes around a chat open by themselves when the window is at least this wide (in points; 0: never). The buttons in the toolbar open and close them in any window. Applied when saved.</span>
+          <div class="grid grid-cols-2 gap-2">
+            {#each TOOL_PANE_FIELDS as { key, label } (key)}
+              <div class="flex flex-col gap-1">
+                <label class="flex flex-col gap-1">
+                  <span>{label} <span class={muted}>(toolPanes.{key})</span></span>
+                  <input class={input} inputmode="numeric" placeholder={String(DEFAULT_TOOL_PANE_WIDTHS[key])} spellcheck="false" data-annotate={`input-toolPanes-${key}`} disabled={locked(`toolPanes.${key}`)} value={values.toolPanes[key]} oninput={(e) => values && (values.toolPanes[key] = e.currentTarget.value)} />
+                </label>
+                {@render notes(`toolPanes.${key}`)}
+              </div>
+            {/each}
+          </div>
         </section>
 
         <!-- Connections -->

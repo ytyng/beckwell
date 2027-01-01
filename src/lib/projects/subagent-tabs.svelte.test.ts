@@ -21,6 +21,8 @@ vi.mock('@tauri-apps/api/core', () => ({
         return { nextTabId: 1, generation: 1 };
       case 'agent_reset':
         return { highestId: 0, generation: 1 };
+      case 'project_list':
+        return [];
       case 'get_targets':
         return { targets: [{ name: 'local', kind: 'local', agents: ['claude', 'codex', 'opencode'], skipPermissions: false }, { name: 'server', kind: 'ssh', agents: ['claude', 'codex'], skipPermissions: true }], error: null };
       case 'get_startup_settings':
@@ -62,7 +64,18 @@ vi.mock('@tauri-apps/api/window', () => ({
   }),
 }));
 vi.mock('$lib/show-window', () => ({ showWindowAfterFirstPaint: () => {} }));
-vi.mock('$lib/terminal-session', () => ({ TERMINAL_BG_COLOR: '#141414', TerminalSession: class {} }));
+vi.mock('$lib/terminal-session', () => ({
+  TERMINAL_BG_COLOR: '#141414',
+  // The terminal pane opens by itself in a window this wide
+  TerminalSession: class {
+    setActive() {}
+    async start() {}
+    async open() {}
+    async sendInput() {}
+    focus() {}
+    dispose() {}
+  },
+}));
 vi.mock('ace-builds', () => {
   const noop = () => {};
   const session = { setMode: noop, setUseWrapMode: noop, on: noop, destroy: noop, getValue: () => '' };

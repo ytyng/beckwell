@@ -6,7 +6,7 @@
   import { LOCAL_TARGET } from '$lib/tab-spec';
   import { findKeyAction, formatFindCount, initialFindQuery } from '$lib/terminal-find';
 
-  // The sub-terminal opened to the right of a tab. It opens a bare shell that does not run startupCommand, with the same target and directory as the tab.
+  // The shell in the terminal pane of a tab. It opens a bare shell that does not run startupCommand, with the same target and directory as the tab.
   // id is numbered the same way as terminal tabs (the start_shell ID)
   type Props = {
     id: number;
@@ -14,14 +14,19 @@
     cwd: string | null;
     generation: number;
     active: boolean;
+    // Whether it takes the focus when it opens (the user asked for it)
+    focusOnOpen?: boolean;
+    // The shell ended
     onClose: () => void;
   };
-  let { id, target, cwd, generation, active, onClose }: Props = $props();
+  let { id, target, cwd, generation, active, focusOnOpen = false, onClose }: Props = $props();
 
   let host: HTMLDivElement;
   let terminal = $state.raw<TerminalSession | null>(null);
   // Sending close_shell before start_shell has finished registering misses and leaves the PTY behind, so wait for it when closing
   let startPromise: Promise<void> = Promise.resolve();
+  let markStarted = () => {};
+  const started = new Promise<void>((resolve) => (markStarted = resolve));
   let destroyed = false;
   const unlisteners: UnlistenFn[] = [];
 
@@ -33,7 +38,6 @@
   let findIndex = $state(-1);
   let findCount = $state(0);
 
-  // Move focus only right after opening (when the tab comes to the front, the chat input box receives it)
   // Read active first (if terminal?. stops at null, active is not read and does not become a dependency)
   $effect(() => {
     const visible = active;
@@ -70,10 +74,21 @@
     }
     if (destroyed) return;
     startPromise = session.start(generation, target, 'shell', cwd ?? undefined, true);
+    markStarted();
     startPromise.catch((e) => session.write(`\r\n[could not start the terminal: ${e}]\r\n`));
     await session.open({ onTitleChange: () => {} });
-    if (active && !destroyed) session.focus();
+    if (focusOnOpen && active && !destroyed) session.focus();
   });
+
+  export function focus() {
+    terminal?.focus();
+  }
+
+  /** Types text at the prompt, without Enter */
+  export function type(text: string) {
+    started.then(() => (destroyed ? undefined : terminal?.sendInput(text))).catch((e) => console.error('Failed to send input:', e));
+    terminal?.focus();
+  }
 
   function runFind(direction: 1 | -1, incremental: boolean) {
     if (!findQuery) {
@@ -135,6 +150,7 @@
 
   onDestroy(() => {
     destroyed = true;
+    markStarted();
     unlisteners.forEach((unlisten) => unlisten());
     terminal?.dispose();
     startPromise.catch(() => {}).then(() => invoke('close_shell', { id })).catch(() => {});
@@ -142,21 +158,6 @@
 </script>
 
 <div class="absolute inset-0 flex flex-col bg-[#231003]" onkeydowncapture={handleKeydown} role="presentation">
-  <header class="flex items-center gap-2 px-3 h-10 shrink-0 bg-[#141414] border-b border-[#333] text-xs text-[#ccc]">
-    <span class="shrink-0 font-mono text-[#888]">&gt;_</span>
-    {#if target !== LOCAL_TARGET}
-      <span class="shrink-0 px-1.5 py-0.5 rounded bg-[#5a3d14] text-[#eee]">{target}</span>
-    {/if}
-    <span class="truncate min-w-0 flex-1" title={cwd ?? ''}>{cwd ?? '~'}</span>
-    <button
-      type="button"
-      class="shrink-0 w-6 h-6 rounded text-[#999] hover:bg-[#333] hover:text-[#eee]"
-      aria-label="Close terminal"
-      title="Close terminal"
-      onclick={onClose}
-      data-annotate="close-side-terminal"
-    >×</button>
-  </header>
   <div class="relative flex-1 min-h-0" bind:this={host}>
     {#if findOpen}
       <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->

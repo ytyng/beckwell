@@ -46,7 +46,7 @@ realdir() {
   real=${real%x}; real=${real%"$nl"}
   case $real in *"$nl"*) fail "A folder name with a line break cannot be used" ;; esac
 }
-t= lock=
+t= lock= mode=
 clean() { [ -z "$t" ] || rm -rf "$t"; [ -z "$lock" ] || rmdir "$lock" 2>/dev/null; }
 trap clean EXIT
 trap 'exit 1' HUP INT TERM
@@ -54,6 +54,17 @@ trap 'exit 1' HUP INT TERM
 enter() {
   realdir "$1"
   { cd -P -- "$1/$2" 2>/dev/null && here=$(pwd -P) && [ "$here" = "${real%/}/$2" ]; } || fail "$1/$2 is not a directory"
+}
+# Keeps the other writers of the project entered out, until the script ends
+take_lock() {
+  i=0
+  until mkdir .beckwell.lock 2>/dev/null; do
+    # Left behind by a connection that was cut
+    [ -z "$(find .beckwell.lock -prune -mmin +1 2>/dev/null)" ] || rmdir .beckwell.lock 2>/dev/null
+    i=$((i + 1)); [ "$i" -le 50 ] || fail "$here is in use"
+    sleep 0.2
+  done
+  lock="$here/.beckwell.lock"
 }
 # Collects standard input, and checks that all $1 bytes arrived
 receive() {
@@ -70,9 +81,10 @@ put() {
   s=; case $1 in */*) s=/${1%/*} ;; esac
   (
     cd -P -- ".$s" && [ "$(pwd -P)" = "$here$s" ] || fail "$here$s is not a directory"
-    b=${1##*/}; n=".beckwell-${t##*/}"
+    # A name can begin with a dash
+    b=./${1##*/}; n=".beckwell-${t##*/}"
     { [ ! -L "$b" ] && [ ! -d "$b" ]; } || fail "$here/$1 is not a regular file"
-    { (set -C; cat "$t/out" > "$n") 2>/dev/null && mv -f "$n" "$b"; } || { rm -f "$n"; fail "Failed to write $here/$1 on the target"; }
+    { (set -C; cat "$t/out" > "$n") 2>/dev/null && { [ -z "$mode" ] || chmod "$mode" "$n"; } && mv -f "$n" "$b"; } || { rm -f "$n"; fail "Failed to write $here/$1 on the target"; }
   ) || exit 1
   off=$((off + $2))
 }
@@ -131,14 +143,7 @@ const COMMIT_SCRIPT: &str = r#"project "$1" "$2"; enter "$1" "$2"; sum=$3; shift
 total=0; i=0
 for a do i=$((i + 1)); [ $((i % 2)) = 1 ] || total=$((total + a)); done
 receive "$total"
-i=0
-until mkdir .beckwell.lock 2>/dev/null; do
-  # Left behind by a connection that was cut
-  [ -z "$(find .beckwell.lock -prune -mmin +1 2>/dev/null)" ] || rmdir .beckwell.lock 2>/dev/null
-  i=$((i + 1)); [ "$i" -le 50 ] || fail "$here is in use"
-  sleep 0.2
-done
-lock="$here/.beckwell.lock"
+take_lock
 { [ ! -L beckwell.json ] && [ "$(cksum < beckwell.json)" = "$sum" ]; } || fail "beckwell: changed"
 while [ $# -gt 0 ]; do
   case $1 in */*) mkdir "${1%/*}" 2>/dev/null ;; esac
@@ -154,6 +159,18 @@ ls -1r | head -n LIMIT | while IFS= read -r p; do
   printf '\n%s record %s\n' "$m" "$p"; head -c MAX "$p/beckwell.json"
   [ -f "$p/PROJECT.md" ] && [ ! -L "$p/PROJECT.md" ] || continue
   printf '\n%s summary %s\n' "$m" "$p"; head -c MAX "$p/PROJECT.md"
+done
+printf '\n%s end\n' "$m"
+"#;
+
+// mark, root. The records of the projects changed last
+const RECORDS_SCRIPT: &str = r#"m=$1; cd "$2" 2>/dev/null || { printf '\n%s end\n' "$m"; exit 0; }
+n=0
+ls -1t ./*/beckwell.json 2>/dev/null | while IFS= read -r p; do
+  p=${p#./}; p=${p%/beckwell.json}
+  [ -d "./$p" ] && [ ! -L "./$p" ] && [ -f "./$p/beckwell.json" ] && [ ! -L "./$p/beckwell.json" ] || continue
+  printf '\n%s record %s\n' "$m" "$p"; head -c 262144 "./$p/beckwell.json"
+  n=$((n + 1)); [ "$n" -lt LIMIT ] || break
 done
 printf '\n%s end\n' "$m"
 "#;
@@ -254,6 +271,24 @@ const READ_SCRIPT: &str = r#"[ -f "$p" ] || fail "$p is not a regular file"
 s=$(wc -c < "$p" | tr -d ' ')
 [ "$s" -le "$4" ] || fail "This file is $((s / 1048576)) MB. Files over $(($4 / 1048576)) MB on a target are not previewed"
 cat "$p"
+"#;
+
+// After WALK. $4 is the size of the text the edit started from and $5 the size of the new one; both are on standard input.
+// The new file keeps who can read it (only the last three digits of the mode, which an agent may have set)
+const WRITE_SCRIPT: &str = r#"[ -f "$p" ] || fail "$p is not a regular file"
+enter "$1" "$2"
+receive "$(($4 + $5))"
+take_lock
+# From here on by the folder entered, like put, not by the path checked before
+s=; case $3 in */*) s=/${3%/*} ;; esac
+b=./${3##*/}
+at() { cd -P -- ".$s" 2>/dev/null && [ "$(pwd -P)" = "$here$s" ] && [ ! -L "$b" ] && [ -f "$b" ]; }
+head -c "$4" "$t/in" | (at && cmp -s - "$b") || fail "beckwell: changed"
+mode=$(at && { stat -c %a "$b" 2>/dev/null || stat -f %Lp "$b" 2>/dev/null; })
+mode=${mode#"${mode%???}"}
+off=$4
+put "$3" "$5"
+echo saved
 "#;
 
 #[derive(Debug, Clone)]
@@ -538,9 +573,11 @@ impl Remote {
 
     pub fn list_files(&self, path: &str) -> Result<Vec<FileEntry>, String> {
         if path.is_empty() {
-            let names = self.read_marked(PROJECTS_SCRIPT, &[&self.env.root], "list the projects")?;
-            let names = names.into_iter().filter(|(kind, name, _)| kind == "record" && is_project_name(name));
-            return Ok(names.map(|(_, name, _)| FileEntry { name, directory: true, size: 0, modified: None }).collect());
+            let names = self.read_marked(RECORDS_SCRIPT, &[&self.env.root], "list the projects")?;
+            let mut names: Vec<String> = names.into_iter().map(|(_, name, _)| name).filter(|name| is_project_name(name)).collect();
+            // The names start with the date: newest first
+            names.sort_by(|a, b| b.cmp(a));
+            return Ok(names.into_iter().map(|name| FileEntry { name, directory: true, size: 0, modified: None }).collect());
         }
         let (project, rest) = split_path(path)?;
         let output = self.call(&format!("{WALK}{LIST_SCRIPT}"), &[&self.env.root, project, rest], "list the files")?;
@@ -561,9 +598,37 @@ impl Remote {
         let max = PREVIEW_MAX_BYTES.to_string();
         run(&self.run, &format!("{WALK}{READ_SCRIPT}"), &[&self.env.root, project, rest, &max], None, "read the file", TRANSFER_TIMEOUT)
     }
+
+    pub fn write_file(&self, path: &str, text: &str, original: &str) -> Result<(), String> {
+        check_edit(path, text)?;
+        let (project, rest) = split_path(path)?;
+        let sizes = [original.len().to_string(), text.len().to_string()];
+        let input = [original.as_bytes(), text.as_bytes()].concat();
+        match run(&self.run, &format!("{WALK}{WRITE_SCRIPT}"), &[&self.env.root, project, rest, &sizes[0], &sizes[1]], Some(input), "save the file", TRANSFER_TIMEOUT) {
+            Ok(output) if output.starts_with(b"saved") => Ok(()),
+            Ok(_) => Err("The target did not confirm that the file was saved".into()),
+            Err(e) if e == CHANGED => Err(EDIT_CONFLICT.into()),
+            Err(e) => Err(e),
+        }
+    }
+
+    pub fn full_path(&self, path: &str) -> Result<String, String> {
+        if path.is_empty() {
+            return Ok(self.env.root.clone());
+        }
+        let (project, rest) = split_path(path)?;
+        run(&self.run, WALK, &[&self.env.root, project, rest], None, "find the file", TIMEOUT)?;
+        Ok(self.path(path))
+    }
+
+    pub fn list_projects(&self) -> Result<Vec<ProjectEntry>, String> {
+        let records = self.read_marked(RECORDS_SCRIPT, &[&self.env.root], "list the projects")?;
+        let parse = |(_, name, text): (String, String, String)| Some((name, serde_json::from_str(&text).ok()?));
+        Ok(project_entries(records.into_iter().filter(|(_, name, _)| is_project_name(name)).filter_map(parse)))
+    }
 }
 
-fn new_mark() -> String {
+pub(super) fn new_mark() -> String {
     use std::hash::{BuildHasher, Hasher};
     // RandomState is seeded from the system's random numbers
     let random = || std::collections::hash_map::RandomState::new().build_hasher().finish();
@@ -970,6 +1035,40 @@ mod tests {
     }
 
     #[test]
+    fn an_edit_is_saved_only_over_the_text_it_started_from() {
+        use std::os::unix::fs::PermissionsExt;
+        let server = server("edit", "");
+        let project = server.remote.create("x", "X", session("s"), NOW).unwrap().project;
+        let folder = server.home.join("beckwell-projects").join(&project);
+        std::fs::create_dir(folder.join("a b")).unwrap();
+        let (path, file) = (format!("{project}/a b/c$(x).md"), folder.join("a b/c$(x).md"));
+        std::fs::write(&file, "one\n").unwrap();
+        assert_eq!(server.remote.full_path(&path).unwrap(), file.to_string_lossy());
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o4644)).unwrap();
+        server.remote.write_file(&path, "two\n\n", "one\n").unwrap();
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "two\n\n");
+        assert_eq!(std::fs::metadata(&file).unwrap().permissions().mode() & 0o7777, 0o644);
+        assert_eq!(server.remote.write_file(&path, "three", "one\n").unwrap_err(), EDIT_CONFLICT);
+        assert!(server.remote.write_file(&format!("{project}/new.md"), "x", "").is_err());
+        assert!(server.remote.write_file(&format!("{project}/beckwell.json"), "{}", "").is_err());
+        std::os::unix::fs::symlink(&file, folder.join("link.md")).unwrap();
+        assert!(server.remote.write_file(&format!("{project}/link.md"), "x", "two\n\n").is_err());
+        assert!(server.remote.full_path(&format!("{project}/link.md")).is_err());
+        assert!(server.remote.full_path(&format!("{project}/gone.md")).is_err());
+        assert_eq!(server.remote.full_path(&project).unwrap(), folder.to_string_lossy());
+        std::fs::write(folder.join("-n.md"), "a").unwrap();
+        server.remote.write_file(&format!("{project}/-n.md"), "b", "a").unwrap();
+        assert_eq!(std::fs::read_to_string(folder.join("-n.md")).unwrap(), "b");
+        assert!(hidden(&folder).is_empty() && hidden(&folder.join("a b")).is_empty());
+
+        std::fs::create_dir_all(server.home.join("beckwell-projects/20200101-broken")).unwrap();
+        std::fs::write(server.home.join("beckwell-projects/20200101-broken/beckwell.json"), "{").unwrap();
+        let list = server.remote.list_projects().unwrap();
+        assert_eq!(list.len(), 1);
+        assert_eq!((list[0].project.as_str(), list[0].sessions.len()), (project.as_str(), 1));
+    }
+
+    #[test]
     fn a_lock_left_by_a_cut_connection_is_taken_after_a_while() {
         let server = server("lock", "");
         let project = server.remote.create("x", "X", None, NOW).unwrap().project;
@@ -978,6 +1077,20 @@ mod tests {
         let old = std::time::SystemTime::now() - Duration::from_secs(300);
         std::fs::File::open(&lock).unwrap().set_modified(old).unwrap();
         server.remote.add_subagent(&project, subagent(), NOW).unwrap();
+        assert!(!lock.exists());
+
+        // An edit waits for the other writers too
+        let file = lock.with_file_name("a.md");
+        std::fs::write(&file, "one").unwrap();
+        std::fs::create_dir(&lock).unwrap();
+        let held = lock.clone();
+        let release = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(600));
+            std::fs::write(held.with_file_name("a.md"), "other").unwrap();
+            std::fs::remove_dir(&held).unwrap();
+        });
+        assert_eq!(server.remote.write_file(&format!("{project}/a.md"), "two", "one").unwrap_err(), EDIT_CONFLICT);
+        release.join().unwrap();
         assert!(!lock.exists());
     }
 }

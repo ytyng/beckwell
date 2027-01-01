@@ -41,6 +41,27 @@ export function decodeText(bytes: Uint8Array): string | null {
   }
 }
 
+/** The text of a file exactly as it is, with its byte order mark. null: not text */
+export function fileText(bytes: Uint8Array): string | null {
+  if (bytes.includes(0)) return null;
+  try {
+    return new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytes);
+  } catch {
+    return null;
+  }
+}
+
+/** What an editor gets of a file (no byte order mark, \n between lines), and how to put back what was taken out.
+ *  A file that mixes line endings gets the one of its first line */
+export function editable(raw: string): { text: string; restore: (text: string) => string } {
+  const mark = raw.startsWith('\ufeff') ? '\ufeff' : '';
+  const newline = /\r\n|\r|\n/.exec(raw)?.[0] ?? '\n';
+  return {
+    text: raw.slice(mark.length).replace(/\r\n?/g, '\n'),
+    restore: (text) => mark + text.replaceAll('\n', newline),
+  };
+}
+
 export function formatSize(bytes: number): string {
   if (bytes < 1024) return `${bytes} B`;
   if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;

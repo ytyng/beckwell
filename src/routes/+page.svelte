@@ -2,13 +2,36 @@
   import { onMount, onDestroy, tick, untrack } from 'svelte';
   import { invoke } from '@tauri-apps/api/core';
   import { listen, type UnlistenFn } from '@tauri-apps/api/event';
-  import { currentMonitor, getCurrentWindow, PhysicalPosition, PhysicalSize } from '@tauri-apps/api/window';
+  import { getCurrentWindow } from '@tauri-apps/api/window';
   import { TerminalSession, TERMINAL_BG_COLOR } from '$lib/terminal-session';
   import { showWindowAfterFirstPaint } from '$lib/show-window';
   import ChatTab from '$lib/ChatTab.svelte';
   import SideTerminal from '$lib/SideTerminal.svelte';
-  import TerminalIcon from '$lib/TerminalIcon.svelte';
-  import { clampPaneWidth, planSidePane, restoredWindow, splitPaneWidth, type Rect } from '$lib/side-terminal';
+  import ToolBar from '$lib/panes/ToolBar.svelte';
+  import ToolPane from '$lib/panes/ToolPane.svelte';
+  import SubagentList from '$lib/panes/SubagentList.svelte';
+  import TaskList from '$lib/panes/TaskList.svelte';
+  import FileExplorer from '$lib/projects/FileExplorer.svelte';
+  import FilePreview from '$lib/projects/FilePreview.svelte';
+  import type { RowSession } from '$lib/projects/project-list';
+  import {
+    arrange,
+    DEFAULT_TOOL_PANE_WIDTHS,
+    dropTarget,
+    movePane,
+    opensByWidth,
+    parseLayout,
+    resize,
+    shellPath,
+    type Box,
+    type Divider,
+    type PaneId,
+    type PaneLayout,
+    type PaneToggles,
+    type ToolContext,
+    type ToolPaneId,
+    type ToolPaneWidths,
+  } from '$lib/tool-panes';
   import { quotePath } from '$lib/chat/attachments';
   import NewTab from '$lib/NewTab.svelte';
   import SettingsModal from '$lib/SettingsModal.svelte';
@@ -38,7 +61,7 @@
     type PaneBreakpoints,
     type Slot,
   } from '$lib/pane-layout';
-  import { CHAT_AGENTS, DEFAULT_TAB_SPEC, isChatAgent, LOCAL_TARGET, normalizeTabSpec, type Agent, type TabSpec, type TargetInfo } from '$lib/tab-spec';
+  import { AGENT_LABELS, CHAT_AGENTS, DEFAULT_TAB_SPEC, isChatAgent, LOCAL_TARGET, normalizeTabSpec, projectAvailable, type Agent, type TabSpec, type TargetInfo } from '$lib/tab-spec';
   import { normalizeUserSummary, normalizeUserTitle, tabClasses, tabDotClasses, tabHoverTitle, tabIndicatorLabel, tabLabel, tabNameOverride, tabNumberClasses, tabSummaryOverride, tabSummaryTitle, tabTitle, USER_TITLE_MAX_LENGTH, WAITING_BADGE } from '$lib/tab-bar';
   import { CONTENT_LINES, TabSummarizer, type TabSummaryConfig } from '$lib/tab-summary';
   import { needsTargetConfig, parseSavedState, restorableTabs, SaveScheduler, serializeState, TAB_STATE_VERSION, type SavedChatTab, type SavedSide, type SavedTab } from '$lib/tab-state';
@@ -57,8 +80,9 @@
   // presetMessage is the text put in the chat tab's input box from the start (the --preset-message command-line option)
   // agentState is the state of the chat tab's agent (the tab bar indicator and color). Not saved
   // resume / notes are, for a chat tab moved over from another target, the ID of the session to continue and the notes shown first
-  // side is the sub-terminal opened to the right of the tab (shellId is the start_shell ID, width is the pane width). Whether it is open is per tab
-  type SideInfo = { shellId: number; generation: number; cwd: string | null; width: number };
+  // side is the shell of the tab's terminal pane (shellId is the start_shell ID). It goes on while the pane is hidden. focus: take the focus when it starts.
+  // sideCwd is where a reopened tab's shell was; panes are the tool panes the user opened or closed in this tab; file is the one in its preview pane
+  type SideInfo = { shellId: number; generation: number; cwd: string | null; focus: boolean };
   // autoTitle / summary are the tab name and summary set by the LLM (tabSummary in config.yaml; tab-summary.ts). If there is a name, it is shown instead of title.
   // userTitle is the name the user gave by double-clicking the tab (CYBERNEURA-DEV-1512). It takes priority over autoTitle and is never rewritten automatically.
   // The --title command-line option also goes here. userSummary is the summary given with --summary; it takes priority over summary and is never rewritten automatically
@@ -66,7 +90,7 @@
   // attach is the ID of the persistent session a reopened chat tab connects to first. terminalAgent is what the terminal tab started (used when reopening)
   // submitMessage is text sent automatically after opening (--submit). Not written to tabs.json, so it is not sent twice when reopened
   // fromTop shows the resumed conversation from the beginning (--from-top). Not written to tabs.json either: a reopened tab opens at the last message
-  type TabInfo = { id: number; title: string; kind: TabKind; target: string; agent: ChatAgent; presetMessage?: string; submitMessage?: string; cwd?: string; agentState?: AgentState; resume?: string; attach?: string; notes?: TransferNote[]; model?: string; persistent?: boolean; askPermissions?: boolean; project?: boolean; subagent?: SubagentInfo; fromTop?: boolean; side?: SideInfo; autoTitle?: string; userTitle?: string; summary?: string; userSummary?: string; terminalAgent?: Agent; draftId?: string; group?: number };
+  type TabInfo = { id: number; title: string; kind: TabKind; target: string; agent: ChatAgent; presetMessage?: string; submitMessage?: string; cwd?: string; agentState?: AgentState; resume?: string; attach?: string; notes?: TransferNote[]; model?: string; persistent?: boolean; askPermissions?: boolean; project?: boolean; subagent?: SubagentInfo; fromTop?: boolean; side?: SideInfo; sideCwd?: string | null; panes?: PaneToggles; file?: string; autoTitle?: string; userTitle?: string; summary?: string; userSummary?: string; terminalAgent?: Agent; draftId?: string; group?: number };
   // A tab the command line asked to open (Rust's cli::TabRequest)
   type CliTabRequest = TabSpec & { message: string | null; submit: boolean; cwd: string | null; resume: string | null; ask_permissions: boolean; from_top: boolean; title: string | null; summary: string | null };
   // startPromise: sending close_shell before start_shell finishes registering does nothing and leaves an orphan PTY, so closing waits for it
@@ -76,9 +100,9 @@
   const isMac = typeof navigator !== 'undefined' && /Mac|iPhone|iPad/.test(navigator.platform);
 
   let terminalHost: HTMLDivElement;
-  // The left column that holds the tab contents (the width without the sub-terminal)
+  // Holds the tab contents. It fills tabArea, with the tool panes laid over it; the contents keep to the box of the chat pane
   let mainElement: HTMLDivElement;
-  // The tab content column plus the side terminal column on the right (the width that decides the pane count)
+  // The chat pane and the tool panes together (the size that decides the pane count)
   let tabArea: HTMLDivElement;
   let editorElement: HTMLDivElement;
   let ace: any;
@@ -89,6 +113,7 @@
   let tabs = $state<TabInfo[]>([]);
   // The tab of the focused pane. null while an empty pane has the focus, and when there are no tabs
   let activeTabId = $state<number | null>(null);
+  const activeTab = $derived(tabs.find((t) => t.id === activeTabId));
   // The order in which tab contents (chat tabs, the new-tab screen, sub-terminals) are placed. ID order, not tab bar order.
   // When reordering moves elements around in the DOM, WebKit drops the input box focus and the conversation scroll position.
   // A new tab's ID is always the largest, so adding one does not move existing elements
@@ -128,6 +153,283 @@
   const slotOfTab = $derived(new Map([...paneSlots].map(([slot, id]) => [id, slot])));
   const focusedSlot = $derived(activeTabId !== null ? (slotOfTab.get(activeTabId) ?? slotAt(0, 0)) : clampToGrid(emptyPane?.slot ?? slotAt(0, 0), grid));
 
+  // ---- Tool panes (tool-panes.ts) ----
+  // The size of tabArea
+  let area = $state({ width: 0, height: 0 });
+  let toolPaneWidths = $state.raw<ToolPaneWidths>(DEFAULT_TOOL_PANE_WIDTHS);
+  const LAYOUT_KEY = 'beckwell:tool-pane-layout';
+  let paneLayout = $state.raw<PaneLayout>(parseLayout(storedLayout()));
+  // What the chat tabs told (ChatTab's onToolContext)
+  let toolContexts = $state.raw<Record<number, ToolContext | undefined>>({});
+  // Where the pane being dragged would go
+  let paneDrop = $state.raw<Box | null>(null);
+  const previews: Record<number, FilePreview | undefined> = {};
+  const sideTerminals: Record<number, SideTerminal | undefined> = {};
+
+  function storedLayout(): string | null {
+    try {
+      return window.localStorage.getItem(LAYOUT_KEY);
+    } catch {
+      return null;
+    }
+  }
+
+  function saveLayout() {
+    try {
+      window.localStorage.setItem(LAYOUT_KEY, JSON.stringify(paneLayout));
+    } catch (e) {
+      console.warn('pane layout:', e);
+    }
+  }
+
+  /** The tool panes a tab can have */
+  function toolsOf(tab: TabInfo): ToolPaneId[] {
+    if (tab.kind === 'launcher') return [];
+    if (tab.kind === 'terminal') return ['terminal'];
+    if (tab.project) return ['files', 'preview', 'terminal', 'subagents', 'background'];
+    return tab.subagent ? ['files', 'preview', 'terminal', 'background'] : ['terminal', 'background'];
+  }
+
+  const subagentsOf = (tab: TabInfo) => (tab.project ? tabs.filter((t) => t.subagent && t.subagent.parent === tab.draftId).map(tabLink) : []);
+  const tasksOf = (tab: TabInfo) => toolContexts[tab.id]?.backgroundTasks ?? [];
+
+  function toolOpen(tab: TabInfo, id: ToolPaneId): boolean {
+    if (!toolsOf(tab).includes(id)) return false;
+    const chosen = tab.panes?.[id];
+    if (chosen !== undefined) return chosen;
+    // A terminal tab is a terminal already
+    if (tab.kind === 'terminal') return false;
+    const content = id === 'preview' ? tab.file !== undefined : id === 'subagents' ? subagentsOf(tab).length > 0 : id === 'background' ? tasksOf(tab).length > 0 : true;
+    return opensByWidth(id, windowWidth, toolPaneWidths, content);
+  }
+
+  const openPanes = (tab: TabInfo | undefined) => new Set<PaneId>(['chat', ...(tab ? toolsOf(tab).filter((id) => toolOpen(tab, id)) : [])]);
+  const frontPanes = $derived(openPanes(activeTab));
+  const frontArrangement = $derived(arrange(paneLayout, frontPanes, area.width, area.height));
+
+  /** Where the contents of a tab go: in the chat pane of the front tab, or (not shown) where they will be when it comes to the front,
+   *  so that switching tabs does not change the size of a terminal */
+  function chatBox(tab: TabInfo | undefined): Box {
+    const boxes = !tab || tab.id === activeTabId || slotOfTab.has(tab.id) ? frontArrangement.boxes : arrange(paneLayout, openPanes(tab), area.width, area.height).boxes;
+    return boxes.get('chat')!;
+  }
+
+  /** Where a tool pane is. One that is kept but not shown is as large as when it is opened */
+  function toolBox(tab: TabInfo, id: ToolPaneId): Box | null {
+    return arrange(paneLayout, openPanes(tab).add(id), area.width, area.height).boxes.get(id) ?? null;
+  }
+
+  const terminalDetail = ({ target, side }: TabInfo) => [target === LOCAL_TARGET ? '' : target, side?.cwd ?? ''].filter(Boolean).join(': ');
+
+  function setTool(tab: TabInfo, id: ToolPaneId, open: boolean) {
+    tab.panes = { ...tab.panes, [id]: open };
+  }
+
+  function toggleTool(id: ToolPaneId) {
+    const tab = activeTab;
+    if (!tab) return;
+    const open = !toolOpen(tab, id);
+    setTool(tab, id, open);
+    if (id === 'terminal' && open) void startSide(tab, true);
+    void tick().then(() => {
+      if (activeTabId !== tab.id) return;
+      if (id === 'terminal' && open) sideTerminals[tab.id]?.focus();
+      else focusTabInput(tab.id);
+    });
+  }
+
+  // Tabs whose shell is about to start (the directory is being asked for)
+  const startingSides = new Set<number>();
+
+  /** Starts the shell of the terminal pane, in the directory of the tab */
+  async function startSide(tab: TabInfo, focus: boolean) {
+    if (!ready || tab.side || startingSides.has(tab.id)) return;
+    startingSides.add(tab.id);
+    let cwd = tab.sideCwd;
+    if (cwd === undefined && tab.kind === 'terminal') cwd = await invoke<string | null>('shell_cwd', { id: tab.id }).catch(() => null);
+    cwd ??= toolContexts[tab.id]?.cwd ?? tab.cwd ?? null;
+    startingSides.delete(tab.id);
+    // The tab or the pane can have been closed meanwhile
+    const latest = tabs.find((t) => t.id === tab.id);
+    if (!latest || destroyed || !toolOpen(latest, 'terminal')) return;
+    latest.sideCwd = undefined;
+    latest.side = { shellId: nextTabId++, generation: shellGeneration, cwd, focus };
+  }
+
+  // The shell starts when the pane is first shown, and in a chat tab only once the directory is known
+  $effect(() => {
+    const tab = activeTab;
+    if (!ready || !tab || tab.side || !toolOpen(tab, 'terminal')) return;
+    if (tab.kind === 'chat' && !toolContexts[tab.id]?.settled) return;
+    untrack(() => void startSide(tab, false));
+  });
+
+  /** Ends the shell of the terminal pane (or it ended by itself) */
+  function closeSide(tab: TabInfo) {
+    tab.side = undefined;
+    setTool(tab, 'terminal', false);
+    void tick().then(() => {
+      if (activeTabId === tab.id && document.activeElement === document.body) focusTabInput(tab.id);
+    });
+  }
+
+  function closeTool(tab: TabInfo, id: ToolPaneId) {
+    if (id === 'terminal') closeSide(tab);
+    else {
+      setTool(tab, id, false);
+      focusTabInput(tab.id);
+    }
+  }
+
+  /** Shows a file: in the preview pane, or in a window of its own when this one is too narrow for the pane */
+  async function openFile(tab: TabInfo, path: string, where: 'auto' | 'pane' | 'window') {
+    const wide = toolPaneWidths.previewMinWidth > 0 && windowWidth >= toolPaneWidths.previewMinWidth;
+    if (where === 'window' || (where === 'auto' && !wide && tab.panes?.preview !== true)) {
+      await invoke('open_preview_window', { target: tab.target, path });
+      return;
+    }
+    const preview = previews[tab.id];
+    // Before asking whether the pane is open: with a file it can be open because of the width, and then it stays that way
+    tab.file ??= path;
+    if (!toolOpen(tab, 'preview')) setTool(tab, 'preview', true);
+    if (tab.file === path) preview?.refresh();
+    else if (preview) preview.leave(() => (tab.file = path));
+    else tab.file = path;
+  }
+
+  /** Types a path at the prompt of the terminal pane. Returns why it could not */
+  async function typePath(tab: TabInfo, path: string): Promise<string | void> {
+    const text = shellPath(path, tab.target === LOCAL_TARGET && /Win/.test(navigator.platform));
+    if (text === null) return 'This path has control characters, so it is not typed into the terminal';
+    const started = tab.side !== undefined;
+    setTool(tab, 'terminal', true);
+    // ssh may be asking for a password there
+    if (!started && tab.target !== LOCAL_TARGET) return 'The terminal is connecting. Choose this again when its prompt is shown';
+    await startSide(tab, true);
+    await tick();
+    const terminal = sideTerminals[tab.id];
+    if (!terminal) return 'The terminal is starting. Choose this again when its prompt is shown';
+    terminal.type(text);
+  }
+
+  /** In a project tab: goes on with a session of the other agent, in the place of this tab. Returns why it cannot */
+  async function openOtherSession(from: TabInfo, session: RowSession, draft: () => string | null): Promise<string | void> {
+    const { targets } = await invoke<{ targets: TargetInfo[] }>('get_targets');
+    if (!tabs.some(({ id }) => id === from.id)) return;
+    const target = targets.find(({ name }) => name === from.target);
+    // This tab would be gone before the start fails
+    if (!target?.agents.includes(session.agent) || !projectAvailable('chat', session.agent, target)) {
+      return `${AGENT_LABELS[session.agent]} is not available on ${from.target}`;
+    }
+    const open = () => {
+      const text = draft();
+      if (text === null) return;
+      const id = createChatTab(from.target, session.agent, from.id, text || undefined, undefined, session.sessionId, undefined, undefined, undefined, undefined, from.draftId, true);
+      const info = tabs.find((t) => t.id === id);
+      if (!info) return;
+      info.askPermissions = from.askPermissions;
+      info.panes = from.panes;
+    };
+    leavePreview(from, open);
+  }
+
+  // Runs then, unless the preview pane has unsaved edits and the user keeps them
+  function leavePreview(tab: TabInfo, then: () => void) {
+    const preview = previews[tab.id];
+    if (!preview?.isDirty()) return then();
+    activateTab(tab.id);
+    setTool(tab, 'preview', true);
+    preview.leave(then);
+  }
+
+  /** Calls move with how far the pointer has gone, until it is released. */
+  function trackPointer(event: PointerEvent, move: (x: number, y: number, event: PointerEvent) => void, end: (cancelled: boolean) => void) {
+    const handle = event.currentTarget as HTMLElement;
+    if (!event.isPrimary) return;
+    handle.setPointerCapture(event.pointerId);
+    let moved = false;
+    let ended = false;
+    const stop = (cancelled: boolean) => {
+      if (ended) return;
+      ended = true;
+      end(cancelled);
+    };
+    const onMove = (e: PointerEvent) => {
+      if (ended || e.pointerId !== event.pointerId) return;
+      moved = true;
+      move(e.clientX - event.clientX, e.clientY - event.clientY, e);
+    };
+    const finish = (cancelled: boolean) => {
+      handle.removeEventListener('pointermove', onMove);
+      handle.removeEventListener('pointerup', onUp);
+      handle.removeEventListener('pointercancel', onCancel);
+      handle.removeEventListener('lostpointercapture', onCancel);
+      window.removeEventListener('blur', onCancel);
+      window.removeEventListener('keydown', onKey, true);
+      if (handle.hasPointerCapture(event.pointerId)) handle.releasePointerCapture(event.pointerId);
+      stop(cancelled);
+    };
+    const onUp = (e: PointerEvent) => {
+      if (e.pointerId !== event.pointerId) return;
+      // What is below the pointer can have changed since the last move
+      if (moved) onMove(e);
+      finish(false);
+    };
+    const onCancel = (e: Event) => {
+      if (!('pointerId' in e) || e.pointerId === event.pointerId) finish(true);
+    };
+    // Esc must not stop the agent's reply meanwhile, nor after it cancelled the drag, until the release (it repeats while held)
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape') return;
+      e.preventDefault();
+      e.stopPropagation();
+      stop(true);
+    };
+    handle.addEventListener('pointermove', onMove);
+    handle.addEventListener('pointerup', onUp);
+    handle.addEventListener('pointercancel', onCancel);
+    handle.addEventListener('lostpointercapture', onCancel);
+    window.addEventListener('blur', onCancel);
+    window.addEventListener('keydown', onKey, true);
+  }
+
+  function startPaneResize(event: PointerEvent, divider: Divider) {
+    if (event.button !== 0) return;
+    event.preventDefault();
+    const before = paneLayout;
+    const open = frontPanes;
+    trackPointer(
+      event,
+      (x, y) => (paneLayout = resize(before, open, area.width, area.height, divider, divider.kind === 'column' ? x : y)),
+      (cancelled) => {
+        if (cancelled) paneLayout = before;
+        else saveLayout();
+      },
+    );
+  }
+
+  const PANE_DRAG_THRESHOLD = 5;
+  function startPaneDrag(event: PointerEvent, id: ToolPaneId) {
+    let dragging = false;
+    let target: ReturnType<typeof dropTarget> = null;
+    trackPointer(
+      event,
+      (x, y, e) => {
+        dragging ||= Math.hypot(x, y) >= PANE_DRAG_THRESHOLD;
+        if (!dragging) return;
+        const bounds = tabArea.getBoundingClientRect();
+        target = dropTarget(paneLayout, frontArrangement.boxes, id, e.clientX - bounds.left, e.clientY - bounds.top);
+        paneDrop = target?.box ?? null;
+      },
+      (cancelled) => {
+        paneDrop = null;
+        if (cancelled || !target) return;
+        paneLayout = movePane(paneLayout, id, target.id, target.side);
+        saveLayout();
+      },
+    );
+  }
+
   // The height kept at the bottom of a terminal pane for the input area
   const TERMINAL_INPUT_HEIGHT = 100;
 
@@ -145,35 +447,30 @@
     return classes.join(' ');
   }
 
-  /** A pane's rect (CSS left / top / width / height) */
-  function slotCss(slot: Slot): string {
+  /** A pane's rect in px, within the chat box */
+  function slotBox(slot: Slot, box: Box): Box {
     const rect = slotRect(slot, grid);
-    return `left: ${rect.left}%; top: ${rect.top}%; width: ${rect.width}%; height: ${rect.height}%;`;
+    return { left: box.left + (box.width * rect.left) / 100, top: box.top + (box.height * rect.top) / 100, width: (box.width * rect.width) / 100, height: (box.height * rect.height) / 100 };
   }
 
-  /** The rect of the pane holding the tab; undefined for a tab not in a pane. The overflow is not clipped (so the ⋮ menu and the like
+  const boxCss = ({ left, top, width, height }: Box) => `left: ${left}px; top: ${top}px; width: ${width}px; height: ${height}px;`;
+  const slotCss = (slot: Slot) => boxCss(slotBox(slot, chatBox(activeTab)));
+
+  /** The rect of a tab's contents. The overflow is not clipped (so the ⋮ menu and the like
    *  can extend outside the pane). Pressing a part that sticks out still goes to the pressed element's tab (paneOfEvent) */
-  function paneRect(id: number): string | undefined {
-    const slot = slotOfTab.get(id);
-    if (slot === undefined) return undefined;
+  function paneRect(tab: TabInfo): string {
+    const css = boxCss(slotBox(slotOfTab.get(tab.id) ?? slotAt(0, 0), chatBox(tab)));
     // While split, the focused pane's contents sit above the other panes and the empty panes (z-20), so that a ⋮ menu
     // or the like sticking out is not covered by panes later in the DOM. Below the pane frames (z-30)
-    return split && id === activeTabId ? `${slotCss(slot)} z-index: 25;` : slotCss(slot);
+    return split && tab.id === activeTabId ? `${css} z-index: 25;` : css;
   }
 
   /** Where the input area sits at the bottom of a terminal pane */
   // When the pane is lower than the input area, start at the pane's top (sticking out upward covers the summary bar or the row above).
   // With a single pane it sticks out downward as before splitting; while split it shrinks to the pane height (the row below would lose its clicks)
   function inputAreaRect(slot: Slot): string {
-    const rect = slotRect(slot, grid);
-    const height = split ? `min(${TERMINAL_INPUT_HEIGHT}px, ${rect.height}%)` : `${TERMINAL_INPUT_HEIGHT}px`;
-    return `left: ${rect.left}%; top: max(${rect.top}%, calc(${rect.top + rect.height}% - ${TERMINAL_INPUT_HEIGHT}px)); width: ${rect.width}%; height: ${height};`;
-  }
-
-  /** The pane's top right corner (the button that opens the side terminal) */
-  function cornerRect(slot: Slot): string {
-    const rect = slotRect(slot, grid);
-    return `top: calc(${rect.top}% + 8px); right: calc(${100 - rect.left - rect.width}% + 20px);`;
+    const { left, top, width, height } = slotBox(slot, chatBox(activeTab));
+    return boxCss({ left, top: Math.max(top, top + height - TERMINAL_INPUT_HEIGHT), width, height: split ? Math.min(TERMINAL_INPUT_HEIGHT, height) : TERMINAL_INPUT_HEIGHT });
   }
 
   // Terminal visibility and position: only terminals placed in a pane are shown, in the upper part of the pane.
@@ -186,8 +483,8 @@
       if (!terminal) continue;
       const slot = slotOfTab.get(tab.id);
       terminal.setActive(slot !== undefined);
-      const rect = slotRect(slot ?? slotAt(0, 0), grid);
-      terminal.place({ left: `${rect.left}%`, top: `${rect.top}%`, width: `${rect.width}%`, height: `calc(${rect.height}% - ${TERMINAL_INPUT_HEIGHT}px)` });
+      const { left, top, width, height } = slotBox(slot ?? slotAt(0, 0), chatBox(tab));
+      terminal.place({ left: `${left}px`, top: `${top}px`, width: `${width}px`, height: `${Math.max(0, height - TERMINAL_INPUT_HEIGHT)}px` });
     }
   }
   $effect(placeTerminals);
@@ -245,7 +542,7 @@
   // (so pressing or dropping on an element sticking out of its pane, or on an input area overlapping the row above in a low pane, goes to the visible element's tab)
   function paneOfEvent(element: Element | null, x: number, y: number): Slot | null {
     // Outside the tab content column (ACE's completion popup under the body, for example), the shared input area and the like are the focused pane
-    if (element && (!mainElement.contains(element) || editorElement.contains(element) || element.closest('[data-focused-pane-overlay]'))) return focusedSlot;
+    if (element && (!mainElement.contains(element) || editorElement.contains(element))) return focusedSlot;
     return paneOfNode(element) ?? slotAtClientPoint(x, y);
   }
   /// The Settings screen (Settings… in the app menu, Cmd+,. CYBERNEURA-DEV-1302)
@@ -260,7 +557,6 @@
   // A src that failed to load goes into brokenAvatars, and that tab falls back to showing the name
   let avatars = $state<Record<string, string | null>>({});
   let brokenAvatars = $state<Record<string, true>>({});
-  const activeTab = $derived(tabs.find((t) => t.id === activeTabId));
   const activeSummary = $derived(tabSummaryOverride(activeTab?.userSummary, activeTab?.summary));
   // Do not let tabs be created until ACE, the event subscriptions and reset_shells / agent_reset are done
   let ready = $state(false);
@@ -351,8 +647,7 @@
       tabs.splice(index, 1, tab);
     }
     if (replaceId !== undefined) summarizer?.untrack(replaceId);
-    // The replaced tab's (the original tab of Move…) sub-terminal is destroyed, so restore the window it widened
-    if (replaceId !== undefined) void restoreWidening(replaceId);
+    if (replaceId !== undefined) toolContexts = { ...toolContexts, [replaceId]: undefined };
     if (behind === undefined) activateTab(tab.id);
   }
 
@@ -485,6 +780,7 @@
     if (info && userTitle) info.userTitle = userTitle;
     if (info && userSummary) info.userSummary = userSummary;
     if (info && from.askPermissions) info.askPermissions = true;
+    if (info) info.panes = from.panes;
   }
 
   function createTerminalTab(target: string = LOCAL_TARGET, agent: Agent = 'shell', replaceId?: number, presetMessage = '', cwd?: string): number | undefined {
@@ -535,130 +831,6 @@
       // In case it failed after registration finished, clean up on the Rust side too (does nothing if not registered)
       startPromise.catch(() => {}).then(() => invoke('close_shell', { id }));
     }
-  }
-
-  async function windowRect(): Promise<Rect> {
-    const appWindow = getCurrentWindow();
-    const [position, size] = await Promise.all([appWindow.outerPosition(), appWindow.outerSize()]);
-    return { x: position.x, y: position.y, width: size.width, height: size.height };
-  }
-
-  // Turn the window's outer size (including the title bar) into a rect. setSize takes the inner size, so pass it minus the difference from the outer size.
-  // When shrinking, shrink first and then move (moving while still wide pushes it off screen, and the OS repositions it)
-  async function setWindowRect(rect: Rect) {
-    const appWindow = getCurrentWindow();
-    const [outer, inner] = await Promise.all([appWindow.outerSize(), appWindow.innerSize()]);
-    const move = () => appWindow.setPosition(new PhysicalPosition(rect.x, rect.y));
-    const resize = () => appWindow.setSize(new PhysicalSize(rect.width - (outer.width - inner.width), rect.height - (outer.height - inner.height)));
-    if (rect.width < outer.width) {
-      await resize();
-      await move();
-    } else {
-      await move();
-      await resize();
-    }
-  }
-
-  // Widening and restoring the window are done one at a time through this queue (so that when opened from another tab in a row, or opened right after closing,
-  // we do not read the window size in the middle of the previous operation and widen or restore to the wrong size)
-  let windowQueue: Promise<unknown> = Promise.resolve();
-  function serializeWindow<T>(task: () => Promise<T>): Promise<T> {
-    const next = windowQueue.catch(() => {}).then(task);
-    windowQueue = next;
-    return next;
-  }
-
-  // Tabs that are being opened (side is not set until the window has finished widening, so remember them separately to avoid opening twice)
-  const openingSide = new Set<number>();
-  // The tab the window was widened for the sub-terminal, and the window before and after widening. Only one tab's worth is widened;
-  // opening on another tab while widened splits instead of widening. Restored when the widened tab's sub-terminal is closed (also when the tab itself is closed
-  // or replaced by Move…)
-  let widening: { tabId: number; original: Rect; applied: Rect } | null = null;
-
-  // Open a sub-terminal to the right of the tab (chat tabs and terminal tabs). When cwd is undefined, the terminal tab's
-  // shell's current directory (local only), or the directory it was opened in
-  async function openSideTerminal(tabId: number, cwd?: string | null) {
-    const tab = tabs.find((t) => t.id === tabId);
-    if (!ready || !tab || tab.side || openingSide.has(tabId)) return;
-    openingSide.add(tabId);
-    const shellId = nextTabId++;
-    let width = splitPaneWidth(mainElement.clientWidth);
-    try {
-      if (cwd === undefined) {
-        cwd = (await invoke<string | null>('shell_cwd', { id: tabId }).catch(() => null)) ?? tab.cwd ?? null;
-      }
-      width = await serializeWindow(async () => {
-        const contentWidth = mainElement.clientWidth;
-        const appWindow = getCurrentWindow();
-        const [original, monitor, scale, maximized, fullscreen] = await Promise.all([
-          windowRect(),
-          currentMonitor(),
-          appWindow.scaleFactor(),
-          appWindow.isMaximized(),
-          appWindow.isFullscreen(),
-        ]);
-        // A maximized or full-screen window cannot be widened, so split
-        if (widening || !monitor || maximized || fullscreen || !tabs.some((t) => t.id === tabId)) return splitPaneWidth(contentWidth);
-        const { position, size } = monitor.workArea;
-        const plan = planSidePane(original, { x: position.x, y: position.y, width: size.width, height: size.height }, contentWidth, scale);
-        if (plan.kind === 'widen') {
-          await setWindowRect(plan.window);
-          // The OS may adjust the size, so remember the actual size
-          widening = { tabId, original, applied: await windowRect() };
-        }
-        return plan.paneWidth;
-      });
-    } catch (e) {
-      console.warn('Could not resize the window for the terminal:', e);
-    } finally {
-      openingSide.delete(tabId);
-    }
-    const latest = tabs.find((t) => t.id === tabId);
-    if (!latest) {
-      void restoreWidening(tabId);
-      return;
-    }
-    latest.side = { shellId, generation: shellGeneration, cwd: cwd ?? null, width };
-  }
-
-  // If tabId is the tab that widened the window, restore the window (not if the user has changed the size)
-  function restoreWidening(tabId: number): Promise<void> {
-    return serializeWindow(async () => {
-      if (widening?.tabId !== tabId) return;
-      const { original, applied } = widening;
-      widening = null;
-      const next = restoredWindow(original, applied, await windowRect());
-      if (next) await setWindowRect(next);
-    }).catch((e) => console.warn('Could not restore the window size:', e));
-  }
-
-  function closeSideTerminal(tabId: number) {
-    const tab = tabs.find((t) => t.id === tabId);
-    if (!tab?.side) return;
-    tab.side = undefined;
-    void restoreWidening(tabId);
-  }
-
-  // Drag the border to change the sub-terminal width
-  function startSideResize(event: PointerEvent, tabId: number) {
-    const handle = event.currentTarget as HTMLElement;
-    const row = handle.parentElement;
-    if (!row) return;
-    event.preventDefault();
-    handle.setPointerCapture(event.pointerId);
-    const bounds = row.getBoundingClientRect();
-    const move = (e: PointerEvent) => {
-      const tab = tabs.find((t) => t.id === tabId);
-      if (tab?.side) tab.side.width = clampPaneWidth(bounds.right - e.clientX, bounds.width);
-    };
-    const end = () => {
-      handle.removeEventListener('pointermove', move);
-      handle.removeEventListener('pointerup', end);
-      handle.removeEventListener('pointercancel', end);
-    };
-    handle.addEventListener('pointermove', move);
-    handle.addEventListener('pointerup', end);
-    handle.addEventListener('pointercancel', end);
   }
 
   function openCliRequest(request: CliTabRequest) {
@@ -927,7 +1099,7 @@
 
   // Schedule a save when the tab order, the front tab, or the items used for reopening change (things like the waiting-for-answer mark are not saved)
   $effect(() => {
-    void tabs.map((t) => [t.id, t.kind, t.target, t.cwd, t.autoTitle, t.userTitle, t.summary, t.userSummary, t.side?.cwd, t.subagent?.running, t.subagent?.parent]);
+    void tabs.map((t) => [t.id, t.kind, t.target, t.cwd, t.autoTitle, t.userTitle, t.summary, t.userSummary, t.side?.cwd, t.panes, t.subagent?.running, t.subagent?.parent]);
     void activeTabId;
     untrack(() => {
       saver.schedule();
@@ -942,13 +1114,16 @@
 
   // The state of one tab saved for reopening. For a chat tab whose screen is not built yet, write the values passed when opening it as they are
   async function snapshotTab(tab: TabInfo): Promise<SavedTab> {
-    const side: SavedSide | undefined = tab.side ? { cwd: tab.side.cwd } : undefined;
+    // One that was never shown since the tab was reopened is kept too
+    const side: SavedSide | undefined = tab.side ? { cwd: tab.side.cwd } : tab.sideCwd !== undefined ? { cwd: tab.sideCwd } : undefined;
+    // The file in the preview pane is not reopened, so neither is the pane
+    const { preview: _, ...panes } = tab.panes ?? {};
     if (tab.kind === 'launcher') return { kind: 'launcher' };
     if (tab.kind === 'terminal') {
       // For local, the shell's current directory (where it cd'd to). When it cannot be read, and for remote, what was given when opening
       const current = tab.target === LOCAL_TARGET ? await invoke<string | null>('shell_cwd', { id: tab.id }).catch(() => null) : null;
       const draft = terminalResources.get(tab.id)?.editorSession.getValue() || undefined;
-      return { kind: 'terminal', target: tab.target, agent: tab.terminalAgent ?? 'shell', cwd: current ?? tab.cwd, draft, autoTitle: tab.autoTitle, userTitle: tab.userTitle, summary: tab.summary, userSummary: tab.userSummary, side };
+      return { kind: 'terminal', target: tab.target, agent: tab.terminalAgent ?? 'shell', cwd: current ?? tab.cwd, draft, autoTitle: tab.autoTitle, userTitle: tab.userTitle, summary: tab.summary, userSummary: tab.userSummary, side, panes };
     }
     const snapshot = chatTabs[tab.id]?.snapshot();
     return {
@@ -970,6 +1145,7 @@
       summary: tab.summary,
       userSummary: tab.userSummary,
       side,
+      panes,
     };
   }
 
@@ -993,12 +1169,11 @@
   }
 
   // Reopen the tabs from the last exit. Do not save until all are open (so the file is not overwritten with an intermediate state).
-  // Sub-terminals are opened one by one after all tabs are open (only one tab's worth widens the window)
   async function restoreTabs(saved: SavedTab[], active: number | null) {
     restoring = true;
     try {
-      const opened: { id: number | undefined; side?: SavedSide }[] = saved.map((tab) => {
-        if (tab.kind === 'launcher') return { id: createLauncherTab() };
+      const opened = saved.map((tab) => {
+        if (tab.kind === 'launcher') return createLauncherTab();
         const id = tab.kind === 'terminal'
           ? createTerminalTab(tab.target, tab.agent, undefined, tab.draft, tab.cwd)
           : createChatTab(tab.target, tab.agent, undefined, tab.draft, tab.cwd, tab.resume, undefined, tab.model, tab.persistent, tab.attach, tab.draftId, tab.project);
@@ -1008,20 +1183,19 @@
           info.userTitle = tab.userTitle;
           info.summary = tab.summary;
           info.userSummary = tab.userSummary;
+          info.panes = tab.panes;
+          info.sideCwd = tab.side?.cwd;
           if (tab.kind === 'chat') {
             info.askPermissions = tab.askPermissions;
             info.subagent = tab.subagent;
           }
         }
-        return { id, side: tab.side };
+        return id;
       });
-      const activeId = active === null ? undefined : opened[active]?.id;
+      const activeId = active === null ? undefined : opened[active];
       if (activeId !== undefined) activateTab(activeId);
       await tick();
       subagents.tellInterrupted();
-      for (const { id, side } of opened) {
-        if (id !== undefined && side && !destroyed) await openSideTerminal(id, side.cwd);
-      }
     } finally {
       restoring = false;
     }
@@ -1069,12 +1243,13 @@
   // Applies the split panes, notifications and tab bar position saved in Settings without a restart. Reloading runs config_override_command,
   // so only when they changed
   async function reloadSettings(keys: string[]) {
-    if (!keys.some((key) => key.startsWith('panes.') || key.startsWith('notifications.') || key === 'tabPosition')) return;
-    const settings = await invoke<{ panes?: PaneBreakpoints; notifications?: NotificationSettings; tabPosition?: TabPosition }>('get_startup_settings').catch(() => null);
+    if (!keys.some((key) => key.startsWith('panes.') || key.startsWith('toolPanes.') || key.startsWith('notifications.') || key === 'tabPosition')) return;
+    const settings = await invoke<{ panes?: PaneBreakpoints; toolPanes?: ToolPaneWidths; notifications?: NotificationSettings; tabPosition?: TabPosition }>('get_startup_settings').catch(() => null);
     if (!settings || destroyed) return;
     notificationSettings = settings.notifications ?? DEFAULT_NOTIFICATIONS;
     tabPosition = settings.tabPosition ?? 'top';
     paneBreakpoints = settings.panes ?? DEFAULT_PANE_BREAKPOINTS;
+    toolPaneWidths = settings.toolPanes ?? DEFAULT_TOOL_PANE_WIDTHS;
     relayoutPanes();
   }
 
@@ -1083,22 +1258,25 @@
     if (next !== null) focusPane(next);
   }
 
-  // The pane under a point on the screen (CSS px). null outside the tab area
+  // The pane under a point on the screen (CSS px). null outside the chat pane
   function slotAtClientPoint(x: number, y: number): Slot | null {
-    const rect = mainElement.getBoundingClientRect();
-    if (x < rect.left || y < rect.top || x >= rect.right || y >= rect.bottom || rect.width === 0 || rect.height === 0) return null;
-    return slotAtPoint((x - rect.left) / rect.width, (y - rect.top) / rect.height, grid);
+    const bounds = mainElement.getBoundingClientRect();
+    const box = chatBox(activeTab);
+    const [across, down] = [(x - bounds.left - box.left) / box.width, (y - bounds.top - box.top) / box.height];
+    if (!(across >= 0 && across < 1 && down >= 0 && down < 1)) return null;
+    return slotAtPoint(across, down, grid);
   }
 
   // When the tab area size changes. If the pane count changes, the groups are rebuilt in tab bar order
   // (the focused tab stays; the visible group becomes that tab's group).
-  // The width includes the side terminal column (its width changes with whether the front tab has a side terminal; without it,
-  // moving the focus across panes would change the pane count and the groups every time)
+  // The size includes the tool panes: which of them are open depends on the front tab, so without them moving the focus across panes
+  // would change the pane count and the groups every time
   function relayoutPanes() {
     const width = tabArea.clientWidth;
-    const height = mainElement.clientHeight;
+    const height = tabArea.clientHeight;
     // Do not recompute while hidden (size 0); it would regroup all the tabs
     if (width === 0 || height === 0) return;
+    if (width !== area.width || height !== area.height) area = { width, height };
     const next = gridFor(width, height, paneBreakpoints);
     if (next.cols === grid.cols && next.rows === grid.rows) return;
     const capacityChanged = capacityOf(next) !== paneCapacity;
@@ -1133,6 +1311,10 @@
     finishRenameTab(true);
     const tab = tabs.find((t) => t.id === id);
     if (!tab) return;
+    if (previews[id]?.isDirty()) {
+      leavePreview(tab, () => requestCloseTab(id));
+      return;
+    }
     if (tab.kind === 'chat' && hasDraft(chatDraft(tab))) {
       // Even when the × of a background tab is pressed, bring it to the front so it is visible what is being closed
       activateTab(id);
@@ -1202,7 +1384,7 @@
 
     tabs.splice(index, 1);
     summarizer?.untrack(id);
-    void restoreWidening(id);
+    toolContexts = { ...toolContexts, [id]: undefined };
     const resources = terminalResources.get(id);
     terminalResources.delete(id);
     delete chatTabs[id];
@@ -1447,15 +1629,15 @@
     agentGeneration = agentReset.generation;
     // The startupTab setting, and whether to reopen the tabs from the last exit. Targets not in the settings, and combinations that cannot be opened
     // such as Shell in chat, are moved to ones that can be opened (when reopening, tabs that cannot be opened are dropped)
-    const settings = await invoke<{ tab: TabSpec | null; restoreTabs: boolean; panes?: PaneBreakpoints; notifications?: NotificationSettings; tabPosition?: TabPosition }>('get_startup_settings').catch(() => ({ tab: null, restoreTabs: true, panes: undefined, notifications: undefined, tabPosition: undefined }));
+    const settings = await invoke<{ tab: TabSpec | null; restoreTabs: boolean; panes?: PaneBreakpoints; toolPanes?: ToolPaneWidths; notifications?: NotificationSettings; tabPosition?: TabPosition }>('get_startup_settings').catch(() => ({ tab: null, restoreTabs: true, panes: undefined, toolPanes: undefined, notifications: undefined, tabPosition: undefined }));
     restoreEnabled = settings.restoreTabs;
     tabPosition = settings.tabPosition ?? 'top';
     notificationSettings = settings.notifications ?? DEFAULT_NOTIFICATIONS;
     paneBreakpoints = settings.panes ?? DEFAULT_PANE_BREAKPOINTS;
+    toolPaneWidths = settings.toolPanes ?? DEFAULT_TOOL_PANE_WIDTHS;
     relayoutPanes();
     const paneObserver = new ResizeObserver(() => relayoutPanes());
     paneObserver.observe(tabArea);
-    paneObserver.observe(mainElement);
     unlisteners.push(() => paneObserver.disconnect());
     const targetList = await invoke<{ targets: TargetInfo[]; error: string | null }>('get_targets').catch((e) => ({ targets: LOCAL_ONLY, error: String(e) }));
     const savedState = restoreEnabled ? parseSavedState(await invoke<string | null>('tab_state_load').catch((e) => (console.warn('tab state:', e), null))) : null;
@@ -1509,7 +1691,7 @@
       getCurrentWindow().onDragDropEvent((event) => {
         // Focus the pane at the drop position before inserting (so nothing goes to another pane's target). The pane is decided by the tab
         // containing the element there (a drop on an element sticking out of its pane goes to the visible element's tab). The focus does not
-        // move during the drag (over): changing the front tab makes the side terminal column come and go, moving the pane borders away from the drop.
+        // move during the drag (over): changing the front tab can open and close tool panes, moving the pane borders away from the drop.
         // Tauri types the position as PhysicalPosition, but on macOS wry passes points unscaled. Only Windows (WebView2) divides
         if (event.payload.type === 'drop' && split) {
           const scale = isMac ? 1 : window.devicePixelRatio || 1;
@@ -1715,13 +1897,20 @@
       <div class="line-clamp-3 leading-4 wrap-anywhere">{activeSummary || 'No summary yet'}</div>
     </div>
   {/if}
+  <ToolBar
+    tools={activeTab ? toolsOf(activeTab).map((id) => {
+      const list = id === 'subagents' ? subagentsOf(activeTab) : [];
+      return { id, open: toolOpen(activeTab, id), count: id === 'background' ? tasksOf(activeTab).length : list.length, alert: list.some(({ state }) => state === 'needs-answer') };
+    }) : []}
+    onToggle={toggleTool}
+  />
   <!-- The terminal and the input area always stay in place at the same size, and the chat tab and new-tab screen are laid over them.
        Showing and hiding the input area depending on the kind of the front tab would change the cols / rows of the terminal behind.
        The overlaid side needs a z-index because ACE's gutter (z-index: 4) shows through on top -->
-  <div class="flex flex-1 min-h-0" bind:this={tabArea} data-annotate="tab-area">
+  <div class="relative flex-1 min-h-0 overflow-hidden" bind:this={tabArea} data-annotate="tab-area">
     <!-- While split, focus the pressed pane (in the capture phase, before the chat tab and the like inside) -->
     <!-- svelte-ignore a11y_no_static_element_interactions -->
-    <div class="relative flex-1 min-w-0" bind:this={mainElement} data-annotate="tab-content" onpointerdowncapture={onPanePointerDown} onfocusin={onPaneFocusIn}>
+    <div class="absolute inset-0 isolate" bind:this={mainElement} data-annotate="tab-content" onpointerdowncapture={onPanePointerDown} onfocusin={onPaneFocusIn}>
       <!-- Terminals sit in the upper part of their pane, always keeping TERMINAL_INPUT_HEIGHT at the bottom for the input area
            (if the pane height changed with the focus, cols / rows would change). The shared input area lies over the focused terminal pane -->
       <div class="absolute inset-0 overflow-hidden" style="background-color: {TERMINAL_BG_COLOR};" bind:this={terminalHost}></div>
@@ -1736,29 +1925,15 @@
       {/each}
       <!-- Never hidden (editor.focus() in activateTab fails when hidden). A chat tab or an empty pane covers it when in front -->
       <div class="absolute border-t border-[#444]" style={inputAreaRect(focusedSlot)} bind:this={editorElement}></div>
-      {#if activeTab?.kind === 'terminal' && !activeTab.side}
-        {@const tabId = activeTab.id}
-        <!-- Terminal tabs have no header, so the button to open the side terminal is laid over the pane's top right (semi-transparent so it is not in the way) -->
-        <button
-          type="button"
-          style={cornerRect(focusedSlot)}
-          class="absolute z-10 flex items-center justify-center w-8 h-7 rounded bg-[#333] text-[#eee] opacity-40 hover:opacity-100 transition-opacity"
-          title="Open a terminal beside this one"
-          aria-label="Open a terminal"
-          onclick={() => openSideTerminal(tabId)}
-          data-annotate="open-side-terminal"
-          data-focused-pane-overlay
-        ><TerminalIcon /></button>
-      {/if}
       {#each contentTabs as tab (tab.id)}
         {#if tab.kind === 'launcher'}
-          <NewTab bind:this={newTabs[tab.id]} active={tab.id === activeTabId} visible={slotOfTab.has(tab.id)} rect={paneRect(tab.id)} onOpen={(spec) => openTab(spec, tab.id, takeDraftFor(spec))} />
+          <NewTab bind:this={newTabs[tab.id]} active={tab.id === activeTabId} visible={slotOfTab.has(tab.id)} rect={paneRect(tab)} onOpen={(spec) => openTab(spec, tab.id, takeDraftFor(spec))} />
         {:else if tab.kind === 'chat'}
           <ChatTab
             bind:this={chatTabs[tab.id]}
             active={tab.id === activeTabId}
             visible={slotOfTab.has(tab.id)}
-            rect={paneRect(tab.id)}
+            rect={paneRect(tab)}
             target={tab.target}
             avatar={avatarOf(tab)}
             agent={tab.agent}
@@ -1773,7 +1948,9 @@
             askPermissions={tab.askPermissions ?? false}
             project={tab.project ?? false}
             subagentTools={tab.project && tab.draftId ? subagents.toolsFor(tab.draftId, tab.target) : undefined}
-            subagents={tab.project ? tabs.filter((t) => t.subagent && t.subagent.parent === tab.draftId).map(tabLink) : []}
+            subagents={subagentsOf(tab)}
+            subagentsInPane={tab.id === activeTabId && toolOpen(tab, 'subagents')}
+            tasksInPane={tab.id === activeTabId && toolOpen(tab, 'background')}
             approvals={tab.project ? approvals.filter((a) => a.parent === tab.draftId) : []}
             onAnswerApproval={(id, allow) => void subagents.answer(id, allow)}
             subagent={tab.subagent}
@@ -1794,8 +1971,8 @@
               saveUserNamingToSession(tab.id);
             }}
             onMoveSession={(move) => moveChatTab(tab, move)}
-            terminalOpen={tab.side !== undefined}
-            onToggleTerminal={(cwd) => (tab.side ? closeSideTerminal(tab.id) : openSideTerminal(tab.id, cwd))}
+            onToolContext={(context) => (toolContexts = { ...toolContexts, [tab.id]: context })}
+            onOpenSession={(session, draft) => openOtherSession(tab, session, draft)}
             {summaryBar}
             summaryAvailable={summaryConfig?.enabled ?? false}
             onToggleSummaryBar={() => (summaryBar = !summaryBar)}
@@ -1834,41 +2011,66 @@
         <NewTab active={true} onOpen={(spec) => openTab(spec, undefined, takeDraftFor(spec))} />
       {/if}
     </div>
-    {#if activeTab?.side}
-      {@const tabId = activeTab.id}
-      <!-- svelte-ignore a11y_no_static_element_interactions -->
-      <div
-        class="w-1 shrink-0 cursor-col-resize bg-[#333] hover:bg-[#666]"
-        onpointerdown={(event) => startSideResize(event, tabId)}
-        data-annotate="side-terminal-divider"
-      ></div>
-    {/if}
-    <!-- The column holding all tabs' sub-terminals. Its width is the front tab's. Background tabs' sub-terminals are hidden at their own width
-         (matching the column width would change cols every time the tab is switched) -->
-    <div
-      class="relative shrink-0 overflow-hidden"
-      style:width="{activeTab?.side?.width ?? 0}px"
-      style:max-width="calc(100% - 320px)"
-    >
-      {#each contentTabs as tab (tab.id)}
-        {#if tab.side}
-          <div
-            class="absolute inset-y-0 left-0"
-            style:width={tab.id === activeTabId ? '100%' : `${tab.side.width}px`}
-            style:visibility={tab.id === activeTabId ? 'visible' : 'hidden'}
+    <!-- The tool panes of all tabs; those of the tabs behind stay, hidden, so that nothing in them starts over -->
+    {#each contentTabs as tab (tab.id)}
+      {@const front = tab.id === activeTabId}
+      {@const context = toolContexts[tab.id]}
+      {#each toolsOf(tab) as id (id)}
+        {@const open = toolOpen(tab, id)}
+        {#if open || (id === 'terminal' && tab.side) || (id === 'preview' && tab.file)}
+          <ToolPane
+            {id}
+            box={toolBox(tab, id)}
+            visible={front && open}
+            detail={id === 'preview' ? tab.file : id === 'terminal' ? terminalDetail(tab) : ''}
+            closeLabel={id === 'terminal' ? 'Close the terminal' : undefined}
+            onClose={() => closeTool(tab, id)}
+            onDragStart={(event) => startPaneDrag(event, id)}
           >
-            <SideTerminal
-              id={tab.side.shellId}
-              target={tab.target}
-              cwd={tab.side.cwd}
-              generation={tab.side.generation}
-              active={tab.id === activeTabId}
-              onClose={() => closeSideTerminal(tab.id)}
-            />
-          </div>
+            {#if id === 'terminal' && tab.side}
+              <SideTerminal
+                bind:this={sideTerminals[tab.id]}
+                id={tab.side.shellId}
+                target={tab.target}
+                cwd={tab.side.cwd}
+                generation={tab.side.generation}
+                active={front && open}
+                focusOnOpen={tab.side.focus}
+                onClose={() => closeSide(tab)}
+              />
+            {:else if id === 'files'}
+              <FileExplorer
+                target={tab.target}
+                project={context?.project ?? tab.subagent?.project ?? null}
+                revision={context?.filesRevision ?? 0}
+                selected={tab.file}
+                onOpen={(path, where) => openFile(tab, path, where)}
+                onInsert={(path) => chatTabs[tab.id]?.insertPath(path)}
+                onType={(path) => typePath(tab, path)}
+              />
+            {:else if id === 'preview' && tab.file}
+              <FilePreview bind:this={previews[tab.id]} target={tab.target} path={tab.file} revision={context?.filesRevision ?? 0} />
+            {:else if id === 'preview'}
+              <div class="px-3 py-2 text-[#888]">Choose a file in the Files pane</div>
+            {:else if id === 'subagents'}
+              <SubagentList subagents={subagentsOf(tab)} onShow={activateTab} />
+            {:else if id === 'background'}
+              <TaskList tasks={tasksOf(tab)} active={front && open} />
+            {/if}
+          </ToolPane>
         {/if}
       {/each}
-    </div>
+    {/each}
+    {#each frontArrangement.dividers as divider (`${divider.kind}:${divider.kind === 'row' ? divider.column : ''}:${divider.index}`)}
+      <!-- svelte-ignore a11y_no_static_element_interactions -->
+      <div
+        class="absolute touch-none bg-[#333] hover:bg-[#666] {divider.kind === 'column' ? 'cursor-col-resize' : 'cursor-row-resize'}"
+        style={boxCss(divider.box)}
+        onpointerdown={(event) => startPaneResize(event, divider)}
+        data-pane-divider={divider.kind}
+      ></div>
+    {/each}
+    {#if paneDrop}<div class="pointer-events-none absolute border-2 border-[#3c82dc] bg-[#3c82dc]/20" style={boxCss(paneDrop)} data-annotate="pane-drop"></div>{/if}
   </div>
   </div>
 </div>

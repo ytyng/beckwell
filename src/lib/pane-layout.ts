@@ -13,7 +13,7 @@ export type Direction = 'left' | 'right' | 'up' | 'down';
 
 export type PaneBreakpoints = { columnBreakpoints: number[]; rowBreakpoints: number[] };
 
-export const DEFAULT_PANE_BREAKPOINTS: PaneBreakpoints = { columnBreakpoints: [1100], rowBreakpoints: [] };
+export const DEFAULT_PANE_BREAKPOINTS: PaneBreakpoints = { columnBreakpoints: [], rowBreakpoints: [] };
 
 export function slotAt(row: number, col: number): Slot {
   return row * MAX_SPLITS + col;
