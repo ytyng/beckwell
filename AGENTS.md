@@ -692,7 +692,7 @@ macOS's WKWebView is white until the first render, and wry's handling that appli
 
 - RobotoMono Nerd Font Mono is placed in `static/fonts/` and loaded explicitly with `@font-face` in `app.css`. WKWebView does not pick up system fonts automatically
 - Its licenses (Roboto Mono and the Nerd Fonts glyph sets) are in THIRD-PARTY-NOTICES.txt. If you replace the font, take the license files of the new Nerd Fonts version into `third-party/` (see "Third-party licenses")
-- The terminal's `lineHeight` (1.2) and `fontFamily` are kept the same as on the CSS side
+- The terminal's `fontSize` (`TERMINAL_FONT_SIZE`), `lineHeight` (1.2) and `fontFamily` are kept the same as on the CSS side
 
 ### Links
 

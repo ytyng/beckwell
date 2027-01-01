@@ -59,7 +59,7 @@ vi.mock('@tauri-apps/api/event', () => ({
 vi.mock('@tauri-apps/api/window', () => ({ getCurrentWindow: () => ({ isFocused: async () => true, onDragDropEvent: async () => () => {} }) }));
 vi.mock('$lib/show-window', () => ({ showWindowAfterFirstPaint: () => {} }));
 vi.mock('$lib/terminal-session', () => ({
-  TERMINAL_BG_COLOR: '#141414',
+  TERMINAL_BG_COLOR: '#141414', TERMINAL_FONT_SIZE: 13,
   TerminalSession: class {
     setActive() {}
     async start() {}
