@@ -80,7 +80,7 @@ put() {
   [ "$(wc -c < "$t/out" | tr -d ' ')" = "$2" ] || fail "Failed to write $here/$1 on the target"
   s=; case $1 in */*) s=/${1%/*} ;; esac
   (
-    cd -P -- ".$s" && [ "$(pwd -P)" = "$here$s" ] || fail "$here$s is not a directory"
+    at="$here$s"; cd -P -- ".$s" && [ "$(pwd -P)" = "${at:-/}" ] || fail "$here$s is not a directory"
     # A name can begin with a dash
     b=./${1##*/}; n=".beckwell-${t##*/}"
     { [ ! -L "$b" ] && [ ! -d "$b" ]; } || fail "$here/$1 is not a regular file"
@@ -243,11 +243,26 @@ done
 printf '%s\n%s\n%s\n' "$w" "${g:-/}" "$owner"
 "#;
 
-// Sets p to the file $3 (a path below project $2 of root $1), with no symlink on the way
-const WALK: &str = r#"project "$1" "$2"; p=$d; r=$3
+// The scripts for files begin with one of these two and WALK. They set p to the folder that $3 is relative to. hold
+// goes into it to write there
+// root, project
+const IN_PROJECT: &str = r#"project "$1" "$2"; p=$d
+hold() { enter "$1" "$2"; }
+guard() { take_lock; }
+"#;
+
+// Nothing in $1 and $2: the scripts start in the folder. No lock: that would be a folder in the user's own files, and only
+// Markdown edited in a preview is written here
+const IN_FOLDER: &str = r#"realdir .; p=$real
+hold() { here=${real%/}; cd -P -- "$real" || fail "Failed to open $real on the target"; }
+guard() { :; }
+"#;
+
+// Sets p to the file $3, with no symlink on the way
+const WALK: &str = r#"r=$3
 while [ -n "$r" ]; do
   c=${r%%/*}; case $r in */*) r=${r#*/} ;; *) r= ;; esac
-  p="$p/$c"
+  p="${p%/}/$c"
   [ ! -L "$p" ] || fail "$p is a symbolic link"
   [ -e "$p" ] || fail "$p does not exist"
 done
@@ -276,13 +291,13 @@ cat "$p"
 // After WALK. $4 is the size of the text the edit started from and $5 the size of the new one; both are on standard input.
 // The new file keeps who can read it (only the last three digits of the mode, which an agent may have set)
 const WRITE_SCRIPT: &str = r#"[ -f "$p" ] || fail "$p is not a regular file"
-enter "$1" "$2"
+hold "$1" "$2"
 receive "$(($4 + $5))"
-take_lock
+guard
 # From here on by the folder entered, like put, not by the path checked before
 s=; case $3 in */*) s=/${3%/*} ;; esac
 b=./${3##*/}
-at() { cd -P -- ".$s" 2>/dev/null && [ "$(pwd -P)" = "$here$s" ] && [ ! -L "$b" ] && [ -f "$b" ]; }
+at() { at="$here$s"; cd -P -- ".$s" 2>/dev/null && [ "$(pwd -P)" = "${at:-/}" ] && [ ! -L "$b" ] && [ -f "$b" ]; }
 head -c "$4" "$t/in" | (at && cmp -s - "$b") || fail "beckwell: changed"
 mode=$(at && { stat -c %a "$b" 2>/dev/null || stat -f %Lp "$b" 2>/dev/null; })
 mode=${mode#"${mode%???}"}
@@ -571,17 +586,58 @@ impl Remote {
         Ok(SubagentReport { record, report: Some(report), report_path: Some(format!("{}/{name}", self.path(project))) })
     }
 
-    pub fn list_files(&self, path: &str) -> Result<Vec<FileEntry>, String> {
-        if path.is_empty() {
-            let names = self.read_marked(RECORDS_SCRIPT, &[&self.env.root], "list the projects")?;
+    pub fn files(&self) -> Files<'_> {
+        Files::Projects(self)
+    }
+
+    pub fn list_projects(&self) -> Result<Vec<ProjectEntry>, String> {
+        let records = self.read_marked(RECORDS_SCRIPT, &[&self.env.root], "list the projects")?;
+        let parse = |(_, name, text): (String, String, String)| Some((name, serde_json::from_str(&text).ok()?));
+        Ok(project_entries(records.into_iter().filter(|(_, name, _)| is_project_name(name)).filter_map(parse)))
+    }
+}
+
+/// The files the explorer shows on a target.
+pub enum Files<'a> {
+    Projects(&'a Remote),
+    // run starts in the folder
+    Folder { run: Runner },
+}
+
+impl Files<'_> {
+    // Works on any target, unlike projects: nothing is kept there
+    pub fn of_folder(target: &Target, folder: Option<String>) -> Self {
+        let target = target.clone();
+        Files::Folder { run: Box::new(move |argv| crate::target::pipe_command(&target, folder.as_deref(), argv)) }
+    }
+
+    fn run(&self, body: &str, path: &str, more: &[&str], input: Option<Vec<u8>>, what: &str, timeout: Duration) -> Result<Vec<u8>, String> {
+        let (runner, base, [root, project, rest]) = match self {
+            Files::Projects(remote) => {
+                let (project, rest) = split_path(path)?;
+                (&remote.run, IN_PROJECT, [remote.env.root.as_str(), project, rest])
+            }
+            Files::Folder { run } => {
+                if !path.is_empty() {
+                    check_parts(path, path)?;
+                }
+                (run, IN_FOLDER, ["", "", path])
+            }
+        };
+        let args = [&[root, project, rest], more].concat();
+        run(runner, &format!("{base}{WALK}{body}"), &args, input, what, timeout)
+    }
+
+    pub fn list(&self, path: &str) -> Result<Vec<FileEntry>, String> {
+        if let (Files::Projects(remote), "") = (self, path) {
+            let names = remote.read_marked(RECORDS_SCRIPT, &[&remote.env.root], "list the projects")?;
             let mut names: Vec<String> = names.into_iter().map(|(_, name, _)| name).filter(|name| is_project_name(name)).collect();
             // The names start with the date: newest first
             names.sort_by(|a, b| b.cmp(a));
             return Ok(names.into_iter().map(|name| FileEntry { name, directory: true, size: 0, modified: None }).collect());
         }
-        let (project, rest) = split_path(path)?;
-        let output = self.call(&format!("{WALK}{LIST_SCRIPT}"), &[&self.env.root, project, rest], "list the files")?;
-        let mut entries: Vec<FileEntry> = output
+        let output = self.run(LIST_SCRIPT, path, &[], None, "list the files", TIMEOUT)?;
+        let mut entries: Vec<FileEntry> = String::from_utf8_lossy(&output)
             .lines()
             .filter_map(|line| {
                 let mut parts = line.splitn(4, ' ');
@@ -593,18 +649,15 @@ impl Remote {
         Ok(entries)
     }
 
-    pub fn read_file(&self, path: &str) -> Result<Vec<u8>, String> {
-        let (project, rest) = split_path(path)?;
-        let max = PREVIEW_MAX_BYTES.to_string();
-        run(&self.run, &format!("{WALK}{READ_SCRIPT}"), &[&self.env.root, project, rest, &max], None, "read the file", TRANSFER_TIMEOUT)
+    pub fn read(&self, path: &str) -> Result<Vec<u8>, String> {
+        self.run(READ_SCRIPT, path, &[&PREVIEW_MAX_BYTES.to_string()], None, "read the file", TRANSFER_TIMEOUT)
     }
 
-    pub fn write_file(&self, path: &str, text: &str, original: &str) -> Result<(), String> {
+    pub fn write(&self, path: &str, text: &str, original: &str) -> Result<(), String> {
         check_edit(path, text)?;
-        let (project, rest) = split_path(path)?;
         let sizes = [original.len().to_string(), text.len().to_string()];
         let input = [original.as_bytes(), text.as_bytes()].concat();
-        match run(&self.run, &format!("{WALK}{WRITE_SCRIPT}"), &[&self.env.root, project, rest, &sizes[0], &sizes[1]], Some(input), "save the file", TRANSFER_TIMEOUT) {
+        match self.run(WRITE_SCRIPT, path, &[&sizes[0], &sizes[1]], Some(input), "save the file", TRANSFER_TIMEOUT) {
             Ok(output) if output.starts_with(b"saved") => Ok(()),
             Ok(_) => Err("The target did not confirm that the file was saved".into()),
             Err(e) if e == CHANGED => Err(EDIT_CONFLICT.into()),
@@ -613,18 +666,11 @@ impl Remote {
     }
 
     pub fn full_path(&self, path: &str) -> Result<String, String> {
-        if path.is_empty() {
-            return Ok(self.env.root.clone());
+        if let (Files::Projects(remote), "") = (self, path) {
+            return Ok(remote.env.root.clone());
         }
-        let (project, rest) = split_path(path)?;
-        run(&self.run, WALK, &[&self.env.root, project, rest], None, "find the file", TIMEOUT)?;
-        Ok(self.path(path))
-    }
-
-    pub fn list_projects(&self) -> Result<Vec<ProjectEntry>, String> {
-        let records = self.read_marked(RECORDS_SCRIPT, &[&self.env.root], "list the projects")?;
-        let parse = |(_, name, text): (String, String, String)| Some((name, serde_json::from_str(&text).ok()?));
-        Ok(project_entries(records.into_iter().filter(|(_, name, _)| is_project_name(name)).filter_map(parse)))
+        let output = self.run("printf '%s' \"$p\"", path, &[], None, "find the file", TIMEOUT)?;
+        Ok(String::from_utf8_lossy(&output).into_owned())
     }
 }
 
@@ -640,11 +686,15 @@ fn split_path(path: &str) -> Result<(&str, &str), String> {
     if !is_project_name(project) {
         return Err(unknown_project(project));
     }
-    let bad = |part: &str| part.is_empty() || part == "." || part == ".." || part.contains(char::is_control);
-    if path.contains('/') && rest.split('/').any(bad) {
-        return Err(format!("Invalid path: {path}"));
+    if path.contains('/') {
+        check_parts(path, rest)?;
     }
     Ok((project, rest))
+}
+
+fn check_parts(path: &str, rest: &str) -> Result<(), String> {
+    let bad = |part: &str| part.is_empty() || part == "." || part == ".." || part.contains(char::is_control);
+    if rest.split('/').any(bad) { Err(format!("Invalid path: {path}")) } else { Ok(()) }
 }
 
 /// The agent can be used on the target, and the target can have project tabs.
@@ -852,9 +902,9 @@ mod tests {
         }
         let at = |path: &str| format!("{}/{path}", info.project);
         for path in [at("subagents/a"), at("PROJECT.md"), at("../x"), at(""), at("a//b"), "..".into()] {
-            assert!(server.remote.read_file(&path).is_err(), "{path}");
+            assert!(server.remote.files().read(&path).is_err(), "{path}");
         }
-        assert!(!server.remote.list_files(&info.project).unwrap().iter().any(|e| e.name == "subagents" || e.name == SUMMARY_FILE));
+        assert!(!server.remote.files().list(&info.project).unwrap().iter().any(|e| e.name == "subagents" || e.name == SUMMARY_FILE));
     }
 
     // An agent that may write only in the projects folder, while a script is writing there
@@ -884,20 +934,20 @@ mod tests {
     #[test]
     fn files_are_listed_and_read_up_to_the_limit() {
         let server = server("files", "");
-        assert!(server.remote.list_files("").unwrap().is_empty());
+        assert!(server.remote.files().list("").unwrap().is_empty());
         let info = server.remote.create("x", "X", None, NOW).unwrap();
         let directory = server.home.join("beckwell-projects").join(&info.project);
         std::fs::create_dir(directory.join("out")).unwrap();
         std::fs::write(directory.join("out/a b.bin"), [0u8, 255, 10, 13]).unwrap();
         std::fs::write(directory.join("-n"), "x").unwrap();
-        let names = |path: &str| server.remote.list_files(path).unwrap().into_iter().map(|e| e.name).collect::<Vec<_>>();
-        assert_eq!(names(""), [info.project.clone()]);
+        let names = |path: &str| server.remote.files().list(path).unwrap().into_iter().map(|e| e.name).collect::<Vec<_>>();
+        assert_eq!(names(""), std::slice::from_ref(&info.project));
         assert_eq!(names(&info.project), ["out", "-n", "beckwell.json", "PROJECT.md"]);
-        let file = &server.remote.list_files(&format!("{}/out", info.project)).unwrap()[0];
+        let file = &server.remote.files().list(&format!("{}/out", info.project)).unwrap()[0];
         assert_eq!((file.size, file.directory, file.modified.is_some()), (4, false, true));
-        assert_eq!(server.remote.read_file(&format!("{}/out/a b.bin", info.project)).unwrap(), [0, 255, 10, 13]);
+        assert_eq!(server.remote.files().read(&format!("{}/out/a b.bin", info.project)).unwrap(), [0, 255, 10, 13]);
         std::fs::File::create(directory.join("big")).unwrap().set_len(PREVIEW_MAX_BYTES + 1).unwrap();
-        assert!(server.remote.read_file(&format!("{}/big", info.project)).unwrap_err().contains("not previewed"));
+        assert!(server.remote.files().read(&format!("{}/big", info.project)).unwrap_err().contains("not previewed"));
     }
 
     #[test]
@@ -1035,6 +1085,45 @@ mod tests {
     }
 
     #[test]
+    fn the_files_of_any_folder_are_shown_and_edited() {
+        let server = server("folder", "");
+        let folder = server.home.join("it's $(x) work");
+        std::fs::create_dir_all(folder.join("src/a b")).unwrap();
+        std::fs::write(folder.join("README.md"), "one\n").unwrap();
+        std::fs::write(folder.join("src/a b/-n.md"), "deep").unwrap();
+        std::fs::write(server.home.join("outside.md"), "secret").unwrap();
+        std::os::unix::fs::symlink(server.home.join("outside.md"), folder.join("link.md")).unwrap();
+        let (at, work) = (server.home.clone(), folder.clone());
+        let files = Files::Folder { run: Box::new(move |argv| { let mut c = command(&at, argv); c.current_dir(&work); c }) };
+        let names = |path: &str| files.list(path).unwrap().into_iter().map(|e| e.name).collect::<Vec<_>>();
+
+        assert_eq!(names(""), ["src", "README.md"]);
+        assert_eq!(names("src/a b"), ["-n.md"]);
+        assert_eq!(files.read("src/a b/-n.md").unwrap(), b"deep");
+        assert_eq!(files.full_path("").unwrap(), folder.to_string_lossy());
+        assert_eq!(files.full_path("src/a b").unwrap(), folder.join("src/a b").to_string_lossy());
+        for path in ["../outside.md", "/", "src//a b", "link.md", "gone.md"] {
+            assert!(files.read(path).is_err(), "{path}");
+        }
+
+        files.write("README.md", "two", "one\n").unwrap();
+        files.write("src/a b/-n.md", "deeper", "deep").unwrap();
+        assert_eq!(std::fs::read_to_string(folder.join("README.md")).unwrap(), "two");
+        assert_eq!(std::fs::read_to_string(folder.join("src/a b/-n.md")).unwrap(), "deeper");
+        assert_eq!(files.write("README.md", "three", "one\n").unwrap_err(), EDIT_CONFLICT);
+        assert!(files.write("link.md", "x", "secret").is_err());
+        // Nothing is left behind in the user's own folder
+        let left: Vec<_> = std::fs::read_dir(&folder).unwrap().map(|e| e.unwrap().file_name()).filter(|name| name.to_string_lossy().starts_with(".beckwell")).collect();
+        assert!(left.is_empty(), "{left:?}");
+
+        // A container often starts in /
+        let root = Files::Folder { run: Box::new({ let at = server.home.clone(); move |argv| command(&at, argv) }) };
+        let below = folder.join("README.md").to_string_lossy()[1..].to_string();
+        root.write(&below, "four", "two").unwrap();
+        assert_eq!(root.full_path(&below).unwrap(), format!("/{below}"));
+    }
+
+    #[test]
     fn an_edit_is_saved_only_over_the_text_it_started_from() {
         use std::os::unix::fs::PermissionsExt;
         let server = server("edit", "");
@@ -1043,21 +1132,21 @@ mod tests {
         std::fs::create_dir(folder.join("a b")).unwrap();
         let (path, file) = (format!("{project}/a b/c$(x).md"), folder.join("a b/c$(x).md"));
         std::fs::write(&file, "one\n").unwrap();
-        assert_eq!(server.remote.full_path(&path).unwrap(), file.to_string_lossy());
+        assert_eq!(server.remote.files().full_path(&path).unwrap(), file.to_string_lossy());
         std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o4644)).unwrap();
-        server.remote.write_file(&path, "two\n\n", "one\n").unwrap();
+        server.remote.files().write(&path, "two\n\n", "one\n").unwrap();
         assert_eq!(std::fs::read_to_string(&file).unwrap(), "two\n\n");
         assert_eq!(std::fs::metadata(&file).unwrap().permissions().mode() & 0o7777, 0o644);
-        assert_eq!(server.remote.write_file(&path, "three", "one\n").unwrap_err(), EDIT_CONFLICT);
-        assert!(server.remote.write_file(&format!("{project}/new.md"), "x", "").is_err());
-        assert!(server.remote.write_file(&format!("{project}/beckwell.json"), "{}", "").is_err());
+        assert_eq!(server.remote.files().write(&path, "three", "one\n").unwrap_err(), EDIT_CONFLICT);
+        assert!(server.remote.files().write(&format!("{project}/new.md"), "x", "").is_err());
+        assert!(server.remote.files().write(&format!("{project}/beckwell.json"), "{}", "").is_err());
         std::os::unix::fs::symlink(&file, folder.join("link.md")).unwrap();
-        assert!(server.remote.write_file(&format!("{project}/link.md"), "x", "two\n\n").is_err());
-        assert!(server.remote.full_path(&format!("{project}/link.md")).is_err());
-        assert!(server.remote.full_path(&format!("{project}/gone.md")).is_err());
-        assert_eq!(server.remote.full_path(&project).unwrap(), folder.to_string_lossy());
+        assert!(server.remote.files().write(&format!("{project}/link.md"), "x", "two\n\n").is_err());
+        assert!(server.remote.files().full_path(&format!("{project}/link.md")).is_err());
+        assert!(server.remote.files().full_path(&format!("{project}/gone.md")).is_err());
+        assert_eq!(server.remote.files().full_path(&project).unwrap(), folder.to_string_lossy());
         std::fs::write(folder.join("-n.md"), "a").unwrap();
-        server.remote.write_file(&format!("{project}/-n.md"), "b", "a").unwrap();
+        server.remote.files().write(&format!("{project}/-n.md"), "b", "a").unwrap();
         assert_eq!(std::fs::read_to_string(folder.join("-n.md")).unwrap(), "b");
         assert!(hidden(&folder).is_empty() && hidden(&folder.join("a b")).is_empty());
 
@@ -1089,7 +1178,7 @@ mod tests {
             std::fs::write(held.with_file_name("a.md"), "other").unwrap();
             std::fs::remove_dir(&held).unwrap();
         });
-        assert_eq!(server.remote.write_file(&format!("{project}/a.md"), "two", "one").unwrap_err(), EDIT_CONFLICT);
+        assert_eq!(server.remote.files().write(&format!("{project}/a.md"), "two", "one").unwrap_err(), EDIT_CONFLICT);
         release.join().unwrap();
         assert!(!lock.exists());
     }

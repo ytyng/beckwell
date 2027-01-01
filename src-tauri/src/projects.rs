@@ -1003,12 +1003,32 @@ pub struct FileEntry {
     modified: Option<u64>,
 }
 
-// Where a path of the explorer is: inside a project, with no symlink on the way. A link planted by an
-// agent could otherwise show, or open, a file elsewhere as if it belonged to the project
-fn explorer_path(root: &Path, path: &str) -> Result<PathBuf, String> {
-    let mut parts = path.split('/');
-    let mut current = project_dir(root, parts.next().unwrap_or_default())?;
-    for part in parts {
+// What the paths of the explorer are relative to
+enum Base {
+    // The projects folder. Only what is inside a project is shown
+    Projects(PathBuf),
+    // The folder the agent of any other chat works in
+    Folder(PathBuf),
+}
+
+impl Base {
+    fn root(&self) -> &Path {
+        let (Base::Projects(root) | Base::Folder(root)) = self;
+        root
+    }
+}
+
+// Where a path of the explorer is: inside a project or the folder, with no symlink on the way. A link planted by
+// an agent could otherwise show, or open, a file elsewhere as if it belonged there
+fn explorer_path(base: &Base, path: &str) -> Result<PathBuf, String> {
+    let (mut current, rest) = match base {
+        Base::Projects(root) => {
+            let (project, rest) = path.split_once('/').map_or((path, None), |(project, rest)| (project, Some(rest)));
+            (project_dir(root, project)?, rest)
+        }
+        Base::Folder(root) => (root.clone(), (!path.is_empty()).then_some(path)),
+    };
+    for part in rest.into_iter().flat_map(|rest| rest.split('/')) {
         if part.is_empty() || part == "." || part == ".." || (cfg!(windows) && part.contains(['\\', ':'])) {
             return Err(format!("Invalid path: {path}"));
         }
@@ -1021,14 +1041,14 @@ fn explorer_path(root: &Path, path: &str) -> Result<PathBuf, String> {
     Ok(current)
 }
 
-fn list_files(root: &Path, path: &str) -> Result<Vec<FileEntry>, String> {
-    if path.is_empty() {
+fn list_files(base: &Base, path: &str) -> Result<Vec<FileEntry>, String> {
+    if let (Base::Projects(root), "") = (base, path) {
         // The names start with the date: newest first
         let mut names: Vec<String> = project_dirs(root)?.into_iter().map(|(name, _)| name).collect();
         names.sort_by(|a, b| b.cmp(a));
         return Ok(names.into_iter().map(|name| FileEntry { name, directory: true, size: 0, modified: None }).collect());
     }
-    let directory = explorer_path(root, path)?;
+    let directory = explorer_path(base, path)?;
     let mut entries: Vec<FileEntry> = std::fs::read_dir(&directory)
         .map_err(|e| describe("read", &directory, e))?
         .flatten()
@@ -1084,28 +1104,53 @@ fn is_openable(path: &Path) -> bool {
     path.extension().is_some_and(|e| OPENABLE.contains(&e.to_string_lossy().to_lowercase().as_str()))
 }
 
+// Runs a task on the files of a target: of the projects, or of a folder
+async fn on_files<T: Send + 'static>(
+    target: Option<String>,
+    folder: Option<String>,
+    local: impl FnOnce(&Base) -> Result<T, String> + Send + 'static,
+    on_remote: impl FnOnce(&remote::Files) -> Result<T, String> + Send + 'static,
+) -> Result<T, String> {
+    let Some(folder) = folder else {
+        return on_target(target, |root| local(&Base::Projects(root.to_path_buf())), |remote| on_remote(&remote.files())).await;
+    };
+    tauri::async_runtime::spawn_blocking(move || {
+        let (target, _) = crate::resolve_target(target.as_deref())?;
+        // The same folder as the agent's when it is started with this one ('' too)
+        let folder = crate::agent_process::resolve_cwd(&target, Some(folder))?;
+        match folder {
+            Some(folder) if target.is_local() => local(&Base::Folder(folder.into())),
+            folder => on_remote(&remote::Files::of_folder(&target, folder)),
+        }
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+// The commands for files take the folder the path is relative to. None: the projects folder
+
 #[tauri::command]
-pub async fn project_files(target: Option<String>, path: String) -> Result<Vec<FileEntry>, String> {
+pub async fn project_files(target: Option<String>, folder: Option<String>, path: String) -> Result<Vec<FileEntry>, String> {
     let again = path.clone();
-    on_target(target, move |root| list_files(root, &path), move |remote| remote.list_files(&again)).await
+    on_files(target, folder, move |base| list_files(base, &path), move |remote| remote.list(&again)).await
 }
 
 /// The content of a file, as raw bytes.
 #[tauri::command]
-pub async fn project_file_read(target: Option<String>, path: String) -> Result<tauri::ipc::Response, String> {
+pub async fn project_file_read(target: Option<String>, folder: Option<String>, path: String) -> Result<tauri::ipc::Response, String> {
     let again = path.clone();
-    let read = move |root: &Path| {
-        let path = explorer_path(root, &path)?;
+    let read = move |base: &Base| {
+        let path = explorer_path(base, &path)?;
         read_plain_bytes(&path, PREVIEW_MAX_BYTES).map_err(|e| describe("read", &path, e))
     };
-    on_target(target, read, move |remote| remote.read_file(&again)).await.map(tauri::ipc::Response::new)
+    on_files(target, folder, read, move |remote| remote.read(&again)).await.map(tauri::ipc::Response::new)
 }
 
 /// Opens a file in the default app, or shows it (or a folder) in the file manager.
 #[tauri::command]
-pub async fn project_file_open(target: Option<String>, path: String, reveal: bool) -> Result<(), String> {
-    let open = move |root: &Path| {
-        let path = if path.is_empty() { root.to_path_buf() } else { explorer_path(root, &path)? };
+pub async fn project_file_open(target: Option<String>, folder: Option<String>, path: String, reveal: bool) -> Result<(), String> {
+    let open = move |base: &Base| {
+        let path = if path.is_empty() { base.root().to_path_buf() } else { explorer_path(base, &path)? };
         if reveal {
             return tauri_plugin_opener::reveal_item_in_dir(&path).map_err(|e| describe("show", &path, e));
         }
@@ -1114,16 +1159,17 @@ pub async fn project_file_open(target: Option<String>, path: String, reveal: boo
         }
         tauri_plugin_opener::open_path(&path, None::<&str>).map_err(|e| describe("open", &path, e))
     };
-    on_target(target, open, |_| Err("Files on a target cannot be opened in an app here".into())).await
+    on_files(target, folder, open, |_| Err("Files on a target cannot be opened in an app here".into())).await
 }
 
 // Writes back the text of a Markdown file edited in the preview. original is what the edit started from: an agent may
 // have changed the file since, and its work must not be lost
-fn write_file(root: &Path, path: &str, text: &str, original: &str) -> Result<(), String> {
+fn write_file(base: &Base, path: &str, text: &str, original: &str) -> Result<(), String> {
     check_edit(path, text)?;
     let _lock = WRITE_LOCK.lock().unwrap_or_else(|p| p.into_inner());
     let relative = path;
-    let path = explorer_path(root, relative)?;
+    let path = explorer_path(base, relative)?;
+    let root = base.root();
     #[cfg(unix)]
     let saved = below::replace(root, &relative.split('/').collect::<Vec<_>>(), text, original);
     #[cfg(not(unix))]
@@ -1240,17 +1286,17 @@ fn check_edit(path: &str, text: &str) -> Result<(), String> {
 
 /// Saves a Markdown file edited in the preview.
 #[tauri::command]
-pub async fn project_file_write(target: Option<String>, path: String, text: String, original: String) -> Result<(), String> {
+pub async fn project_file_write(target: Option<String>, folder: Option<String>, path: String, text: String, original: String) -> Result<(), String> {
     let again = (path.clone(), text.clone(), original.clone());
-    on_target(target, move |root| write_file(root, &path, &text, &original), move |remote| remote.write_file(&again.0, &again.1, &again.2)).await
+    on_files(target, folder, move |base| write_file(base, &path, &text, &original), move |remote| remote.write(&again.0, &again.1, &again.2)).await
 }
 
 /// The full path of a file or folder of the explorer.
 #[tauri::command]
-pub async fn project_path(target: Option<String>, path: String) -> Result<String, String> {
+pub async fn project_path(target: Option<String>, folder: Option<String>, path: String) -> Result<String, String> {
     let again = path.clone();
-    let full = move |root: &Path| if path.is_empty() { Ok(path_text(root)) } else { explorer_path(root, &path).map(|path| path_text(&path)) };
-    on_target(target, full, move |remote| remote.full_path(&again)).await
+    let full = move |base: &Base| if path.is_empty() { Ok(path_text(base.root())) } else { explorer_path(base, &path).map(|path| path_text(&path)) };
+    on_files(target, folder, full, move |remote| remote.full_path(&again)).await
 }
 
 /// A project in the list of a new project tab.
@@ -1402,6 +1448,10 @@ mod tests {
         SummaryUpdate { summary: summary.into(), status: None, replace_edited: false }
     }
 
+    fn projects(root: &Root) -> Base {
+        Base::Projects(root.0.clone())
+    }
+
     #[test]
     fn create_makes_a_dated_folder_with_the_record_and_the_summary() {
         let root = Root::new("create");
@@ -1492,14 +1542,14 @@ mod tests {
         std::fs::write(&file, "one\r\n").unwrap();
         #[cfg(unix)]
         std::fs::set_permissions(&file, std::os::unix::fs::PermissionsExt::from_mode(0o4644)).unwrap();
-        write_file(&root.0, &path, "two\r\n", "one\r\n").unwrap();
+        write_file(&projects(&root), &path, "two\r\n", "one\r\n").unwrap();
         assert_eq!(std::fs::read_to_string(&file).unwrap(), "two\r\n");
         #[cfg(unix)]
         assert_eq!(std::os::unix::fs::PermissionsExt::mode(&std::fs::metadata(&file).unwrap().permissions()) & 0o7777, 0o644);
-        assert_eq!(write_file(&root.0, &path, "three", "one\r\n").unwrap_err(), EDIT_CONFLICT);
-        assert!(write_file(&root.0, &format!("{project}/beckwell.json"), "{}", "").is_err());
-        assert!(write_file(&root.0, &format!("{project}/../a.md"), "x", "").is_err());
-        assert!(write_file(&root.0, &format!("{project}/new.md"), "x", "").is_err());
+        assert_eq!(write_file(&projects(&root), &path, "three", "one\r\n").unwrap_err(), EDIT_CONFLICT);
+        assert!(write_file(&projects(&root), &format!("{project}/beckwell.json"), "{}", "").is_err());
+        assert!(write_file(&projects(&root), &format!("{project}/../a.md"), "x", "").is_err());
+        assert!(write_file(&projects(&root), &format!("{project}/new.md"), "x", "").is_err());
     }
 
     // explorer_path refuses links as well. This is for a folder swapped after that check
@@ -1771,12 +1821,33 @@ mod tests {
         let later = create(&root.0, "y", "Y", None, LATER).unwrap();
         std::fs::create_dir(Path::new(&info.path).join("out")).unwrap();
         std::fs::write(Path::new(&info.path).join("out/a.csv"), "1,2").unwrap();
-        let names = |path: &str| list_files(&root.0, path).unwrap().into_iter().map(|e| e.name).collect::<Vec<_>>();
+        let names = |path: &str| list_files(&projects(&root), path).unwrap().into_iter().map(|e| e.name).collect::<Vec<_>>();
 
         assert_eq!(names(""), [later.project, info.project.clone()]);
         assert_eq!(names(&info.project), ["out", "beckwell.json", "PROJECT.md"]);
-        let files = list_files(&root.0, &format!("{}/out", info.project)).unwrap();
+        let files = list_files(&projects(&root), &format!("{}/out", info.project)).unwrap();
         assert_eq!((files[0].name.as_str(), files[0].size, files[0].directory), ("a.csv", 3, false));
+    }
+
+    #[test]
+    fn the_explorer_shows_any_folder_and_stays_inside_it() {
+        let root = Root::new("explorer-folder");
+        let folder = root.0.join("work");
+        std::fs::create_dir_all(folder.join("src/lib")).unwrap();
+        std::fs::write(folder.join("README.md"), "one").unwrap();
+        std::fs::write(root.0.join("outside.md"), "secret").unwrap();
+        let base = Base::Folder(folder.clone());
+        let names = |path: &str| list_files(&base, path).unwrap().into_iter().map(|e| e.name).collect::<Vec<_>>();
+
+        assert_eq!(names(""), ["src", "README.md"]);
+        assert_eq!(names("src"), ["lib"]);
+        assert_eq!(explorer_path(&base, "src/lib").unwrap(), folder.join("src").join("lib"));
+        for path in ["../outside.md", "..", "/", "src//lib", "src/", "src/../../outside.md"] {
+            assert!(explorer_path(&base, path).is_err(), "{path}");
+        }
+        write_file(&base, "README.md", "two", "one").unwrap();
+        assert_eq!(std::fs::read_to_string(folder.join("README.md")).unwrap(), "two");
+        assert!(write_file(&base, "../outside.md", "x", "secret").is_err());
     }
 
     #[test]
@@ -1785,14 +1856,14 @@ mod tests {
         let project = create(&root.0, "x", "X", None, NOW).unwrap().project;
         std::fs::write(root.0.join("outside"), "secret").unwrap();
         for path in [format!("{project}/../outside"), format!("{project}//PROJECT.md"), format!("{project}/."), "outside".into(), "..".into(), "/etc/hosts".into()] {
-            assert!(explorer_path(&root.0, &path).is_err(), "{path}");
+            assert!(explorer_path(&projects(&root), &path).is_err(), "{path}");
         }
-        assert!(explorer_path(&root.0, &format!("{project}/PROJECT.md")).is_ok());
+        assert!(explorer_path(&projects(&root), &format!("{project}/PROJECT.md")).is_ok());
         #[cfg(unix)]
         {
             std::os::unix::fs::symlink(&root.0, root.0.join(&project).join("link")).unwrap();
-            assert!(explorer_path(&root.0, &format!("{project}/link/outside")).is_err());
-            assert!(!list_files(&root.0, &project).unwrap().iter().any(|e| e.name == "link"));
+            assert!(explorer_path(&projects(&root), &format!("{project}/link/outside")).is_err());
+            assert!(!list_files(&projects(&root), &project).unwrap().iter().any(|e| e.name == "link"));
         }
     }
 

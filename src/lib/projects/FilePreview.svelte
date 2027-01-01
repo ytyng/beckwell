@@ -1,5 +1,5 @@
 <script lang="ts">
-  // One file of a project: in the preview pane of a tab, or in a window of its own (routes/preview). Markdown can be edited
+  // One file of the explorer: in the preview pane of a tab, or in a window of its own (routes/preview). Markdown can be edited
   import { onDestroy, untrack } from 'svelte';
   import { invoke } from '@tauri-apps/api/core';
   import { openUrl } from '@tauri-apps/plugin-opener';
@@ -13,14 +13,15 @@
   import { readCsv, readXlsx, type Sheet } from './xlsx';
 
   type Props = {
-    // The connection target the projects are on
+    // The connection target the file is on
     target: string;
-    // Relative to the projects folder
+    // The folder path is relative to. null: the projects folder
+    base: string | null;
     path: string;
     // Changes when the file may have changed (a turn ended)
     revision?: number;
   };
-  let { target, path, revision = 0 }: Props = $props();
+  let { target, base, path, revision = 0 }: Props = $props();
 
   type Preview =
     | { kind: 'loading' }
@@ -69,7 +70,7 @@
   async function load(): Promise<Preview> {
     const kind = previewKind(path);
     if (kind === 'none') return { kind: 'none', reason: 'This kind of file has no preview' };
-    const bytes = new Uint8Array(await invoke<ArrayBuffer>('project_file_read', { target, path }));
+    const bytes = new Uint8Array(await invoke<ArrayBuffer>('project_file_read', { target, folder: base, path }));
     // The type is given here, never taken from the file, so that nothing is shown as a web page
     if (kind === 'image' || kind === 'pdf') {
       return { kind, url: URL.createObjectURL(new Blob([bytes], { type: kind === 'pdf' ? 'application/pdf' : imageType(path) })) };
@@ -138,7 +139,7 @@
     // What is being read now is older than what is saved
     reading++;
     try {
-      await invoke('project_file_write', { target, path, text: written, original });
+      await invoke('project_file_write', { target, folder: base, path, text: written, original });
       original = written;
       // The preview shows the draft, so only what the next read is compared with changes here
       return draft === text;
@@ -170,7 +171,7 @@
   }
 
   function open(reveal: boolean) {
-    invoke('project_file_open', { target, path, reveal }).catch((e) => (error = String(e)));
+    invoke('project_file_open', { target, folder: base, path, reveal }).catch((e) => (error = String(e)));
   }
 
   function handleClick(event: MouseEvent) {
@@ -184,6 +185,7 @@
 
   $effect(() => {
     void path;
+    void base;
     untrack(() => void show(false));
   });
   let seenRevision = untrack(() => revision);
