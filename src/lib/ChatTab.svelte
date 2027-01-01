@@ -20,6 +20,7 @@
   import SessionPicker from '$lib/chat/SessionPicker.svelte';
   import type { SavedSessionSummaries } from '$lib/chat/session-summaries';
   import ChatMenu from '$lib/chat/ChatMenu.svelte';
+  import UsageBars from '$lib/chat/UsageBars.svelte';
   import { createQueued, hasSendable, holdQueued, mergeUp, pauseOf, releaseQueued, takeNext, type HoldReason, type QueuedMessage } from '$lib/chat/queue';
   import { isExternalLink, LINK_ATTRIBUTE } from '$ai-chat/markdown.ts';
   import { COPY_BUTTON_CLASS, handleCopyClick } from '$ai-chat/copy.ts';
@@ -40,7 +41,7 @@
   import { openUrl } from '@tauri-apps/plugin-opener';
   import { commandCompletions, isCommandPrefix, isResumeCommand, matchesCommand, withAppCommands } from '$lib/chat/slash-commands';
   import { attachmentMarker, extensionForMime, imageFiles, isImagePath, quotePath } from '$lib/chat/attachments';
-  import type { BackgroundTask, ChatHost, ChatProtocol, Item, ModelChoice, NoteLevel, PermissionDecision, PermissionItem, PermissionSuggestion, QuestionItem, RemoteControlState, SessionInfo, SessionSummary, SlashCommand } from '$ai-chat/types.ts';
+  import type { BackgroundTask, ChatHost, ChatProtocol, ContextUsage, Item, ModelChoice, NoteLevel, PermissionDecision, PermissionItem, PermissionSuggestion, QuestionItem, RateLimitWindow, RemoteControlState, SessionInfo, SessionSummary, SlashCommand } from '$ai-chat/types.ts';
 
   type Props = {
     // The tab of the focused pane (it receives keys, search, Esc and the input focus)
@@ -174,6 +175,8 @@
   let launching = $state(false);
   let session = $state<SessionInfo | null>(null);
   let usage = $state<string | null>(null);
+  let rateLimits = $state.raw<RateLimitWindow[]>([]);
+  let contextUsage = $state.raw<ContextUsage | null>(null);
   // Whether Claude Code's sandbox is enabled. When unknown (remote targets, Codex) it is null and nothing is shown
   let sandbox = $state<boolean | null>(null);
   // While the sandbox setting is being written. If pressed again during this time, do not overlap the setting write and the relaunch
@@ -497,6 +500,8 @@
       },
       setSession: (value) => current() && (session = value),
       setUsage: (value) => current() && (usage = value),
+      setRateLimits: (value) => current() && (rateLimits = value),
+      setContextUsage: (value) => current() && (contextUsage = value),
       // When no working directory was specified remotely, this is the first time the actual directory is known
       setWorkingDirectory: (cwd) => {
         if (!current()) return;
@@ -634,6 +639,7 @@
       followBottom = openingAt === null;
       heldAtReply = false;
       session = null;
+      contextUsage = null;
       busy = false;
       turnStopped = false;
       ready = false;
@@ -1885,16 +1891,17 @@
     {/if}
   {/if}
 
-  {#if session || usage}
-    <div class="flex gap-4 px-3 py-1 shrink-0 bg-[#1a1208] border-b border-[#333] text-[11px] text-[#999] font-mono truncate">
+  {#if session || usage || rateLimits.length > 0 || contextUsage}
+    <!-- The bars keep their size (wrapping in a pane narrower than all of them), and the text on the left is cut off -->
+    <div class="flex items-center gap-4 px-3 py-1 shrink-0 bg-[#1a1208] border-b border-[#333] text-[11px] text-[#999] font-mono">
       {#if session}
-        <span>session {session.sessionId.slice(0, 8)}</span>
-        <span>{session.model}</span>
-        <span>{session.detail}</span>
+        <div class="min-w-0 truncate" data-annotate="session-info">
+          <span>session {session.sessionId.slice(0, 8)}</span>
+          <span class="ms-3">{session.model}</span>
+          <span class="ms-3">{session.detail}</span>
+        </div>
       {/if}
-      {#if usage}
-        <span class="ms-auto">{usage}</span>
-      {/if}
+      <UsageBars {rateLimits} context={contextUsage} text={rateLimits.length > 0 ? null : usage} {now} />
     </div>
   {/if}
 
