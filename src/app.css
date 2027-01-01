@@ -24,7 +24,8 @@
 /* Font settings for xterm.js */
 .xterm {
   font-family: "RobotoMono Nerd Font Mono", "RobotoMono Nerd Font", "Roboto Mono", Consolas, "Courier New", monospace !important;
-  font-size: 14px !important;
+  /* TERMINAL_FONT_SIZE in terminal-session.ts */
+  font-size: 13px !important;
   letter-spacing: 0 !important;
   line-height: 1.2 !important;
 }

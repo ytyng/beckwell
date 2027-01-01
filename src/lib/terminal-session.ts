@@ -9,6 +9,9 @@ import { TERMINAL_FIND_HIGHLIGHT_LIMIT, TERMINAL_FIND_OPTIONS } from '$lib/termi
 
 export const TERMINAL_BG_COLOR = '#231003';
 const TERMINAL_FG_COLOR = '#d4d4d4';
+// For terminals and the input area of a terminal tab. The same look as the text of the chat (14px): a monospace
+// font looks larger. Also in .xterm of app.css
+export const TERMINAL_FONT_SIZE = 13;
 const FONT_FAMILY =
   '"RobotoMono Nerd Font Mono", "RobotoMono Nerd Font", "Roboto Mono", Consolas, "Courier New", monospace';
 
@@ -34,7 +37,7 @@ async function loadXtermModules(): Promise<XtermModules> {
 
     // Load the font explicitly
     await document.fonts.ready;
-    await document.fonts.load('14px "RobotoMono Nerd Font Mono"');
+    await document.fonts.load(`${TERMINAL_FONT_SIZE}px "RobotoMono Nerd Font Mono"`);
 
     return { WebglAddon, Terminal, Unicode11Addon, WebLinksAddon, SearchAddon };
   })();
@@ -112,7 +115,7 @@ export class TerminalSession {
 
     const terminal = new Terminal({
       cursorBlink: true,
-      fontSize: 14,
+      fontSize: TERMINAL_FONT_SIZE,
       letterSpacing: 0,
       lineHeight: 1.2,
       fontFamily: FONT_FAMILY,
@@ -388,7 +391,7 @@ export class TerminalSession {
     measurer.style.position = 'absolute';
     measurer.style.visibility = 'hidden';
     measurer.style.fontFamily = FONT_FAMILY;
-    measurer.style.fontSize = '14px';
+    measurer.style.fontSize = `${TERMINAL_FONT_SIZE}px`;
     measurer.style.lineHeight = '1.2';
     measurer.style.whiteSpace = 'pre';
     measurer.textContent = 'M'.repeat(10);

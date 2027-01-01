@@ -65,7 +65,7 @@ vi.mock('@tauri-apps/api/window', () => ({
 }));
 vi.mock('$lib/show-window', () => ({ showWindowAfterFirstPaint: () => {} }));
 vi.mock('$lib/terminal-session', () => ({
-  TERMINAL_BG_COLOR: '#141414',
+  TERMINAL_BG_COLOR: '#141414', TERMINAL_FONT_SIZE: 13,
   // The terminal pane opens by itself in a window this wide
   TerminalSession: class {
     setActive() {}

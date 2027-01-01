@@ -3,7 +3,7 @@
   import { invoke } from '@tauri-apps/api/core';
   import { listen, type UnlistenFn } from '@tauri-apps/api/event';
   import { getCurrentWindow } from '@tauri-apps/api/window';
-  import { TerminalSession, TERMINAL_BG_COLOR } from '$lib/terminal-session';
+  import { TerminalSession, TERMINAL_BG_COLOR, TERMINAL_FONT_SIZE } from '$lib/terminal-session';
   import { showWindowAfterFirstPaint } from '$lib/show-window';
   import ChatTab from '$lib/ChatTab.svelte';
   import SideTerminal from '$lib/SideTerminal.svelte';
@@ -1558,7 +1558,7 @@
     editor.setTheme('ace/theme/monokai');
     editor.setKeyboardHandler('ace/keyboard/vscode');
     editor.setOptions({
-      fontSize: '14px',
+      fontSize: `${TERMINAL_FONT_SIZE}px`,
       showPrintMargin: false,
       enableBasicAutocompletion: true,
       enableLiveAutocompletion: false,
