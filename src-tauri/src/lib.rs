@@ -133,10 +133,10 @@ struct Config {
 #[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 enum TabPosition {
-    #[default]
     Top,
     Left,
     // Top, and left while there are too many tabs for the width of the window (the frontend decides)
+    #[default]
     Responsive,
 }
 
@@ -1460,7 +1460,8 @@ mod tests {
     fn settings_validation_reads_the_tab_position_and_refuses_other_values() {
         let doc = |yaml: &str| serde_yaml::from_str::<serde_yaml::Mapping>(yaml).unwrap();
         let read = |yaml: &str| super::parse_config_doc(doc(yaml), std::path::Path::new("config.yaml")).unwrap().tab_position;
-        assert_eq!(read("startupCommand: ls"), super::TabPosition::Top);
+        assert_eq!(read("startupCommand: ls"), super::TabPosition::Responsive);
+        assert_eq!(read("tabPosition: top"), super::TabPosition::Top);
         assert_eq!(read("tabPosition: left"), super::TabPosition::Left);
         assert_eq!(read("tabPosition: responsive"), super::TabPosition::Responsive);
         assert!(super::validate_config_doc(&doc("tabPosition: right")).is_err());

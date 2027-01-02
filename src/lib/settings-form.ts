@@ -54,7 +54,7 @@ export const DISPLAYS = [
 ];
 
 export const TAB_POSITIONS = [
-  { value: '', label: 'Default (top)' },
+  { value: '', label: 'Default (top, or left when there are many tabs)' },
   { value: 'top', label: 'Top' },
   { value: 'left', label: 'Left' },
   { value: 'responsive', label: 'Top, or left when there are many tabs' },

@@ -5,8 +5,11 @@ import { indicatorState, normalizeUserSummary, normalizeUserTitle, TAB_ANSWER_IN
 
 describe('tabClasses', () => {
   it('keeps the plain colours when nothing is waiting', () => {
-    expect(tabClasses(true, false)).toBe('text-[#e5e5e5]');
+    expect(tabClasses(true, false)).toBe('text-white');
     expect(tabClasses(false, false)).toContain('text-[#8a8a8a]');
+    // A main tab on the front tab's background while its sub-agent is in front
+    expect(tabClasses(false, false, true)).toBe('text-[#c0b0a4]');
+    expect(tabNumberClasses(undefined, true)).toContain('text-[#c0b0a4]');
   });
 
   it('turns red while the tab waits for the user, in front and behind', () => {

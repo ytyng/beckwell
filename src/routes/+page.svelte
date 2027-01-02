@@ -41,7 +41,7 @@
   import TabTooltip from '$lib/TabTooltip.svelte';
   import { tabDrag } from '$lib/tab-drag';
   import { addToFamily, draggedTabs, dropPlace, familyParts, gatherFamilies, moveFamily } from '$lib/tab-families';
-  import { LEFT_TAB_BAR_WIDTH, SUBAGENT_DOT_TABS, tabSideFor, type TabPosition, type TabSide } from '$lib/tab-position';
+  import { DEFAULT_TAB_POSITION, LEFT_TAB_BAR_WIDTH, SUBAGENT_DOT_TABS, tabSideFor, type TabPosition, type TabSide } from '$lib/tab-position';
   import {
     addToGroups,
     capacityOf,
@@ -62,7 +62,7 @@
     type Slot,
   } from '$lib/pane-layout';
   import { AGENT_LABELS, CHAT_AGENTS, DEFAULT_TAB_SPEC, isChatAgent, LOCAL_TARGET, normalizeTabSpec, projectAvailable, type Agent, type TabSpec, type TargetInfo } from '$lib/tab-spec';
-  import { indicatorState, normalizeUserSummary, normalizeUserTitle, subagentDotClasses, tabClasses, tabDotClasses, tabHoverTitle, tabIndicatorLabel, tabLabel, tabNameOverride, tabNumberClasses, tabSummaryOverride, tabSummaryTitle, tabTitle, USER_TITLE_MAX_LENGTH, WAITING_BADGE } from '$lib/tab-bar';
+  import { ACTIVE_TAB_BG_COLOR, indicatorState, normalizeUserSummary, normalizeUserTitle, subagentDotClasses, tabClasses, tabDotClasses, tabHoverTitle, tabIndicatorLabel, tabLabel, tabNameOverride, tabNumberClasses, tabSummaryOverride, tabSummaryTitle, tabTitle, USER_TITLE_MAX_LENGTH, WAITING_BADGE } from '$lib/tab-bar';
   import { CONTENT_LINES, TabSummarizer, type TabSummaryConfig } from '$lib/tab-summary';
   import { needsTargetConfig, parseSavedState, restorableTabs, SaveScheduler, serializeState, TAB_STATE_VERSION, type SavedChatTab, type SavedSide, type SavedTab } from '$lib/tab-state';
   import type { ChatAgent } from '$lib/chat';
@@ -120,7 +120,7 @@
   const contentTabs = $derived([...tabs].sort((a, b) => a.id - b.id));
 
   // Which side the tab bar is on (tab-position.ts). Only classes change with it: the tab elements stay, so a name being edited is kept
-  let tabPosition = $state<TabPosition>('top');
+  let tabPosition = $state<TabPosition>(DEFAULT_TAB_POSITION);
   let windowWidth = $state(0);
   let tabSide = $state<TabSide>('top');
   const tabsOnLeft = $derived(tabSide === 'left');
@@ -153,6 +153,8 @@
   const isDot = (id: number) => tabParts.get(id) === 'child' || tabParts.get(id) === 'last';
   /** The tab whose look this one shares: the main tab for a dot, otherwise the tab itself */
   const wholeTabOf = (id: number | null) => (id !== null && isDot(id) ? familyEntries.find((entry) => entry.id === id)?.main : id);
+  /** Whether the tab has the background of the front tab: also a main tab whose sub-agent's dot is in front */
+  const isHighlighted = (id: number) => wholeTabOf(id) === wholeTabOf(activeTabId);
   // The tabs that Cmd+1–9 count. Dots have no room for a number
   const numberedTabs = $derived(tabs.filter((t) => !isDot(t.id)));
   const visibleGroup = $derived.by(() => {
@@ -1296,7 +1298,7 @@
     const settings = await invoke<{ panes?: PaneBreakpoints; toolPanes?: ToolPaneWidths; notifications?: NotificationSettings; tabPosition?: TabPosition }>('get_startup_settings').catch(() => null);
     if (!settings || destroyed) return;
     notificationSettings = settings.notifications ?? DEFAULT_NOTIFICATIONS;
-    tabPosition = settings.tabPosition ?? 'top';
+    tabPosition = settings.tabPosition ?? DEFAULT_TAB_POSITION;
     paneBreakpoints = settings.panes ?? DEFAULT_PANE_BREAKPOINTS;
     toolPaneWidths = settings.toolPanes ?? DEFAULT_TOOL_PANE_WIDTHS;
     relayoutPanes();
@@ -1706,7 +1708,7 @@
     // such as Shell in chat, are moved to ones that can be opened (when reopening, tabs that cannot be opened are dropped)
     const settings = await invoke<{ tab: TabSpec | null; restoreTabs: boolean; panes?: PaneBreakpoints; toolPanes?: ToolPaneWidths; notifications?: NotificationSettings; tabPosition?: TabPosition }>('get_startup_settings').catch(() => ({ tab: null, restoreTabs: true, panes: undefined, toolPanes: undefined, notifications: undefined, tabPosition: undefined }));
     restoreEnabled = settings.restoreTabs;
-    tabPosition = settings.tabPosition ?? 'top';
+    tabPosition = settings.tabPosition ?? DEFAULT_TAB_POSITION;
     notificationSettings = settings.notifications ?? DEFAULT_NOTIFICATIONS;
     paneBreakpoints = settings.panes ?? DEFAULT_PANE_BREAKPOINTS;
     toolPaneWidths = settings.toolPanes ?? DEFAULT_TOOL_PANE_WIDTHS;
@@ -1839,7 +1841,7 @@
   {@const state = indicatorState(tab.agentState, tasksOf(tab).length)}
   {#if index >= 0 && index < 9}
     <span
-      class="shrink-0 {tabNumberClasses(state)}"
+      class="shrink-0 {tabNumberClasses(state, isHighlighted(tab.id))}"
       aria-label={tabIndicatorLabel(state) ? `Tab ${index + 1}, ${tabIndicatorLabel(state)}` : undefined}
     >{index + 1}</span>
   {:else if tabDotClasses(state)}
@@ -1868,11 +1870,11 @@
         <!-- The pointer entering and leaving is only for showing the tooltip (TabTooltip); the buttons inside handle the actions -->
         <!-- svelte-ignore a11y_no_static_element_interactions -->
         <div
-          class="group relative touch-none flex items-center border-[#333] cursor-default {tabShapeClasses(tab.id, dot)} {tabClasses(tab.id === activeTabId, tab.agentState === 'needs-answer' && !dot)} {tabGroupClasses(tab.id)}"
+          class="group relative touch-none flex items-center border-[#333] cursor-default {tabShapeClasses(tab.id, dot)} {tabClasses(tab.id === activeTabId, tab.agentState === 'needs-answer' && !dot, isHighlighted(tab.id))} {tabGroupClasses(tab.id)}"
           data-tab-id={tab.id}
           data-tab-inline={dot ? tabParts.get(tab.id) : undefined}
           data-tab-dots={hasDots ? '' : undefined}
-          style={wholeTabOf(tab.id) === wholeTabOf(activeTabId) ? `background-color: ${TERMINAL_BG_COLOR};` : ''}
+          style={isHighlighted(tab.id) ? `background-color: ${ACTIVE_TAB_BG_COLOR};` : ''}
           title={tab.id === activeTabId && !dot ? tabSummaryTitle(tabHoverText(tab, avatar !== undefined), summaryBarShown ? undefined : tabSummaryOverride(tab.userSummary, tab.summary)) : undefined}
           onmouseenter={(event) => (hoveredTab = { id: tab.id, element: event.currentTarget })}
           onmouseleave={() => {
@@ -1931,7 +1933,7 @@
               <span class="shrink-0 text-[#a59ac4]" role="img" aria-label={detachedFrom(tab)} data-annotate="detached-subagent">↳</span>
             {/if}
             {#if tab.kind === 'terminal'}
-              <span class="shrink-0 font-mono text-[10px] text-[#666]">&gt;_</span>
+              <span class="shrink-0 font-mono text-[10px] {tab.id === activeTabId ? 'text-[#c0b0a4]' : 'text-[#666]'}">&gt;_</span>
             {/if}
             {#if avatar}
               <!-- Shown instead of the target's name. The name stays in the hover description (the parent's title) -->
@@ -1962,7 +1964,7 @@
           {#if !dot}
           <button
             type="button"
-            class="shrink-0 w-5 h-5 rounded text-[#777] hover:bg-[#333] hover:text-[#ddd] {overlayClose ? 'absolute right-0.5 bg-[#2a2a2a]' : 'me-1'} {tab.id === activeTabId && !overlayClose ? '' : 'opacity-0 group-hover:opacity-100'}"
+            class="shrink-0 w-5 h-5 rounded {tab.id === activeTabId ? 'text-[#c0b0a4]' : 'text-[#777]'} hover:bg-[#333] hover:text-[#ddd] {overlayClose ? 'absolute right-0.5 bg-[#2a2a2a]' : 'me-1'} {tab.id === activeTabId && !overlayClose ? '' : 'opacity-0 group-hover:opacity-100'}"
             aria-label="Close tab"
             data-tab-no-drag
             onclick={() => requestCloseTab(tab.id)}

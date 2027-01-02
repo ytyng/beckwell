@@ -1,6 +1,7 @@
 // Where the tab bar is: above the tab contents, or to their left (`tabPosition` in config.yaml).
 
 export type TabPosition = 'top' | 'left' | 'responsive';
+export const DEFAULT_TAB_POSITION: TabPosition = 'responsive';
 export type TabSide = 'top' | 'left';
 
 /** The width of the tab bar on the left */

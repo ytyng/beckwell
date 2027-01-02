@@ -15,12 +15,16 @@ export const WAITING_TITLE_SUFFIX = ' — waiting for your input';
  * Write class names as complete strings (Tailwind scans the source as text, so if they are built like `text-[${color}]`
  * no CSS is generated). It is not amber because the yellow dot means "the agent is working".
  */
-export function tabClasses(active: boolean, waiting: boolean): string {
+export function tabClasses(active: boolean, waiting: boolean, highlighted = active): string {
   if (waiting) {
     return active ? 'text-[#ff8a80]' : 'text-[#ff8a80] bg-[#331416] hover:bg-[#40191c]';
   }
-  return active ? 'text-[#e5e5e5]' : 'text-[#8a8a8a] hover:text-[#c5c5c5] hover:bg-[#1d1d1d]';
+  if (active) return 'text-white';
+  return highlighted ? 'text-[#c0b0a4]' : 'text-[#8a8a8a] hover:text-[#c5c5c5] hover:bg-[#1d1d1d]';
 }
+
+/** The background of the front tab, and of the dots beside it. Lighter than the contents (TERMINAL_BG_COLOR), to stand out from the bar (#141414) */
+export const ACTIVE_TAB_BG_COLOR = '#56341a';
 
 /** The `title` attribute (the description shown on hover). When waiting for a reply, add a note saying so */
 export function tabTitle(title: string, waiting: boolean): string {
@@ -84,11 +88,11 @@ const TAB_INDICATORS: Record<Exclude<IndicatorState, 'stopped'>, { circle: strin
 const indicatorOf = (state: IndicatorState | undefined) => (state && state !== 'stopped' ? TAB_INDICATORS[state] : undefined);
 
 /** The class of the tab number (1–9). When no dot is shown (stopped, or not a chat tab), only gray text */
-export function tabNumberClasses(state: IndicatorState | undefined): string {
+export function tabNumberClasses(state: IndicatorState | undefined, highlighted = false): string {
   const indicator = indicatorOf(state);
   return indicator
     ? `${indicator.circle} inline-flex items-center justify-center w-3.5 h-3.5 ${indicator.text} text-[9px] font-bold leading-none`
-    : 'text-[10px] text-[#666]';
+    : `text-[10px] ${highlighted ? 'text-[#c0b0a4]' : 'text-[#666]'}`;
 }
 
 /** The dot class shown on tabs without a number (the 10th and later). undefined when none is shown */
@@ -103,8 +107,8 @@ export function tabDotClasses(state: IndicatorState | undefined): string | undef
  * The ring marks the front tab, and more dimly a tab shown in another pane
  */
 export function subagentDotClasses(state: IndicatorState | undefined, shown: 'front' | 'pane' | 'behind'): string {
-  const ring = { front: 'shadow-[0_0_0_1.5px_#141414,0_0_0_3px_#e5e5e5]', pane: 'shadow-[0_0_0_1.5px_#141414,0_0_0_3px_#707070]', behind: '' }[shown];
-  return `${indicatorOf(state)?.circle ?? 'bg-[#5a5a5a]'} rounded-full inline-flex items-center justify-center w-[11px] h-[11px] text-white text-[8px] font-bold leading-none ${ring}`;
+  const ring = { front: 'shadow-[0_0_0_1.5px_#141414,0_0_0_3px_#e5e5e5]', pane: 'shadow-[0_0_0_1.5px_#141414,0_0_0_3px_#a0a0a0]', behind: '' }[shown];
+  return `${indicatorOf(state)?.circle ?? 'bg-[#8a8a8a]'} rounded-full inline-flex items-center justify-center w-[11px] h-[11px] text-white text-[8px] font-bold leading-none ${ring}`;
 }
 
 /** Text read aloud for what the dot means. undefined when no dot is shown */
