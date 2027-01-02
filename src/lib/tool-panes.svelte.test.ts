@@ -104,7 +104,7 @@ beforeEach(() => {
   ipc.targets = [];
   ipc.tab = null;
   ipc.projects = [];
-  ipc.toolPanes = { terminalMinWidth: 1000, previewMinWidth: 1200, filesMinWidth: 1400, listsMinWidth: 1400 };
+  ipc.toolPanes = { terminalMinWidth: 1200, previewMinWidth: 1200 };
   HTMLElement.prototype.scrollTo = () => {};
   HTMLElement.prototype.scrollIntoView = () => {};
   HTMLElement.prototype.setPointerCapture = () => {};
@@ -159,28 +159,47 @@ function drag(handle: HTMLElement, from: [number, number], to: [number, number],
 }
 
 describe('tool panes', () => {
-  it('shows only the chat in a narrow window, and more panes as it gets wider', async () => {
+  it('opens only the terminal when the window gets wider than the width, and closes nothing when it gets narrower', async () => {
     await open(900);
+    expect(shown()).toEqual([]);
+    resizeTo(1200);
     expect(shown()).toEqual([]);
     expect(of('start_shell')).toEqual([]);
 
-    resizeTo(1000);
+    resizeTo(1201);
     await eventually(() => expect(shown()).toEqual(['terminal']));
-    resizeTo(1400);
-    await eventually(() => expect(shown()).toEqual(['files', 'terminal']));
+    resizeTo(2400);
+    expect(shown()).toEqual(['terminal']);
     resizeTo(900);
-    expect(shown()).toEqual([]);
+    expect(shown()).toEqual(['terminal']);
   });
 
-  it('follows the buttons, not the width, once one was pressed', async () => {
+  it('leaves the panes alone when one is already open', async () => {
     await open(900);
     press('files');
     await eventually(() => expect(shown()).toEqual(['files']));
     expect(find('[data-annotate="tool-files"]')!.getAttribute('aria-pressed')).toBe('true');
-    resizeTo(1000);
-    press('terminal');
-    resizeTo(1400);
+    resizeTo(1600);
     expect(shown()).toEqual(['files']);
+  });
+
+  it('keeps the terminal closed in a wide window, until the window gets wider again', async () => {
+    await open(900);
+    resizeTo(1300);
+    await eventually(() => expect(shown()).toEqual(['terminal']));
+    press('terminal');
+    resizeTo(1600);
+    expect(shown()).toEqual([]);
+    resizeTo(1000);
+    resizeTo(1300);
+    expect(shown()).toEqual(['terminal']);
+  });
+
+  it('opens nothing by itself in a window that is wide from the start', async () => {
+    window.innerWidth = 1600;
+    await open(1600);
+    expect(shown()).toEqual([]);
+    expect(of('start_shell')).toEqual([]);
   });
 
   it('shares the area out without a gap: chat, bar, pane', async () => {
@@ -225,6 +244,7 @@ describe('tool panes', () => {
   it('moves a pane below another one by dragging its header', async () => {
     await open(1000);
     press('files');
+    press('terminal');
     await eventually(() => expect(shown()).toEqual(['files', 'terminal']));
     const header = pane('terminal')!.querySelector('header')!;
     const files = pane('files')!.style;
@@ -268,9 +288,9 @@ describe('tool panes', () => {
     button('PROJECT.md').click();
     await eventually(() => expect(pane('preview')?.querySelector('h1')?.textContent).toBe('Title'));
     expect(of('open_preview_window')).toHaveLength(1);
-    // It opened because of the width, and goes with it
+    // A narrower window does not close it
     resizeTo(900);
-    expect(shown()).toEqual(['files']);
+    expect(shown()).toEqual(['files', 'preview']);
   });
 
   it('asks before another file takes the place of unsaved edits, and before the tab is closed', async () => {

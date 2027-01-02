@@ -195,15 +195,15 @@ describe('pane breakpoints', () => {
 
   it('sets, clears and checks the widths of the tool panes', () => {
     const initial = initialValues(view({ toolPanes: { previewMinWidth: 900 } }));
-    expect(initial.toolPanes).toEqual({ terminalMinWidth: '', previewMinWidth: '900', filesMinWidth: '', listsMinWidth: '' });
+    expect(initial.toolPanes).toEqual({ terminalMinWidth: '', previewMinWidth: '900' });
     expect(buildChanges(initial, initial, [])).toEqual([]);
     const values = { ...initial, toolPanes: { ...initial.toolPanes, terminalMinWidth: '0', previewMinWidth: '' } };
     expect(buildChanges(values, initial, [])).toEqual([
       { key: 'toolPanes.terminalMinWidth', op: 'set', value: 0 },
       { key: 'toolPanes.previewMinWidth', op: 'unset' },
     ]);
-    const bad = { ...initial, toolPanes: { ...initial.toolPanes, filesMinWidth: '-1' } };
-    expect(validate(bad, initial, [])['toolPanes.filesMinWidth']).toBeTruthy();
+    const bad = { ...initial, toolPanes: { ...initial.toolPanes, terminalMinWidth: '-1' } };
+    expect(validate(bad, initial, [])['toolPanes.terminalMinWidth']).toBeTruthy();
   });
 
   it('reports a bad value and leaves it out of the changes', () => {

@@ -112,7 +112,7 @@ export interface FormValues {
   /// Split panes (panes): numbers separated by commas or spaces. Empty means never split (an empty list)
   paneColumns: string;
   paneRows: string;
-  /// From which window widths tool panes open by themselves (toolPanes). Empty means the default
+  /// The window widths of the tool panes (toolPanes). Empty means the default
   toolPanes: Record<keyof ToolPaneWidths, string>;
   notifyWaiting: Toggle;
   notifyFinished: Toggle;

@@ -50,10 +50,8 @@
   let loadError = $state<string | null>(null);
   let initial = $state<FormValues | null>(null);
   const TOOL_PANE_FIELDS = [
-    { key: 'terminalMinWidth', label: 'Terminal' },
-    { key: 'previewMinWidth', label: 'File preview (narrower: a window of its own)' },
-    { key: 'filesMinWidth', label: 'Files of a project' },
-    { key: 'listsMinWidth', label: 'Sub-agents and background processes, while there are any' },
+    { key: 'terminalMinWidth', label: 'Open the terminal beside a lone chat when the window gets wider than' },
+    { key: 'previewMinWidth', label: 'Show a clicked file in the preview pane from (narrower: a window of its own)' },
   ] as const;
 
   let values = $state<FormValues | null>(null);
@@ -440,7 +438,7 @@
         <!-- Tool panes -->
         <section class="flex flex-col gap-2">
           <div role="heading" aria-level="3" class={heading}>Tool panes</div>
-          <span class={muted}>The panes around a chat open by themselves when the window is at least this wide (in points; 0: never). The buttons in the toolbar open and close them in any window. Applied when saved.</span>
+          <span class={muted}>Window widths, in points (0: never). The buttons in the toolbar open and close the panes in any window. Applied when saved.</span>
           <div class="grid grid-cols-2 gap-2">
             {#each TOOL_PANE_FIELDS as { key, label } (key)}
               <div class="flex flex-col gap-1">
