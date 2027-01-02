@@ -189,8 +189,8 @@ The `>_` at the right end of the tab bar (⌘⇧T) opens a local shell terminal 
 | ⌘⇧T | New terminal tab (local shell) |
 | ⌘W | Close the tab (hides the app when there are no tabs). If the chat tab's input box has unsent text, asks before closing |
 | ⌘⇧] / ⌘⇧[ | Next / previous tab |
-| ⌘1–8 | The Nth tab |
-| ⌘9 | The last tab |
+| ⌘1–8 | The tab with that number (sub-agents shown as dots have none) |
+| ⌘9 | The last tab that is not a dot |
 
 Closing the last tab does not quit the app; it shows a screen with no tabs. Quit with ⌘Q.
 
@@ -270,6 +270,8 @@ The state of the open tabs is written to `~/.config/beckwell/tabs.json` (the sam
 | Terminal | Target, what to start, working directory (locally, where the shell `cd`'d to), the input area draft |
 | Both | Tab order, the front tab, tab names and summaries given by the LLM, the tool panes you opened or closed (and the directory of the terminal pane) |
 
+The size of the window at quit is kept too, in `window.json` in the same directory (also with `restoreTabs: false`). It is made smaller when it does not fit the screen. The position is not kept, and neither is full screen or, on Windows, a maximized window: the size before that is used.
+
 A terminal tab just opens a new shell; the screen output and running programs do not come back (a terminal tab that starts Claude / Codex becomes a new interactive session). A chat tab's conversation continues only if that session's record still exists (a session where nothing was sent opens as a new session; if the record has been deleted, a note says the start failed, so start a new session with Start). Tabs for targets removed from the configuration are not opened. Changes in the last second or so before quitting (a draft being typed, etc.) may be lost.
 
 Set `restoreTabs: false` to disable it (it always opens `startupTab`, and does not write `tabs.json` either). When the configuration file cannot be read, there is no way to tell whether a target was removed, so the saved tabs are opened as they are. Remote tabs fail to start (a chat tab shows a note, a terminal tab closes), but while the saved tabs include remote ones, `tabs.json` is not written, so fixing the configuration and relaunching brings the original tabs back.
@@ -348,7 +350,7 @@ A project tab is for asking without first choosing a repository or folder. On th
 - `beckwell.json` in the same folder is written by the app: the machine, the start date, the status and the sessions the work was done in
 - Ask "have we done this before?" and the agent searches the records of past projects
 - For a large part of the work, or one that belongs in a repository, the agent starts sub-agents (Claude, Codex or OpenCode, on the same target). Each one is an ordinary chat tab in the right folder: watch it, answer its permission requests, or write to it. The **Sub-agents** pane lists them, and while it is closed, the bar at the top of the project tab
-- In the tab bar, sub-agents are small tabs inside the frame of their project tab, in the order they were started. Dragging the project tab moves them along, and they can be reordered within it. While the window is split into panes, a sub-agent that has no room next to its project tab is marked with `↳`. When the project tab is closed, they become ordinary tabs
+- In the tab bar, each sub-agent is a small dot after the name of its project tab, in the order they were started. The dot pulses yellow while the sub-agent works, blinks red while it waits for your answer, is green when it is idle and gray when it is not running. Hover over a dot for its name, click it to open the sub-agent (⌘W then closes it), double-click it to rename it. Dragging the project tab moves the dots along, and they can be reordered within it. While the window is split into panes, a sub-agent that has no room next to its project tab is an ordinary tab marked with `↳`. When the project tab is closed, they become ordinary tabs
 - When a sub-agent ends its turn, its answer is saved in `subagents/` in the project folder and sent to the project tab. This also happens after you have stopped the project tab: it answers the report, and only what was queued before Stop stays held
 - With `projects.indexDir` set to a folder your machines share (for example `~/Library/Mobile Documents/com~apple~CloudDocs/beckwell-index` in iCloud Drive), the summary of each project is also copied to `<indexDir>/<machine>/<project>.md`. An agent on another machine then answers "we are already doing this, on that machine, in that session". It is off by default, because the summaries leave the machine. Only summaries are shared, not the files or the conversation, and each machine writes only its own folder, so the machines need different names
 - The first time a session uses a folder for a project's sub-agent, a card shows the agent, the folder and the whole prompt, and nothing starts until you press **Allow**. The folder is then remembered for that session and project, also when the session is resumed. On a target with `skipPermissions`, the card warns that the sub-agent will not ask about anything after that. Another session that takes up the project is asked again (a read-only permission does not cover changing files). Folders inside it are asked about separately. `projects.confirmSubagents` can also be `always` or `never`. The answers are kept in `project-approvals.json` next to the configuration file; delete it to be asked again

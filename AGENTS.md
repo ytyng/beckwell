@@ -129,10 +129,11 @@ also pass this drawing verification (checking only the PNG sizes and presence is
 - `src/lib/SideTerminal.svelte`: the contents of the terminal pane. `terminal-find.ts` decides its search keys and displays the match count
 - `src/routes/preview/+page.svelte` / `src-tauri/src/preview_window.rs`: a window that shows one file (see "Tool panes" below)
 - `src/lib/tab-drag.ts`: reordering by dragging in the tab bar
-- `src/lib/tab-families.ts`: sub-agent tabs inside their main tab: the order, the drag rules and the parts of the frame (see "Sub-agent tabs inside their main tab" below)
+- `src/lib/tab-families.ts`: sub-agent tabs inside their main tab: the order, the drag rules and which of them are dots (see "Sub-agent tabs inside their main tab" below)
 - `src/lib/tab-position.ts`: which side the tab bar is on (`tabPosition` in config.yaml; see "Position of the tab bar" below)
 - `src/lib/pane-layout.ts` / `src-tauri/src/panes.rs`: split panes (the grid and group calculations / `panes` in config.yaml; see "Split panes" below)
 - `src/lib/show-window.ts`: showing the window after the first render
+- `src-tauri/src/window_size.rs`: the size of the window, kept for the next launch (see "Size of the window" below)
 - `src-tauri/src/lib.rs`: PTY session management, the native menu, loading the config file
 - `src-tauri/src/cli.rs`: parsing command-line arguments, the client behavior when run through the symlink, installing the CLI
 - `src-tauri/src/notify.rs` / `src-tauri/src/macos/notify.m`: OS notifications (the command line's `--notify`, and chat tabs that need the user; see "Notifications of chat tabs" below)
@@ -245,16 +246,24 @@ A main tab and its open sub-agents (`SubagentInfo.parent` = the main tab's `draf
 
 - Sub-agents come right after their main tab, in the order they were started. This is kept when one opens (`addToFamily`), on tab restore (`gatherFamilies` on the saved tabs) and when the main tab is replaced (the replacement has the same `draftId`). A sub-agent whose main tab is closed or missing is an ordinary tab
 - Drag: `placeFor` of `tabDrag` (`dropPlace`) turns the tab under the pointer into the real place, so the insertion line is drawn there. A main tab takes all its sub-agents along (`movesWith`), a sub-agent moves only within its family (no line elsewhere), and any other tab released inside a family goes before the main tab or after the last sub-agent
-- While split, the rules of the panes win: opening a sub-agent never changes the pane of another tab, because the user may be typing there. A full group gets a new group right after it; when another tab follows the family in a group with room, the sub-agent goes to the end of the group. So it can be away from its main tab (`detached`): it then has a frame of its own, `↳`, and the main tab's name in its tooltip. Dragging the main tab, or a change of the pane count, brings it back
-- The frame is per-tab classes (`tabFamilyClasses`, `.tab-family*` in app.css), for the same reason as the group frames: tabs stay in one keyed each. `::before` is the outer frame, `.tab-family-chip` the small tab of a sub-agent; `background-clip: content-box` keeps its background inside. `::after` belongs to the insertion line, and `box-shadow` at the very edge to the split groups, which is why the family's frame is 2px inside. Tabs keep their full size, so there is no gap between them for the pointer
-- Checked in headless Chrome with `build/` and a mock of `__TAURI_INTERNALS__`, top and left: 0 / 1 / 3 sub-agents, long names, scrolling, selected, waiting, renaming, the tooltip, dragging, split. **Not checked on a real machine** (WKWebView)
+- While split, the rules of the panes win: opening a sub-agent never changes the pane of another tab, because the user may be typing there. A full group gets a new group right after it; when another tab follows the family in a group with room, the sub-agent goes to the end of the group. So it can be away from its main tab (`detached`): it is then an ordinary tab with `↳` and the main tab's name in its tooltip. Dragging the main tab, or a change of the pane count, brings it back
+- A sub-agent right after its main tab (`child` / `last`) is a dot (`isDot`, `subagentDotClasses` in `tab-bar.ts`), still a `[data-tab-id]` element of its own in the single keyed each, so clicks, the tooltip and dragging work as on a tab. It has no number (`numberedTabs`; Cmd+1–9 skip it) and no ×. A `detached` one stays an ordinary tab with `↳`: as a dot it would seem to belong to the tab before it. While a dot is renamed, it is an ordinary tab too
+- The dot follows `agentState`, like the dots of tab numbers, so work in the background after the end of a turn does not animate it
+- The × of a main tab with dots lies over the tab and shows only on hover; otherwise there would be a gap between the name and the dots. `min-w-20` keeps it off the number
+- With the tab bar on the left, the bar is a wrapping row: ordinary tabs take the whole width, and a main tab shares its row with its dots. `data-tab-inline` tells `tabDrag` and app.css which tabs stand side by side there. From 6 dots on they wrap to the next row, and an empty full-width element before each main tab with dots keeps it from joining that row
+- Checked in headless Chrome with `build/` and a mock of `__TAURI_INTERNALS__`, top and left: states, many dots, long names, the tooltip, dragging, renaming, split. **Not checked on a real machine** (WKWebView)
+
+### Size of the window
+
+`window_size.rs` keeps the size (logical pixels) in `window.json` next to config.yaml. It is taken on each `Resized` and written in `RunEvent::Exit` and in the updater's `on_before_exit`, because at quit the window can be minimized or in full screen. Minimized, full-screen and (outside macOS) maximized sizes are skipped, and a file with an unusable size is ignored. It is put into the config before the window is created, so nothing is seen changing, and `preventOverflow` in tauri.conf.json fits it to the primary screen. Checked on a real Mac over restarts, except full screen; not on Windows.
 
 ### Position of the tab bar
 
 `tabPosition` (`top` / `left` / `responsive`; an enum in lib.rs) is applied at startup and when saved in Settings (`reloadSettings`). `tabSideFor` in `tab-position.ts` (vitest) gives the side.
 
 - `responsive` decides by the number of tabs and the width of the **window**, never by the width of the tab contents or by measuring the bar: both change with the side, and the bar would go back and forth. It returns to the top only with room for one more tab
-- The threshold is 100px per tab, not the point where the bar scrolls: tabs have no minimum width, so the bar scrolls only at about 40px per tab, when no name has been readable for a while
+- The dot of a sub-agent counts as 0.17 of a tab. Every sub-agent with an open main tab is counted so, also a detached one: whether it is detached depends on the panes, which change with the side
+- The threshold is 100px per tab, not the point where the bar scrolls: the bar scrolls only at 56px per tab (`min-w-14`), when no name has been readable for a while
 - Only classes change with the side. The tab elements stay in the same keyed each (a name being edited is kept). `.tab-bar-left` in app.css turns the group frames and the drop marker, `tabDrag` takes `vertical`, and `TabTooltip` takes `beside`
 - The tab contents get `LEFT_TAB_BAR_WIDTH` narrower on the left, so the pane count can change at the same time (`tabArea` is measured as it is)
 - The tool panes do not change the width of the window, so they do not move a `responsive` bar
