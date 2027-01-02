@@ -386,32 +386,14 @@ export class TerminalSession {
     const availableWidth = terminalRect.width - 20;
     const availableHeight = terminalRect.height - 5;
 
-    // Measure the character width accurately
-    const measurer = document.createElement('div');
-    measurer.style.position = 'absolute';
-    measurer.style.visibility = 'hidden';
-    measurer.style.fontFamily = FONT_FAMILY;
-    measurer.style.fontSize = `${TERMINAL_FONT_SIZE}px`;
-    measurer.style.lineHeight = '1.2';
-    measurer.style.whiteSpace = 'pre';
-    measurer.textContent = 'M'.repeat(10);
-
-    document.body.appendChild(measurer);
-    const rawCharWidth = measurer.getBoundingClientRect().width / 10;
-    const rawLineHeight = measurer.getBoundingClientRect().height;
-    document.body.removeChild(measurer);
-
-    // Apply the adjustment factor
-    const widthAdjustment = 0.95;
-    const heightAdjustment = 1.34;
-
     // Use the current renderer's cell dimensions: WebGL and DOM round differently.
     const core = terminal as unknown as {
       _core?: { _renderService?: { dimensions?: { css: { cell: { width: number; height: number } } } } };
     };
     const cell = core._core?._renderService?.dimensions?.css.cell;
-    const charWidth = cell && cell.width > 0 ? cell.width : rawCharWidth * widthAdjustment;
-    const lineHeight = cell && cell.height > 0 ? cell.height : rawLineHeight * heightAdjustment;
+    const measured = cell && cell.width > 0 && cell.height > 0 ? cell : this.measureCell();
+    const charWidth = cell && cell.width > 0 ? cell.width : measured.width;
+    const lineHeight = cell && cell.height > 0 ? cell.height : measured.height;
     const cols = Math.floor(availableWidth / charWidth);
     const rows = Math.floor(availableHeight / lineHeight);
 
@@ -421,6 +403,25 @@ export class TerminalSession {
     if (terminal.cols !== finalCols || terminal.rows !== finalRows) {
       terminal.resize(finalCols, finalRows);
     }
+  }
+
+  /** An estimate of the cell size, for the time before the renderer knows it */
+  private measureCell(): { width: number; height: number } {
+    const measurer = document.createElement('div');
+    measurer.style.position = 'absolute';
+    measurer.style.visibility = 'hidden';
+    measurer.style.fontFamily = FONT_FAMILY;
+    measurer.style.fontSize = `${TERMINAL_FONT_SIZE}px`;
+    measurer.style.lineHeight = '1.2';
+    measurer.style.whiteSpace = 'pre';
+    measurer.textContent = 'M'.repeat(10);
+
+    // Never in document.body: a new last child there makes WebKit compute the styles of the whole page again (:last-child rules),
+    // once for adding and once for removing, which takes 0.1 s and more with long conversations open
+    this.element.appendChild(measurer);
+    const rect = measurer.getBoundingClientRect();
+    measurer.remove();
+    return { width: (rect.width / 10) * 0.95, height: rect.height * 1.34 };
   }
 
   dispose() {

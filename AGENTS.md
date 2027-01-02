@@ -259,7 +259,7 @@ A main tab and its open sub-agents (`SubagentInfo.parent` = the main tab's `draf
 
 ### Position of the tab bar
 
-`tabPosition` (`top` / `left` / `responsive`; an enum in lib.rs) is applied at startup and when saved in Settings (`reloadSettings`). `tabSideFor` in `tab-position.ts` (vitest) gives the side.
+`tabPosition` (`top` / `left` / `responsive`, the default; an enum in lib.rs) is applied at startup and when saved in Settings (`reloadSettings`). `tabSideFor` in `tab-position.ts` (vitest) gives the side.
 
 - `responsive` decides by the number of tabs and the width of the **window**, never by the width of the tab contents or by measuring the bar: both change with the side, and the bar would go back and forth. It returns to the top only with room for one more tab
 - The dot of a sub-agent counts as 0.17 of a tab. Every sub-agent with an open main tab is counted so, also a detached one: whether it is detached depends on the panes, which change with the side
@@ -724,6 +724,10 @@ The Windows (x64) version is built from the same source as macOS. Where the OSes
 ### White flash at startup
 
 macOS's WKWebView is white until the first render, and wry's handling that applies `backgroundColor` to the WebView is iOS only. The window is created with `visible: false`, and the frontend calls `show()` after the first render (two frames later). The Rust side has a fallback after 3 seconds. The background color in `app.html` is an inline style (dark even before the CSS loads).
+
+### Whole-page style recalculation
+
+With long conversations open the page has tens of thousands of elements, so what makes WebKit compute all styles again is felt as a freeze (0.1 s each in a healthy state, far more when memory is short). Adding an element to `document.body`, even for a moment, does it: the app's root is no longer `:last-child`. Put elements for measuring inside the element they belong to (`measureCell` in `terminal-session.ts`), and read the renderer's cell size before measuring at all.
 
 ### Font
 

@@ -199,9 +199,9 @@ Tabs can be dragged to before or after another tab (dropping on the left half of
 
 The tab bar can be put on the left with `tabPosition` in the configuration file, or in **Settings…**:
 
-- `top` (default): above the tab contents
+- `top`: above the tab contents
 - `left`: a list on the left, 200px wide. Dropping on the upper half of a tab puts the dragged one before it, the lower half after
-- `responsive`: on the top, and on the left while there are too many tabs for the width of the window. It moves when less than 100px is left per tab (a window 1000px wide: from the 10th tab), because names can no longer be read well before the bar starts to scroll. It returns to the top when there is room for one more tab. The tab contents get 200px narrower on the left, so split panes can change at that moment too
+- `responsive` (default): on the top, and on the left while there are too many tabs for the width of the window. It moves when less than 100px is left per tab (a window 1000px wide: from the 10th tab), because names can no longer be read well before the bar starts to scroll. It returns to the top when there is room for one more tab. The tab contents get 200px narrower on the left, so split panes can change at that moment too
 
 ### Reading long replies
 
@@ -578,7 +578,7 @@ tabSummary:
 - `notifications`: OS notifications of chat tabs you are not looking at (optional). See "Notifications"
   - `waiting`: a permission request or a question is waiting for your answer (default `true`)
   - `finished`: the reply ended (default `true`)
-- `tabPosition`: where the tab bar is: `top` (default), `left` or `responsive` (optional). See "Tabs"
+- `tabPosition`: where the tab bar is: `top`, `left` or `responsive` (default; optional). See "Tabs"
 - `projects`: project tabs (optional). See "Project tab"
   - `dir`: the folder for the records (default `~/beckwell-projects`). An absolute path or one starting with `~/`. Existing records are not moved when it is changed
   - `maxSubagents`: how many sub-agents may work at the same time (default 4, 1 to 16)
