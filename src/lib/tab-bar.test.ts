@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 // @ts-expect-error the types for node:fs (@types/node) are not installed. The tests run in node
 import { readFileSync } from 'node:fs';
-import { normalizeUserSummary, normalizeUserTitle, TAB_ANSWER_INDICATOR_CLASS, TAB_WORKING_INDICATOR_CLASS, tabClasses, tabDotClasses, tabHoverTitle, tabIndicatorLabel, tabLabel, tabNameOverride, tabNumberClasses, tabSummaryOverride, tabSummaryTitle, tabTitle, USER_SUMMARY_MAX_LENGTH, USER_TITLE_MAX_LENGTH, WAITING_BADGE, WAITING_TITLE_SUFFIX } from './tab-bar';
+import { indicatorState, normalizeUserSummary, normalizeUserTitle, TAB_ANSWER_INDICATOR_CLASS, TAB_WORKING_INDICATOR_CLASS, tabClasses, tabDotClasses, tabHoverTitle, tabIndicatorLabel, tabLabel, tabNameOverride, tabNumberClasses, tabSummaryOverride, tabSummaryTitle, tabTitle, USER_SUMMARY_MAX_LENGTH, USER_TITLE_MAX_LENGTH, WAITING_BADGE, WAITING_TITLE_SUFFIX } from './tab-bar';
 
 describe('tabClasses', () => {
   it('keeps the plain colours when nothing is waiting', () => {
@@ -68,13 +68,20 @@ describe('tab indicator', () => {
     ['working', TAB_WORKING_INDICATOR_CLASS],
     ['needs-answer', TAB_ANSWER_INDICATOR_CLASS],
     ['needs-prompt', 'bg-[#3fb950]'],
+    ['background', 'bg-[#5cc8f2]'],
   ] as const)('shows its own circle for %s, with and without a number', (state, circle) => {
-    const circles = [TAB_WORKING_INDICATOR_CLASS, TAB_ANSWER_INDICATOR_CLASS, 'bg-[#3fb950]'];
+    const circles = [TAB_WORKING_INDICATOR_CLASS, TAB_ANSWER_INDICATOR_CLASS, 'bg-[#3fb950]', 'bg-[#5cc8f2]'];
     for (const classes of [tabNumberClasses(state).split(' '), tabDotClasses(state)!.split(' ')]) {
       expect(classes.filter((c) => circles.includes(c))).toEqual([circle]);
     }
     expect(tabNumberClasses(state)).not.toContain('text-[#666]');
     expect(tabIndicatorLabel(state)).toBeTruthy();
+  });
+
+  it('shows background tasks only while the agent waits for a prompt', () => {
+    expect(indicatorState('needs-prompt', 0)).toBe('needs-prompt');
+    expect(indicatorState('needs-prompt', 1)).toBe('background');
+    for (const state of ['working', 'needs-answer', 'stopped', undefined] as const) expect(indicatorState(state, 2)).toBe(state);
   });
 
   it('defines the indicator animation in app.css, with a reduced-motion fallback', () => {

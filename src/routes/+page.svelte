@@ -62,7 +62,7 @@
     type Slot,
   } from '$lib/pane-layout';
   import { AGENT_LABELS, CHAT_AGENTS, DEFAULT_TAB_SPEC, isChatAgent, LOCAL_TARGET, normalizeTabSpec, projectAvailable, type Agent, type TabSpec, type TargetInfo } from '$lib/tab-spec';
-  import { normalizeUserSummary, normalizeUserTitle, subagentDotClasses, tabClasses, tabDotClasses, tabHoverTitle, tabIndicatorLabel, tabLabel, tabNameOverride, tabNumberClasses, tabSummaryOverride, tabSummaryTitle, tabTitle, USER_TITLE_MAX_LENGTH, WAITING_BADGE } from '$lib/tab-bar';
+  import { indicatorState, normalizeUserSummary, normalizeUserTitle, subagentDotClasses, tabClasses, tabDotClasses, tabHoverTitle, tabIndicatorLabel, tabLabel, tabNameOverride, tabNumberClasses, tabSummaryOverride, tabSummaryTitle, tabTitle, USER_TITLE_MAX_LENGTH, WAITING_BADGE } from '$lib/tab-bar';
   import { CONTENT_LINES, TabSummarizer, type TabSummaryConfig } from '$lib/tab-summary';
   import { needsTargetConfig, parseSavedState, restorableTabs, SaveScheduler, serializeState, TAB_STATE_VERSION, type SavedChatTab, type SavedSide, type SavedTab } from '$lib/tab-state';
   import type { ChatAgent } from '$lib/chat';
@@ -1821,13 +1821,14 @@
 <!-- The number sits on the dot that shows the state of the chat tab's agent. Tabs without a number show only the dot -->
 {#snippet tabIndicator(tab: TabInfo)}
   {@const index = numberedTabs.indexOf(tab)}
+  {@const state = indicatorState(tab.agentState, tasksOf(tab).length)}
   {#if index >= 0 && index < 9}
     <span
-      class="shrink-0 {tabNumberClasses(tab.agentState)}"
-      aria-label={tabIndicatorLabel(tab.agentState) ? `Tab ${index + 1}, ${tabIndicatorLabel(tab.agentState)}` : undefined}
+      class="shrink-0 {tabNumberClasses(state)}"
+      aria-label={tabIndicatorLabel(state) ? `Tab ${index + 1}, ${tabIndicatorLabel(state)}` : undefined}
     >{index + 1}</span>
-  {:else if tabDotClasses(tab.agentState)}
-    <span class="shrink-0 {tabDotClasses(tab.agentState)}" aria-label={tabIndicatorLabel(tab.agentState)}></span>
+  {:else if tabDotClasses(state)}
+    <span class="shrink-0 {tabDotClasses(state)}" aria-label={tabIndicatorLabel(state)}></span>
   {/if}
 {/snippet}
 
@@ -1865,17 +1866,17 @@
           onmousedown={() => (hoveredTab = null)}
         >
           {#if dot}
-            {@const state = tabIndicatorLabel(tab.agentState) ?? 'not running'}
+            {@const state = indicatorState(tab.agentState, tasksOf(tab).length)}
             <button
               type="button"
               class="flex items-center justify-center w-[17px] h-full"
-              aria-label="Sub-agent {shownTitle(tab.id)}, {state}"
+              aria-label="Sub-agent {shownTitle(tab.id)}, {tabIndicatorLabel(state) ?? 'not running'}"
               aria-current={tab.id === activeTabId ? 'true' : undefined}
               data-annotate="subagent-dot"
               onclick={() => activateTab(tab.id)}
               ondblclick={() => startRenameTab(tab.id)}
             >
-              <span class={subagentDotClasses(tab.agentState, tab.id === activeTabId ? 'front' : slotOfTab.has(tab.id) ? 'pane' : 'behind')} aria-hidden="true">{tab.agentState === 'needs-answer' ? WAITING_BADGE : ''}</span>
+              <span class={subagentDotClasses(state, tab.id === activeTabId ? 'front' : slotOfTab.has(tab.id) ? 'pane' : 'behind')} aria-hidden="true">{tab.agentState === 'needs-answer' ? WAITING_BADGE : ''}</span>
             </button>
           {:else if renamingTabId === tab.id}
             <!-- The tab name input box (CYBERNEURA-DEV-1512). Keys are stopped here and not passed to the tab or input box shortcuts
