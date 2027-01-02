@@ -56,7 +56,8 @@ export function tabSummaryTitle(title: string, summary: string | undefined): str
 }
 
 // The tab number indicator. It shows the state of a chat tab's agent with a dot behind the number:
-// yellow while working (pulsing), red while waiting for a reply (blinking), green while waiting for instructions (still).
+// yellow while working (pulsing), red while waiting for a reply (blinking), green while waiting for instructions (still),
+// light blue instead of green while tasks run in the background.
 // The moving dots are drawn by app.css with pseudo-elements. The number text does not move (it would be hard to read)
 
 /** The dot class while working (app.css) */
@@ -64,17 +65,26 @@ export const TAB_WORKING_INDICATOR_CLASS = 'tab-working-indicator';
 /** The dot class while waiting for a reply (app.css) */
 export const TAB_ANSWER_INDICATOR_CLASS = 'tab-answer-indicator';
 
+/** What the dot shows: the agent's state, or that it waits for instructions while its background tasks run (CYBERNEURA-DEV-1776) */
+export type IndicatorState = AgentState | 'background';
+
+/** The state the dot shows. Working and waiting for a reply come first: they are about the agent itself */
+export function indicatorState(state: AgentState | undefined, backgroundTasks: number): IndicatorState | undefined {
+  return state === 'needs-prompt' && backgroundTasks > 0 ? 'background' : state;
+}
+
 // Only the waiting-for-reply state uses white text, so that it stays readable while the dot fades and the dark background shows through
-const TAB_INDICATORS: Record<Exclude<AgentState, 'stopped'>, { circle: string; text: string; label: string }> = {
+const TAB_INDICATORS: Record<Exclude<IndicatorState, 'stopped'>, { circle: string; text: string; label: string }> = {
   working: { circle: TAB_WORKING_INDICATOR_CLASS, text: 'text-[#141414]', label: 'working' },
   'needs-answer': { circle: TAB_ANSWER_INDICATOR_CLASS, text: 'text-white', label: 'waiting for your answer' },
   'needs-prompt': { circle: 'rounded-full bg-[#3fb950]', text: 'text-[#141414]', label: 'ready for your next prompt' },
+  background: { circle: 'rounded-full bg-[#5cc8f2]', text: 'text-[#141414]', label: 'ready for your next prompt, background tasks running' },
 };
 
-const indicatorOf = (state: AgentState | undefined) => (state && state !== 'stopped' ? TAB_INDICATORS[state] : undefined);
+const indicatorOf = (state: IndicatorState | undefined) => (state && state !== 'stopped' ? TAB_INDICATORS[state] : undefined);
 
 /** The class of the tab number (1–9). When no dot is shown (stopped, or not a chat tab), only gray text */
-export function tabNumberClasses(state: AgentState | undefined): string {
+export function tabNumberClasses(state: IndicatorState | undefined): string {
   const indicator = indicatorOf(state);
   return indicator
     ? `${indicator.circle} inline-flex items-center justify-center w-3.5 h-3.5 ${indicator.text} text-[9px] font-bold leading-none`
@@ -82,7 +92,7 @@ export function tabNumberClasses(state: AgentState | undefined): string {
 }
 
 /** The dot class shown on tabs without a number (the 10th and later). undefined when none is shown */
-export function tabDotClasses(state: AgentState | undefined): string | undefined {
+export function tabDotClasses(state: IndicatorState | undefined): string | undefined {
   const indicator = indicatorOf(state);
   return indicator && `${indicator.circle} w-2 h-2`;
 }
@@ -92,13 +102,13 @@ export function tabDotClasses(state: AgentState | undefined): string | undefined
  * Unlike the tab number's, it is also shown while the agent is not running (gray), because it is the whole tab.
  * The ring marks the front tab, and more dimly a tab shown in another pane
  */
-export function subagentDotClasses(state: AgentState | undefined, shown: 'front' | 'pane' | 'behind'): string {
+export function subagentDotClasses(state: IndicatorState | undefined, shown: 'front' | 'pane' | 'behind'): string {
   const ring = { front: 'shadow-[0_0_0_1.5px_#141414,0_0_0_3px_#e5e5e5]', pane: 'shadow-[0_0_0_1.5px_#141414,0_0_0_3px_#707070]', behind: '' }[shown];
   return `${indicatorOf(state)?.circle ?? 'bg-[#5a5a5a]'} rounded-full inline-flex items-center justify-center w-[11px] h-[11px] text-white text-[8px] font-bold leading-none ${ring}`;
 }
 
 /** Text read aloud for what the dot means. undefined when no dot is shown */
-export function tabIndicatorLabel(state: AgentState | undefined): string | undefined {
+export function tabIndicatorLabel(state: IndicatorState | undefined): string | undefined {
   return indicatorOf(state)?.label;
 }
 

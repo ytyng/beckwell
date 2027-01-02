@@ -177,6 +177,19 @@ function mountChat(extra: Record<string, unknown> = {}) {
 const persistent = { persistent: true, target: 'server', initialAttach: 'existing' };
 
 describe('tab bar', () => {
+  it('turns light blue while background tasks run and the agent waits for a prompt', async () => {
+    mounted.push(mount(Page, { target }));
+    await vi.waitFor(() => expect(find('[aria-label="Tab 1, working"]')).toBeTruthy());
+    firstOutput();
+    await vi.waitFor(() => expect(find('[aria-label="Tab 1, ready for your next prompt"]')?.className).toContain('bg-[#3fb950]'));
+
+    const tasks = (list: unknown[]) => line({ type: 'system', subtype: 'background_tasks_changed', tasks: list });
+    tasks([{ task_id: 'b1', task_type: 'local_bash', description: 'Sleep', start_time: 0 }]);
+    await vi.waitFor(() => expect(find('[aria-label="Tab 1, ready for your next prompt, background tasks running"]')?.className).toContain('bg-[#5cc8f2]'));
+    tasks([]);
+    await vi.waitFor(() => expect(find('[aria-label="Tab 1, ready for your next prompt"]')?.className).toContain('bg-[#3fb950]'));
+  });
+
   it('follows the agent from startup to a permission request and back', async () => {
     mounted.push(mount(Page, { target }));
     await vi.waitFor(() => expect(find('[aria-label="Tab 1, working"]')).toBeTruthy());
