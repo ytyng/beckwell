@@ -1501,6 +1501,11 @@
       case 'new_terminal_tab':
         createTerminalTab();
         break;
+      case 'toggle_terminal':
+        // Behind a dialog the pane would take the focus from it
+        if (showSettings || showAbout || showLicenses || closeConfirm) break;
+        if (activeTab && toolsOf(activeTab).includes('terminal')) toggleTool('terminal');
+        break;
       case 'close_tab':
         // Cmd+W while About is shown closes About (closing the tab behind and stacking a confirmation would make
         // two screens fight over the focus)
@@ -1563,6 +1568,16 @@
       event.preventDefault();
       event.stopPropagation();
       movePaneFocus(direction);
+      return;
+    }
+    // The menu item shows and hides the terminal pane. ACE and CodeMirror have bindings for the same keys, and a key the page has handled
+    // does not reach the menu, so it is kept from them. A held key must not toggle again and again, so its repeats do not reach the menu
+    const terminalKey = isMac
+      ? event.metaKey && !event.ctrlKey && !event.shiftKey
+      : event.ctrlKey && !event.metaKey && event.shiftKey;
+    if (terminalKey && !event.altKey && event.key.toLowerCase() === 'd') {
+      event.stopPropagation();
+      if (event.repeat) event.preventDefault();
       return;
     }
     if (!(event.metaKey || event.ctrlKey) || event.shiftKey || event.altKey) return;
@@ -1989,7 +2004,7 @@
   <ToolBar
     tools={activeTab ? toolsOf(activeTab).map((id) => {
       const list = id === 'subagents' ? subagentsOf(activeTab) : [];
-      return { id, open: toolOpen(activeTab, id), count: id === 'background' ? tasksOf(activeTab).length : list.length, alert: list.some(({ state }) => state === 'needs-answer') };
+      return { id, open: toolOpen(activeTab, id), shortcut: id === 'terminal' ? (isMac ? '⌘D' : 'Ctrl+Shift+D') : undefined, count: id === 'background' ? tasksOf(activeTab).length : list.length, alert: list.some(({ state }) => state === 'needs-answer') };
     }) : []}
     onToggle={toggleTool}
   />

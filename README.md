@@ -33,7 +33,7 @@ Runs on macOS (Intel / Apple Silicon) and Windows (x64). The Windows version is 
 - **Starting agents**: `claude` / `codex` / `opencode` for chat tabs, and `ssh` / `kubectl` for remote targets, are started directly from PATH (and `%USERPROFILE%\.local\bin`) (`.exe`, and the `.cmd` that npm installs). They do not go through a login shell. The Claude Code bundled with Claude Desktop is not on PATH, so install Claude Code separately
 - **Features that need Git for Windows**: the list and continuation of past local Claude sessions, and Move…, read the records with Git for Windows' `sh` (looked up on PATH or in the default install location)
 - **Terminal tab**: the local shell is PowerShell 7 (`pwsh`), or Windows PowerShell if it is not there. `startupCommand` is typed into that shell
-- **Keys**: New Tab is Ctrl+Shift+T, New Terminal Tab is Ctrl+Shift+N, and Close Tab is Ctrl+Shift+W (the shell uses Ctrl+T / Ctrl+W). For the rest, read macOS's Cmd as Ctrl
+- **Keys**: New Tab is Ctrl+Shift+T, New Terminal Tab is Ctrl+Shift+N, Show/Hide Terminal Pane is Ctrl+Shift+D, and Close Tab is Ctrl+Shift+W (the shell uses Ctrl+T / Ctrl+D / Ctrl+W). For the rest, read macOS's Cmd as Ctrl
 - **The window's close button**: minimizes instead of hiding the app. Quit with Beckwell → Quit in the menu
 - **Configuration file**: `%USERPROFILE%\.config\beckwell\config.yaml`
 - **Command line**: there is no Install beckwell CLI. Pass the same arguments directly to `beckwell.exe`. Standard input is not read. Messages, tab names and summaries containing `|` cannot be passed (arguments are split at `|` when passed to the running app)
@@ -187,6 +187,7 @@ The `>_` at the right end of the tab bar (⌘⇧T) opens a local shell terminal 
 |---|---|
 | ⌘T | New tab (the choice screen) |
 | ⌘⇧T | New terminal tab (local shell) |
+| ⌘D | Show / hide the terminal pane of the tab (Ctrl+Shift+D on Windows) |
 | ⌘W | Close the tab (hides the app when there are no tabs). If the chat tab's input box has unsent text, asks before closing |
 | ⌘⇧] / ⌘⇧[ | Next / previous tab |
 | ⌘1–8 | The tab with that number (sub-agents shown as dots have none) |
@@ -382,10 +383,10 @@ Exiting the shell (`exit`) closes the tab.
 
 ### Terminal pane
 
-Another terminal beside a chat tab or a terminal tab. Show it with the terminal button above the tab; in a chat tab it also opens by itself in a window at least 1000px wide.
+Another terminal beside a chat tab or a terminal tab. Show it with ⌘D or the terminal button above the tab; in a chat tab that shows only the chat, it also opens by itself when the window gets wider than 1200px.
 
 - It is a shell on the same target and working directory as the tab (`startupCommand` is not run). In a local terminal tab, it opens in the directory that shell is currently in
-- The button hides the pane and keeps the shell running. ✕ in the pane ends the shell
+- ⌘D or the button hides the pane and keeps the shell running. ✕ in the pane ends the shell
 - Pressing ⌘F in the terminal pane searches it, including the scrollback. Enter / ⇧Enter (or ⌘G / ⌘⇧G) move to the next / previous match, and Esc closes. If one line is selected in the terminal when you open the search bar, that becomes the search term
 
 ### Command line

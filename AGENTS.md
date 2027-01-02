@@ -632,6 +632,7 @@ Cmd+W in Tauri's standard menu is "close window" and is handled before the WebVi
 |---|---|---|
 | Cmd+T | `new_tab` | Opens the new tab screen |
 | Cmd+Shift+T | `new_terminal_tab` | Opens a terminal tab with a local shell |
+| Cmd+D (Ctrl+Shift+D elsewhere) | `toggle_terminal` | Shows / hides the terminal pane of the front tab. ACE and CodeMirror bind the same key, and a key the page has handled does not reach the menu, so `handleTabShortcut` keeps it from them |
 | Cmd+W | `close_tab` | Closes the tab. If there are no tabs, hides the app with `hide_app` |
 | Cmd+Shift+] / Cmd+Shift+[ | `next_tab` / `prev_tab` | Next / previous tab |
 | (none) | `open_about` | Opens the About screen |

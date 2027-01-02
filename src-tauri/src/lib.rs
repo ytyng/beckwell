@@ -604,6 +604,10 @@ fn build_menu(app: &tauri::App) -> tauri::Result<tauri::menu::Menu<tauri::Wry>> 
     let close_tab = MenuItemBuilder::with_id("close_tab", "Close Tab")
         .accelerator(if mac { "Cmd+W" } else { "Ctrl+Shift+W" })
         .build(app)?;
+    // Ctrl+D ends the shell
+    let toggle_terminal = MenuItemBuilder::with_id("toggle_terminal", "Show/Hide Terminal Pane")
+        .accelerator(if mac { "Cmd+D" } else { "Ctrl+Shift+D" })
+        .build(app)?;
     let next_tab = MenuItemBuilder::with_id("next_tab", "Show Next Tab")
         .accelerator("CmdOrCtrl+Shift+]")
         .build(app)?;
@@ -650,6 +654,7 @@ fn build_menu(app: &tauri::App) -> tauri::Result<tauri::menu::Menu<tauri::Wry>> 
     let shell_menu = SubmenuBuilder::new(app, "Shell")
         .item(&new_tab)
         .item(&new_terminal_tab)
+        .item(&toggle_terminal)
         .separator()
         .item(&close_tab)
         .build()?;
@@ -707,10 +712,15 @@ fn handle_menu_event(app_handle: &AppHandle, event: tauri::menu::MenuEvent) {
     if action == "close_tab" && preview_window::close_focused(app_handle) {
         return;
     }
+    // The pane would change in the main window, behind the preview
+    if action == "toggle_terminal" && preview_window::focused(app_handle).is_some() {
+        return;
+    }
     if matches!(
         action,
         "new_tab"
             | "new_terminal_tab"
+            | "toggle_terminal"
             | "close_tab"
             | "next_tab"
             | "prev_tab"
