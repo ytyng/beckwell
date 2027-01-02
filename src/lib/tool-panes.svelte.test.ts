@@ -64,7 +64,9 @@ vi.mock('$lib/terminal-session', () => ({
   TERMINAL_BG_COLOR: '#141414', TERMINAL_FONT_SIZE: 13,
   TerminalSession: class {
     setActive() {}
-    async start() {}
+    async start() {
+      ipc.calls.push({ cmd: 'start_shell', args: {} });
+    }
     async open() {}
     async sendInput(text: string) {
       ipc.typed.push(text);
@@ -133,6 +135,8 @@ const find = (selector: string) => target.querySelector<HTMLElement>(selector);
 const pane = (id: string) => find(`[data-tool-pane="${id}"]`);
 const shown = () => [...target.querySelectorAll<HTMLElement>('[data-tool-pane]')].filter((p) => p.style.visibility === 'visible').map((p) => p.dataset.toolPane);
 const press = (id: string) => (find(`[data-annotate="tool-${id}"]`)!.click(), flushSync());
+const menu = (action: string) => (ipc.listeners.get('menu_action')!.forEach((fn) => fn({ payload: action })), flushSync());
+const settle = () => new Promise((resolve) => setTimeout(resolve, 20));
 const of = (cmd: string) => ipc.calls.filter((call) => call.cmd === cmd).map((call) => call.args);
 const eventually = (check: () => void) => vi.waitFor(() => (flushSync(), check()));
 const button = (label: string, within: ParentNode = target) => [...within.querySelectorAll('button')].find((b) => b.textContent!.trim().startsWith(label))!;
@@ -193,6 +197,54 @@ describe('tool panes', () => {
     resizeTo(1000);
     resizeTo(1300);
     expect(shown()).toEqual(['terminal']);
+  });
+
+  it('shows and hides the terminal from the menu, keeping its shell', async () => {
+    await open(900);
+    menu('toggle_terminal');
+    await eventually(() => expect(of('start_shell')).toHaveLength(1));
+    expect(shown()).toEqual(['terminal']);
+    menu('toggle_terminal');
+    expect(shown()).toEqual([]);
+    // A shell is ended and started only after some promises
+    await settle();
+    expect(of('close_shell')).toEqual([]);
+    menu('toggle_terminal');
+    expect(shown()).toEqual(['terminal']);
+    await settle();
+    expect(of('start_shell')).toHaveLength(1);
+  });
+
+  it('ignores the menu item behind a dialog', async () => {
+    await open(900);
+    menu('open_about');
+    menu('toggle_terminal');
+    expect(shown()).toEqual([]);
+    menu('close_tab');
+    menu('toggle_terminal');
+    expect(shown()).toEqual(['terminal']);
+  });
+
+  it.each([
+    ['MacIntel', { metaKey: true }, { ctrlKey: true }],
+    ['Win32', { ctrlKey: true, shiftKey: true }, { ctrlKey: true }],
+  ])('leaves its key to the menu on %s, once while it is held', async (platform, keys, shellKeys) => {
+    const spy = vi.spyOn(navigator, 'platform', 'get').mockReturnValue(platform);
+    await open(900);
+    const reached = vi.fn();
+    target.addEventListener('keydown', reached);
+    const type = (init: KeyboardEventInit) => {
+      const event = new KeyboardEvent('keydown', { key: 'd', bubbles: true, cancelable: true, ...init });
+      target.dispatchEvent(event);
+      return event.defaultPrevented;
+    };
+    expect(type(keys)).toBe(false);
+    expect(type({ ...keys, repeat: true })).toBe(true);
+    expect(reached).not.toHaveBeenCalled();
+    // The end of input in a shell
+    type(shellKeys);
+    expect(reached).toHaveBeenCalledTimes(1);
+    spy.mockRestore();
   });
 
   it('opens nothing by itself in a window that is wide from the start', async () => {

@@ -1,7 +1,7 @@
 //! Windows that show one file of a project, or of the folder of a chat (the page is `src/routes/preview`). Their capability is
 //! `capabilities/preview.json`.
 
-use tauri::{AppHandle, Manager, WebviewUrl, WebviewWindowBuilder};
+use tauri::{AppHandle, Manager, WebviewUrl, WebviewWindow, WebviewWindowBuilder};
 
 const LABEL_PREFIX: &str = "preview-";
 
@@ -31,10 +31,14 @@ pub async fn open_preview_window(app_handle: AppHandle, target: String, folder: 
         .map_err(|e| format!("Failed to open a window: {e}"))
 }
 
+/// The preview window in front
+pub fn focused(app_handle: &AppHandle) -> Option<WebviewWindow> {
+    app_handle.webview_windows().into_iter().find(|(label, window)| label.starts_with(LABEL_PREFIX) && window.is_focused().unwrap_or(false)).map(|(_, window)| window)
+}
+
 /// Asks the preview window in front to close (it may have unsaved edits). False when none is.
 pub fn close_focused(app_handle: &AppHandle) -> bool {
-    let focused = app_handle.webview_windows().into_iter().find(|(label, window)| label.starts_with(LABEL_PREFIX) && window.is_focused().unwrap_or(false));
-    focused.is_some_and(|(_, window)| window.close().is_ok())
+    focused(app_handle).is_some_and(|window| window.close().is_ok())
 }
 
 #[cfg(test)]
