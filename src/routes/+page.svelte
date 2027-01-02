@@ -19,10 +19,10 @@
     DEFAULT_TOOL_PANE_WIDTHS,
     dropTarget,
     movePane,
-    opensByWidth,
     parseLayout,
     resize,
     shellPath,
+    widenedPast,
     type Box,
     type Divider,
     type PaneId,
@@ -81,7 +81,7 @@
   // agentState is the state of the chat tab's agent (the tab bar indicator and color). Not saved
   // resume / notes are, for a chat tab moved over from another target, the ID of the session to continue and the notes shown first
   // side is the shell of the tab's terminal pane (shellId is the start_shell ID). It goes on while the pane is hidden. focus: take the focus when it starts.
-  // sideCwd is where a reopened tab's shell was; panes are the tool panes the user opened or closed in this tab; file is the one in its preview pane, below the folder base
+  // sideCwd is where a reopened tab's shell was; panes are the tool panes opened or closed in this tab; file is the one in its preview pane, below the folder base
   type SideInfo = { shellId: number; generation: number; cwd: string | null; focus: boolean };
   // autoTitle / summary are the tab name and summary set by the LLM (tabSummary in config.yaml; tab-summary.ts). If there is a name, it is shown instead of title.
   // userTitle is the name the user gave by double-clicking the tab (CYBERNEURA-DEV-1512). It takes priority over autoTitle and is never rewritten automatically.
@@ -210,13 +210,7 @@
   const tasksOf = (tab: TabInfo) => toolContexts[tab.id]?.backgroundTasks ?? [];
 
   function toolOpen(tab: TabInfo, id: ToolPaneId): boolean {
-    if (!toolsOf(tab).includes(id)) return false;
-    const chosen = tab.panes?.[id];
-    if (chosen !== undefined) return chosen;
-    // A terminal tab is a terminal already
-    if (tab.kind === 'terminal') return false;
-    const content = id === 'preview' ? tab.file !== undefined : id === 'subagents' ? subagentsOf(tab).length > 0 : id === 'background' ? tasksOf(tab).length > 0 : true;
-    return opensByWidth(id, windowWidth, toolPaneWidths, content);
+    return toolsOf(tab).includes(id) && tab.panes?.[id] === true;
   }
 
   const openPanes = (tab: TabInfo | undefined) => new Set<PaneId>(['chat', ...(tab ? toolsOf(tab).filter((id) => toolOpen(tab, id)) : [])]);
@@ -240,6 +234,19 @@
   function setTool(tab: TabInfo, id: ToolPaneId, open: boolean) {
     tab.panes = { ...tab.panes, [id]: open };
   }
+
+  // The only thing the window width does to the panes (CYBERNEURA-DEV-1775): when the window gets wider than the setting, the terminal opens
+  // in the chat tabs that show nothing but the chat. Nothing else opens by itself, and a narrower window closes nothing
+  let lastWindowWidth = 0;
+  $effect(() => {
+    const width = windowWidth;
+    untrack(() => {
+      const widened = widenedPast(lastWindowWidth, width, toolPaneWidths.terminalMinWidth);
+      lastWindowWidth = width;
+      if (!widened) return;
+      for (const tab of tabs) if (tab.kind === 'chat' && openPanes(tab).size === 1) setTool(tab, 'terminal', true);
+    });
+  });
 
   function toggleTool(id: ToolPaneId) {
     const tab = activeTab;
@@ -305,7 +312,6 @@
       return;
     }
     const preview = previews[tab.id];
-    // Before asking whether the pane is open: with a file it can be open because of the width, and then it stays that way
     const file = { base, path };
     tab.file ??= file;
     if (!toolOpen(tab, 'preview')) setTool(tab, 'preview', true);

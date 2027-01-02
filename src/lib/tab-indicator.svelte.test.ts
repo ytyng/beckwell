@@ -7,7 +7,7 @@ import ChatTab from './ChatTab.svelte';
 // Run from the agent's output through to the tab bar dot, mocking Tauri's IPC and ACE
 
 // The tool panes have tests of their own (tool-panes.svelte.test.ts)
-const NO_TOOL_PANES = vi.hoisted(() => ({ terminalMinWidth: 0, previewMinWidth: 0, filesMinWidth: 0, listsMinWidth: 0 }));
+const NO_TOOL_PANES = vi.hoisted(() => ({ terminalMinWidth: 0, previewMinWidth: 0 }));
 const ipc = vi.hoisted(() => ({
   listeners: new Map<string, Set<(event: { payload: unknown }) => void>>(),
   start: null as Promise<{ cwd: null }> | null,

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { arrange, defaultLayout, DEFAULT_TOOL_PANE_WIDTHS, dropTarget, GUTTER, movePane, opensByWidth, parseLayout, resize, shellPath, type PaneId, type PaneLayout } from './tool-panes';
+import { arrange, defaultLayout, DEFAULT_TOOL_PANE_WIDTHS, dropTarget, GUTTER, movePane, widenedPast, parseLayout, resize, shellPath, type PaneId, type PaneLayout } from './tool-panes';
 
 const open = (...ids: PaneId[]) => new Set<PaneId>(ids);
 const shape = (layout: PaneLayout) => layout.map((column) => column.panes.map((pane) => pane.id));
@@ -100,15 +100,18 @@ describe('parseLayout', () => {
   });
 });
 
-describe('opensByWidth', () => {
-  it('follows the width and the content', () => {
-    const widths = DEFAULT_TOOL_PANE_WIDTHS;
-    expect(opensByWidth('terminal', 999, widths, false)).toBe(false);
-    expect(opensByWidth('terminal', 1000, widths, false)).toBe(true);
-    expect(opensByWidth('preview', 1200, widths, false)).toBe(false);
-    expect(opensByWidth('preview', 1200, widths, true)).toBe(true);
-    expect(opensByWidth('subagents', 2000, widths, false)).toBe(false);
-    expect(opensByWidth('terminal', 5000, { ...widths, terminalMinWidth: 0 }, false)).toBe(false);
+describe('widenedPast', () => {
+  it('is true only when the width is passed on the way up', () => {
+    expect(widenedPast(1200, 1201, 1200)).toBe(true);
+    expect(widenedPast(700, 1600, 1200)).toBe(true);
+    expect(widenedPast(700, 1200, 1200)).toBe(false);
+    expect(widenedPast(1201, 1600, 1200)).toBe(false);
+    expect(widenedPast(1600, 700, 1200)).toBe(false);
+  });
+
+  it('is false for the first measurement and when it is turned off', () => {
+    expect(widenedPast(0, 1600, 1200)).toBe(false);
+    expect(widenedPast(700, 1600, 0)).toBe(false);
   });
 });
 

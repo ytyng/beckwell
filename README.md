@@ -231,9 +231,9 @@ The row of buttons above a tab shows and hides its tool panes. They are placed a
 | Sub-agents | The sub-agents and their state. Click one to go to its tab | Project tabs |
 | Background processes | The background tasks Claude Code is running | Chat tabs |
 
-- A narrow window shows only the chat. In a wider one panes open by themselves: the terminal from 1000px, the preview from 1200px once a file was chosen, the files from 1400px, and the two lists from 1400px while they have something to show. Change the widths in **Settings…** or with `toolPanes` (0: never). In a terminal tab nothing opens by itself
+- When the window gets wider than 1200px, the terminal pane opens in the chat tabs that show only the chat. With any other pane already open, nothing changes. No other pane opens because of the width, and none closes when the window gets narrower. Change the width in **Settings…** or with `toolPanes` (0: never)
 - **Files** works the same in every chat tab, also on SSH and Kubernetes targets (see "Project tabs" for the previews and the menu). In a chat that is not a project it starts at the folder the agent was started in and does not go above it. Symlinks are not listed
-- Once you press a button, that pane stays as you chose in that tab, whatever the width. The choice is restored with the tab
+- Which panes are open is kept per tab, and restored with the tab
 - Drag a bar between panes to change their sizes. Drag the header of a pane to move it: near the left or right edge of another pane to put it beside that one, or to its upper or lower half to stack them (up to 3). Esc cancels either. All tabs share one layout, and it is remembered
 
 ### Split panes
@@ -583,8 +583,10 @@ tabSummary:
   - `maxSubagents`: how many sub-agents may work at the same time (default 4, 1 to 16)
   - `confirmSubagents`: when to ask before a sub-agent starts: `new-folder` (default), `always` or `never`
   - `indexDir`: a folder shared between machines, to which the summaries are copied (default: none). The folder above it must exist
-- `toolPanes`: from which window width the tool panes open by themselves (optional). 0: never. See "Tool panes"
-  - `terminalMinWidth` (default 1000), `previewMinWidth` (default 1200; in a narrower window a file opens in a window of its own), `filesMinWidth` (default 1400), `listsMinWidth` (default 1400; sub-agents and background processes)
+- `toolPanes`: the window widths the tool panes go by (optional). 0: never. See "Tool panes"
+  - `terminalMinWidth` (default 1200): when the window gets wider than this, the terminal opens in the chat tabs that show only the chat
+  - `previewMinWidth` (default 1200): from this width a clicked file opens in the preview pane. In a narrower window it opens in a window of its own, unless the preview pane is open
+  - `filesMinWidth` and `listsMinWidth` of versions up to 0.79.0 are ignored
 - `panes`: split panes (optional). See "Split panes"
   - `columnBreakpoints`: add a column each time the width goes past one of these (default `[]`). Up to 3 ascending whole numbers greater than 0. `[]` never splits side by side
   - `rowBreakpoints`: add a row each time the height goes past one of these (default `[]`). The same rules as `columnBreakpoints`

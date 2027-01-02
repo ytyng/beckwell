@@ -26,11 +26,13 @@ export type Box = { left: number; top: number; width: number; height: number };
 export type Divider = { kind: 'column'; index: number; box: Box } | { kind: 'row'; column: number; index: number; box: Box };
 export type DropSide = 'left' | 'right' | 'above' | 'below';
 
-// From which window width a pane opens by itself (`toolPanes` in config.yaml). 0: never
-export type ToolPaneWidths = { terminalMinWidth: number; previewMinWidth: number; filesMinWidth: number; listsMinWidth: number };
-export const DEFAULT_TOOL_PANE_WIDTHS: ToolPaneWidths = { terminalMinWidth: 1000, previewMinWidth: 1200, filesMinWidth: 1400, listsMinWidth: 1400 };
+// Window widths (`toolPanes` in config.yaml). 0: never.
+// terminalMinWidth: when the window gets wider than this, the terminal opens in the tabs that show only the chat.
+// previewMinWidth: from this width, a file that is clicked opens in the preview pane and not in a window of its own
+export type ToolPaneWidths = { terminalMinWidth: number; previewMinWidth: number };
+export const DEFAULT_TOOL_PANE_WIDTHS: ToolPaneWidths = { terminalMinWidth: 1200, previewMinWidth: 1200 };
 
-// Panes the user opened (true) or closed (false) in a tab. The others follow the window width
+// Panes that were opened (true) or closed (false) in a tab. One that is missing is closed
 export type PaneToggles = Partial<Record<ToolPaneId, boolean>>;
 
 /** What a chat tab tells its tool panes */
@@ -73,10 +75,9 @@ export function parseLayout(text: string | null | undefined): PaneLayout {
   }
 }
 
-/** Whether a pane opens by itself. content: whether it has something to show (a selected file, a sub-agent, a task) */
-export function opensByWidth(id: ToolPaneId, windowWidth: number, widths: ToolPaneWidths, content: boolean): boolean {
-  const from = { terminal: widths.terminalMinWidth, preview: widths.previewMinWidth, files: widths.filesMinWidth, subagents: widths.listsMinWidth, background: widths.listsMinWidth }[id];
-  return from > 0 && windowWidth >= from && (content || id === 'terminal' || id === 'files');
+/** Whether the window just got wider than a width (0: never). before is 0 until it was measured: starting in a wide window is not getting wider */
+export function widenedPast(before: number, now: number, width: number): boolean {
+  return width > 0 && before > 0 && before <= width && now > width;
 }
 
 function visible(layout: PaneLayout, open: ReadonlySet<PaneId>): PaneLayout {
