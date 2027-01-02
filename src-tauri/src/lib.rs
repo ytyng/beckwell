@@ -22,6 +22,7 @@ mod notify;
 mod panes;
 mod persistent_session;
 mod preview_window;
+mod window_size;
 mod project_approvals;
 mod projects;
 #[cfg(target_os = "macos")]
@@ -1213,12 +1214,15 @@ pub fn run() {
     let builder = builder.plugin(tauri_plugin_notification::init());
     // A document shown in the file explorer (a PDF with a link) must not replace the app's page or load a site in it
     let builder = builder.plugin(tauri::plugin::Builder::<_, ()>::new("stay-in-app").on_navigation(|_, url| is_app_url(url, cfg!(debug_assertions))).build());
+    let mut context = tauri::generate_context!();
+    window_size::apply(context.config_mut());
     builder
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
         .manage(AppState::default())
         .manage(cli::CliState::default())
+        .manage(window_size::WindowSizeState::default())
         .manage(agent_process::AgentState::default())
         .on_menu_event(handle_menu_event)
         .setup(move |app| {
@@ -1238,8 +1242,9 @@ pub fn run() {
             if let Some(window) = app.get_webview_window("main") {
                 show_window_after_timeout(window.clone());
 
-                window.on_window_event(move |event| {
-                    if let tauri::WindowEvent::CloseRequested { api, .. } = event {
+                let resized_window = window.clone();
+                window.on_window_event(move |event| match event {
+                    tauri::WindowEvent::CloseRequested { api, .. } => {
                         // Cancel the close
                         api.prevent_close();
 
@@ -1247,6 +1252,8 @@ pub fn run() {
 
                         println!("App hidden via close button");
                     }
+                    tauri::WindowEvent::Resized(size) => window_size::resized(&resized_window, size),
+                    _ => {}
                 });
             }
 
@@ -1308,7 +1315,7 @@ pub fn run() {
             terminal_input,
             terminal_resize,
         ])
-        .build(tauri::generate_context!())
+        .build(context)
         .expect("error while building tauri application")
         .run(|app_handle, event| {
             match event {
@@ -1325,6 +1332,7 @@ pub fn run() {
                     }
                 }
                 tauri::RunEvent::Exit => {
+                    window_size::save(app_handle);
                     agent_process::stop_all_and_wait(app_handle);
                     update::relaunch_if_installed(app_handle);
                 }

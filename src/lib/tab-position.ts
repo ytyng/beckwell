@@ -10,10 +10,13 @@ export const LEFT_TAB_BAR_WIDTH = 200;
 const NEW_TAB_BUTTON_WIDTH = 32;
 
 /**
- * With `responsive`, the width one tab needs on the top. Tabs shrink long before the bar scrolls (it scrolls at about 40px per tab, and no name
- * is readable from about 50px), so waiting until it scrolls would be too late. At this width the first few characters of a name are left
+ * With `responsive`, the width one tab needs on the top. Tabs shrink long before the bar scrolls (it scrolls at 56px per tab, where almost
+ * nothing of a name is readable), so waiting until it scrolls would be too late. At this width the first few characters of a name are left
  */
 export const RESPONSIVE_TAB_WIDTH = 100;
+
+/** The width of the dot of a sub-agent, in tabs */
+export const SUBAGENT_DOT_TABS = 17 / RESPONSIVE_TAB_WIDTH;
 
 /**
  * The side the tab bar is on. For `responsive`, it depends on the width of the window, never on the width of the tab contents:

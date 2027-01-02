@@ -1,4 +1,4 @@
-// Sub-agent tabs inside their main tab in the tab bar: the order of the tabs and the parts of the frame. Touches neither the DOM nor Tauri.
+// Sub-agent tabs inside their main tab in the tab bar: the order of the tabs and which sub-agents are dots. Touches neither the DOM nor Tauri.
 // A family is a main tab and the sub-agents it started (one level: a sub-agent cannot start others). `main` is the ID of the open main tab;
 // a sub-agent whose main tab is gone has null and is an ordinary tab here.
 // The rules of the panes (pane-layout.ts) win over this order, so while split a sub-agent can be away from its family
@@ -6,7 +6,7 @@ import { groupsOf, moveInGroups, unusedKey, type GroupEntry } from './pane-layou
 
 export type FamilyEntry = GroupEntry & { main: number | null };
 
-/** main: a main tab with its sub-agents right after it. detached: a sub-agent away from its main tab */
+/** main: a main tab with its sub-agents right after it. child, last: those sub-agents, shown as dots. detached: a sub-agent away from its main tab */
 export type FamilyPart = 'main' | 'child' | 'last' | 'detached';
 
 /** Puts each sub-agent right after its main tab, in the order they have now. mainOf returns an item of the same list */
@@ -31,7 +31,7 @@ function familyRun(entries: readonly FamilyEntry[], mainId: number): number[] {
   return entries.slice(start, end).map((entry) => entry.id);
 }
 
-/** What each tab is in the frame of its family. Ordinary tabs and main tabs without a sub-agent behind them have no entry */
+/** What each tab is in its family. Ordinary tabs and main tabs without a sub-agent behind them have no entry */
 export function familyParts(entries: readonly FamilyEntry[]): Map<number, FamilyPart> {
   const parts = new Map<number, FamilyPart>();
   for (const { id, main } of entries) {
@@ -79,7 +79,7 @@ export function dropPlace(entries: readonly FamilyEntry[], sourceId: number, tar
   }
   if (target.main === sourceId) return null;
   const run = familyRun(entries, target.main ?? targetId);
-  // A detached sub-agent is not inside the frame of its family
+  // A detached sub-agent is not among the dots of its family
   if (!run.includes(targetId)) return { id: targetId, before };
   return before && targetId === run[0] ? { id: targetId, before } : { id: run[run.length - 1], before: false };
 }

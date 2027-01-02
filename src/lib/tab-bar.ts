@@ -87,6 +87,16 @@ export function tabDotClasses(state: AgentState | undefined): string | undefined
   return indicator && `${indicator.circle} w-2 h-2`;
 }
 
+/**
+ * The dot that stands for a sub-agent, after the name of its main tab. About 80% of the dot behind a tab number (w-3.5).
+ * Unlike the tab number's, it is also shown while the agent is not running (gray), because it is the whole tab.
+ * The ring marks the front tab, and more dimly a tab shown in another pane
+ */
+export function subagentDotClasses(state: AgentState | undefined, shown: 'front' | 'pane' | 'behind'): string {
+  const ring = { front: 'shadow-[0_0_0_1.5px_#141414,0_0_0_3px_#e5e5e5]', pane: 'shadow-[0_0_0_1.5px_#141414,0_0_0_3px_#707070]', behind: '' }[shown];
+  return `${indicatorOf(state)?.circle ?? 'bg-[#5a5a5a]'} rounded-full inline-flex items-center justify-center w-[11px] h-[11px] text-white text-[8px] font-bold leading-none ${ring}`;
+}
+
 /** Text read aloud for what the dot means. undefined when no dot is shown */
 export function tabIndicatorLabel(state: AgentState | undefined): string | undefined {
   return indicatorOf(state)?.label;

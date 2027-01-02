@@ -41,7 +41,7 @@
   import TabTooltip from '$lib/TabTooltip.svelte';
   import { tabDrag } from '$lib/tab-drag';
   import { addToFamily, draggedTabs, dropPlace, familyParts, gatherFamilies, moveFamily } from '$lib/tab-families';
-  import { LEFT_TAB_BAR_WIDTH, tabSideFor, type TabPosition, type TabSide } from '$lib/tab-position';
+  import { LEFT_TAB_BAR_WIDTH, SUBAGENT_DOT_TABS, tabSideFor, type TabPosition, type TabSide } from '$lib/tab-position';
   import {
     addToGroups,
     capacityOf,
@@ -62,7 +62,7 @@
     type Slot,
   } from '$lib/pane-layout';
   import { AGENT_LABELS, CHAT_AGENTS, DEFAULT_TAB_SPEC, isChatAgent, LOCAL_TARGET, normalizeTabSpec, projectAvailable, type Agent, type TabSpec, type TargetInfo } from '$lib/tab-spec';
-  import { normalizeUserSummary, normalizeUserTitle, tabClasses, tabDotClasses, tabHoverTitle, tabIndicatorLabel, tabLabel, tabNameOverride, tabNumberClasses, tabSummaryOverride, tabSummaryTitle, tabTitle, USER_TITLE_MAX_LENGTH, WAITING_BADGE } from '$lib/tab-bar';
+  import { normalizeUserSummary, normalizeUserTitle, subagentDotClasses, tabClasses, tabDotClasses, tabHoverTitle, tabIndicatorLabel, tabLabel, tabNameOverride, tabNumberClasses, tabSummaryOverride, tabSummaryTitle, tabTitle, USER_TITLE_MAX_LENGTH, WAITING_BADGE } from '$lib/tab-bar';
   import { CONTENT_LINES, TabSummarizer, type TabSummaryConfig } from '$lib/tab-summary';
   import { needsTargetConfig, parseSavedState, restorableTabs, SaveScheduler, serializeState, TAB_STATE_VERSION, type SavedChatTab, type SavedSide, type SavedTab } from '$lib/tab-state';
   import type { ChatAgent } from '$lib/chat';
@@ -125,7 +125,9 @@
   let tabSide = $state<TabSide>('top');
   const tabsOnLeft = $derived(tabSide === 'left');
   $effect(() => {
-    tabSide = tabSideFor(tabPosition, untrack(() => tabSide), tabs.length, windowWidth);
+    // Whether a sub-agent really is a dot depends on the panes, whose size changes with the side, so it is not used here
+    const tabCount = familyEntries.reduce((count, entry) => count + (entry.main === null ? 1 : SUBAGENT_DOT_TABS), 0);
+    tabSide = tabSideFor(tabPosition, untrack(() => tabSide), tabCount, windowWidth);
   });
 
   // Many tabs scroll in the bar (soon on the left: about 20 tabs), so a tab opened at the end would come to the front out of sight
@@ -147,6 +149,12 @@
   const tabGroups = $derived(groupsOf(tabs.map((t) => ({ id: t.id, group: t.group ?? 0 }))));
   const familyEntries = $derived(tabs.map((t) => ({ id: t.id, group: t.group ?? 0, main: (t.subagent && mainTabOf(t.subagent)?.id) ?? null })));
   const tabParts = $derived(familyParts(familyEntries));
+  /** A sub-agent right after its main tab is only a dot there */
+  const isDot = (id: number) => tabParts.get(id) === 'child' || tabParts.get(id) === 'last';
+  /** The tab whose look this one shares: the main tab for a dot, otherwise the tab itself */
+  const wholeTabOf = (id: number | null) => (id !== null && isDot(id) ? familyEntries.find((entry) => entry.id === id)?.main : id);
+  // The tabs that Cmd+1–9 count. Dots have no room for a number
+  const numberedTabs = $derived(tabs.filter((t) => !isDot(t.id)));
   const visibleGroup = $derived.by(() => {
     if (activeTabId !== null) return tabs.find((t) => t.id === activeTabId)?.group ?? null;
     return emptyPane?.group ?? tabGroups[0]?.key ?? null;
@@ -456,18 +464,18 @@
     return classes.join(' ');
   }
 
-  /** The classes of the frame around a main tab and its sub-agents (app.css) */
-  function tabFamilyClasses(id: number): string {
+  /** The size and the border of a tab. A main tab and the dots of its sub-agents look like one tab, and share a row when the bar is on the left */
+  function tabShapeClasses(id: number, dot: boolean): string {
     const part = tabParts.get(id);
-    if (!part) return '';
-    const classes = ['tab-family'];
-    if (part !== 'main') classes.push('tab-family-child');
-    if (part === 'main' || part === 'detached') classes.push('tab-family-first');
-    if (part === 'last' || part === 'detached') classes.push('tab-family-last');
-    return classes.join(' ');
+    const border = tabsOnLeft ? 'h-8 border-b' : part === 'main' || part === 'child' ? '' : 'border-r';
+    if (dot) return `${border} shrink-0 ${part === 'last' ? 'pe-1.5' : ''}`;
+    // The × lies over a main tab with dots, so it must leave the number free
+    if (part === 'main') return `${border} ${tabsOnLeft ? 'grow-[999] basis-24 min-w-0' : 'min-w-20 max-w-[200px]'}`;
+    // Without a smallest width, the tabs beside many dots (which do not shrink) would be squeezed to nothing instead of the bar scrolling
+    return `${border} ${tabsOnLeft ? 'w-full shrink-0' : 'min-w-14 max-w-[200px]'}`;
   }
 
-  /** For a sub-agent away from its main tab: whose it is, since the frame cannot show it */
+  /** For a sub-agent away from its main tab: whose it is, since it is not a dot there */
   function detachedFrom(tab: TabInfo): string | undefined {
     const main = tabParts.get(tab.id) === 'detached' && tab.subagent ? mainTabOf(tab.subagent) : undefined;
     return main && `Sub-agent of "${shownTitle(main.id)}"`;
@@ -893,12 +901,13 @@
   let renamePointerAt = 0;
   // The tooltip shown when the pointer is over a background tab (TabTooltip.svelte, CYBERNEURA-DEV-1533).
   // Not shown for the front tab (its summary is visible by looking at it; the front tab keeps the usual title attribute description).
+  // A dot has it also in front: its name is nowhere else in the tab bar.
   // Not shown while the name input box is shown either
   let hoveredTab = $state<{ id: number; element: HTMLElement } | null>(null);
   // No tooltip while a tab is being dragged (other tabs can get mouseenter even during capture)
   let tabDragging = $state(false);
   const tooltipTab = $derived(
-    hoveredTab && !tabDragging && hoveredTab.id !== activeTabId && hoveredTab.id !== renamingTabId
+    hoveredTab && !tabDragging && (hoveredTab.id !== activeTabId || isDot(hoveredTab.id)) && hoveredTab.id !== renamingTabId
       ? tabs.find((t) => t.id === hoveredTab!.id)
       : undefined,
   );
@@ -1537,7 +1546,7 @@
 
   const ARROW_DIRECTIONS: Record<string, Direction | undefined> = { ArrowLeft: 'left', ArrowRight: 'right', ArrowUp: 'up', ArrowDown: 'down' };
 
-  // Cmd+1–8 for the Nth tab, Cmd+9 for the last tab (same as browsers)
+  // Cmd+1–8 for the Nth numbered tab, Cmd+9 for the last one (same as browsers)
   // Registered as capture so it is caught before reaching xterm or ACE
   function handleTabShortcut(event: KeyboardEvent) {
     // Moving between panes (Cmd+Option+arrows, Alt+arrows on Windows). Taken only while split (with a single pane, they go to ACE's
@@ -1554,7 +1563,7 @@
     if (!/^[1-9]$/.test(event.key)) return;
 
     const n = Number(event.key);
-    const tab = n === 9 ? tabs[tabs.length - 1] : tabs[n - 1];
+    const tab = n === 9 ? numberedTabs[numberedTabs.length - 1] : numberedTabs[n - 1];
     if (!tab) return;
 
     event.preventDefault();
@@ -1804,8 +1813,9 @@
 </svelte:head>
 
 <!-- The number sits on the dot that shows the state of the chat tab's agent. Tabs without a number show only the dot -->
-{#snippet tabIndicator(tab: TabInfo, index: number)}
-  {#if index < 9}
+{#snippet tabIndicator(tab: TabInfo)}
+  {@const index = numberedTabs.indexOf(tab)}
+  {#if index >= 0 && index < 9}
     <span
       class="shrink-0 {tabNumberClasses(tab.agentState)}"
       aria-label={tabIndicatorLabel(tab.agentState) ? `Tab ${index + 1}, ${tabIndicatorLabel(tab.agentState)}` : undefined}
@@ -1820,32 +1830,51 @@
     class="flex shrink-0 bg-[#141414] border-[#333] text-xs select-none {tabsOnLeft ? 'flex-col border-r' : 'items-stretch h-8 border-b'}"
     style:width={tabsOnLeft ? `${LEFT_TAB_BAR_WIDTH}px` : undefined}
   >
-    <div class="flex {tabsOnLeft ? 'tab-bar-left flex-col min-h-0 overflow-x-hidden overflow-y-auto' : 'flex-1 min-w-0 overflow-x-auto'}" data-annotate="tab-bar" bind:this={tabBarElement} use:tabDrag={{ vertical: tabsOnLeft, movesWith: (id) => draggedTabs(familyEntries, id), placeFor: (source, target, before) => dropPlace(familyEntries, source, target, before), onMove: reorderTab, onStart: startTabDrag, onEnd: endTabDrag }}>
+    <div class="flex {tabsOnLeft ? 'tab-bar-left flex-wrap content-start min-h-0 overflow-x-hidden overflow-y-auto' : 'flex-1 min-w-0 overflow-x-auto'}" data-annotate="tab-bar" bind:this={tabBarElement} use:tabDrag={{ vertical: tabsOnLeft, movesWith: (id) => draggedTabs(familyEntries, id), placeFor: (source, target, before) => dropPlace(familyEntries, source, target, before), onMove: reorderTab, onStart: startTabDrag, onEnd: endTabDrag }}>
       <!-- Tabs stay in a single keyed each (wrapping them in per-group elements would recreate the tab elements on a regroup:
            a name being edited loses its selection, and Chromium sends a mouseenter to the tab under the pointer).
-           The group frames while split (tabGroupClasses) and the frames around sub-agents (tabFamilyClasses) are drawn with per-tab classes -->
-      {#each tabs as tab, index (tab.id)}
+           The group frames while split (tabGroupClasses) and the shape of main tabs and sub-agents (tabShapeClasses) come from per-tab classes -->
+      {#each tabs as tab (tab.id)}
         {@const avatar = avatarOf(tab)}
+        {@const dot = isDot(tab.id) && renamingTabId !== tab.id}
+        {@const hasDots = tabParts.get(tab.id) === 'main'}
+        {@const overlayClose = hasDots && renamingTabId !== tab.id}
+        {#if tabsOnLeft && hasDots}
+          <!-- Starts a new row, also when the dots of the tab before have left room in theirs -->
+          <div class="w-full" aria-hidden="true"></div>
+        {/if}
         <!-- The pointer entering and leaving is only for showing the tooltip (TabTooltip); the buttons inside handle the actions -->
         <!-- svelte-ignore a11y_no_static_element_interactions -->
         <div
-          class="group relative touch-none flex items-center border-[#333] cursor-default {tabsOnLeft ? 'h-8 shrink-0 border-b' : 'min-w-0 max-w-[200px] border-r'} {tabFamilyClasses(tab.id)} {tabClasses(tab.id === activeTabId, tab.agentState === 'needs-answer')} {tabGroupClasses(tab.id)}"
+          class="group relative touch-none flex items-center border-[#333] cursor-default {tabShapeClasses(tab.id, dot)} {tabClasses(tab.id === activeTabId, tab.agentState === 'needs-answer' && !dot)} {tabGroupClasses(tab.id)}"
           data-tab-id={tab.id}
-          style={tab.id === activeTabId ? `background-color: ${TERMINAL_BG_COLOR};` : ''}
-          title={tab.id === activeTabId ? tabSummaryTitle(tabHoverText(tab, avatar !== undefined), summaryBarShown ? undefined : tabSummaryOverride(tab.userSummary, tab.summary)) : undefined}
+          data-tab-inline={dot ? tabParts.get(tab.id) : undefined}
+          data-tab-dots={hasDots ? '' : undefined}
+          style={wholeTabOf(tab.id) === wholeTabOf(activeTabId) ? `background-color: ${TERMINAL_BG_COLOR};` : ''}
+          title={tab.id === activeTabId && !dot ? tabSummaryTitle(tabHoverText(tab, avatar !== undefined), summaryBarShown ? undefined : tabSummaryOverride(tab.userSummary, tab.summary)) : undefined}
           onmouseenter={(event) => (hoveredTab = { id: tab.id, element: event.currentTarget })}
           onmouseleave={() => {
             if (hoveredTab?.id === tab.id) hoveredTab = null;
           }}
           onmousedown={() => (hoveredTab = null)}
         >
-          {#if tabParts.has(tab.id) && tabParts.get(tab.id) !== 'main'}
-            <span class="tab-family-chip" aria-hidden="true"></span>
-          {/if}
-          {#if renamingTabId === tab.id}
+          {#if dot}
+            {@const state = tabIndicatorLabel(tab.agentState) ?? 'not running'}
+            <button
+              type="button"
+              class="flex items-center justify-center w-[17px] h-full"
+              aria-label="Sub-agent {shownTitle(tab.id)}, {state}"
+              aria-current={tab.id === activeTabId ? 'true' : undefined}
+              data-annotate="subagent-dot"
+              onclick={() => activateTab(tab.id)}
+              ondblclick={() => startRenameTab(tab.id)}
+            >
+              <span class={subagentDotClasses(tab.agentState, tab.id === activeTabId ? 'front' : slotOfTab.has(tab.id) ? 'pane' : 'behind')} aria-hidden="true">{tab.agentState === 'needs-answer' ? WAITING_BADGE : ''}</span>
+            </button>
+          {:else if renamingTabId === tab.id}
             <!-- The tab name input box (CYBERNEURA-DEV-1512). Keys are stopped here and not passed to the tab or input box shortcuts
                  (Cmd+1–9 are caught by the window capture, so they still work while editing) -->
-            <span class="shrink-0 flex items-center ps-3">{@render tabIndicator(tab, index)}</span>
+            <span class="shrink-0 flex items-center ps-3">{@render tabIndicator(tab)}</span>
             <input
               type="text"
               data-tab-no-drag
@@ -1875,7 +1904,7 @@
             onclick={() => activateTab(tab.id)}
             ondblclick={() => startRenameTab(tab.id)}
           >
-            {@render tabIndicator(tab, index)}
+            {@render tabIndicator(tab)}
             {#if detachedFrom(tab)}
               <span class="shrink-0 text-[#a59ac4]" role="img" aria-label={detachedFrom(tab)} data-annotate="detached-subagent">↳</span>
             {/if}
@@ -1908,13 +1937,15 @@
             {/if}
           </button>
           {/if}
+          {#if !dot}
           <button
             type="button"
-            class="shrink-0 w-5 h-5 me-1 rounded text-[#777] hover:bg-[#333] hover:text-[#ddd] {tab.id === activeTabId ? '' : 'opacity-0 group-hover:opacity-100'}"
+            class="shrink-0 w-5 h-5 rounded text-[#777] hover:bg-[#333] hover:text-[#ddd] {overlayClose ? 'absolute right-0.5 bg-[#2a2a2a]' : 'me-1'} {tab.id === activeTabId && !overlayClose ? '' : 'opacity-0 group-hover:opacity-100'}"
             aria-label="Close tab"
             data-tab-no-drag
             onclick={() => requestCloseTab(tab.id)}
           >×</button>
+          {/if}
         </div>
       {/each}
     </div>

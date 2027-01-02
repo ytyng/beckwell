@@ -798,7 +798,14 @@ mod tests {
         // Assert: the fragment does not join anything, and is left neither in the agent nor in the
         // copy
         assert_eq!(received, [r#"{"type":"user","n":1}"#]);
-        let sent = std::fs::read_to_string(home.join(".beckwell/sessions").join(id).join("in.jsonl")).unwrap();
+        // The copy is written after the line has been passed on, so the echo can come first
+        let copy = home.join(".beckwell/sessions").join(id).join("in.jsonl");
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let mut sent = String::new();
+        while sent.is_empty() && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(20));
+            sent = std::fs::read_to_string(&copy).unwrap();
+        }
         assert_eq!(sent, "{\"type\":\"user\",\"n\":1}\n");
         drop(stdin);
         let _ = run(&home, STOP_SCRIPT, &[id, "all"]);

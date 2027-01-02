@@ -289,28 +289,61 @@ describe('sub-agents through the page', () => {
     expect(users(1)).toEqual([]);
   });
 
-  const tabNames = () => [...target.querySelectorAll('[data-tab-id]')].map((tab) => tab.querySelector('.truncate')?.textContent);
-  const nested = (title: string) => [...target.querySelectorAll('.tab-family-child')].some((tab) => tab.textContent?.includes(title));
+  /** The tabs in the tab bar. Sub-agents that are dots have a * in front */
+  const tabNames = () =>
+    [...target.querySelectorAll('[data-tab-id]')].map((tab) => {
+      const dot = tab.querySelector('[data-annotate="subagent-dot"]');
+      return dot ? `*${dot.getAttribute('aria-label')!.replace(/^Sub-agent (.*), .*$/, '$1')}` : tab.querySelector('.truncate')?.textContent;
+    });
+  const other = { kind: 'chat', target: 'local', agent: 'claude', draftId: 'd-other', userTitle: 'Other' };
+  const sub = { kind: 'chat', target: 'local', agent: 'claude', cwd: '/repo', draftId: 'd-sub', userTitle: 'Fix it', subagent: { ...subInfo, running: false } };
+  const dot = () => target.querySelector<HTMLButtonElement>('[data-annotate="subagent-dot"]')!;
 
-  it('opens right after the main tab, before the tabs that follow', async () => {
-    await openPage([{ ...mainTab, userTitle: 'Main' }, { kind: 'chat', target: 'local', agent: 'claude', draftId: 'd-other', userTitle: 'Other' }]);
+  it('opens as a dot right after the main tab, before the tabs that follow', async () => {
+    await openPage([{ ...mainTab, userTitle: 'Main' }, other]);
     callTool('start_subagent', { project: '20261231-x', agent: 'claude', title: 'Fix it', prompt: 'Fix the bug', cwd: '/repo' });
     await vi.waitFor(() => expect(starts()).toHaveLength(3));
 
-    expect(tabNames()).toEqual(['Main', 'Fix it', 'Other']);
-    expect(nested('Fix it')).toBe(true);
+    expect(tabNames()).toEqual(['Main', '*Fix it', 'Other']);
+  });
+
+  it('shows in the dot what the sub-agent is doing', async () => {
+    await startSubagent();
+    expect(dot().getAttribute('aria-label')).toBe('Sub-agent Fix it, working');
+    expect(dot().querySelector('.tab-working-indicator')).not.toBeNull();
+
+    output(2, { type: 'control_request', request_id: 'p', request: { subtype: 'can_use_tool', tool_name: 'Bash', input: {} } });
+    expect(dot().querySelector('.tab-answer-indicator')!.textContent).toBe('!');
+
+    output(2, result('Done'));
+    emit('agent_exit', { id: 2, code: 0 });
+    expect(dot().getAttribute('aria-label')).toBe('Sub-agent Fix it, not running');
+    expect(dot().querySelector('.tab-working-indicator, .tab-answer-indicator')).toBeNull();
+  });
+
+  it('leaves the dots out of the tab numbers, and brings one to the front with a click', async () => {
+    await openPage([{ ...mainTab, userTitle: 'Main' }, sub, other]);
+    const painted = () => [...target.querySelectorAll<HTMLElement>('[data-tab-id]')].flatMap((tab, index) => (tab.style.backgroundColor ? [index] : []));
+    await vi.waitFor(() => expect(target.querySelector('[data-tab-id="3"]')!.textContent!.trim()).toMatch(/^2/));
+
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: '2', ctrlKey: true, bubbles: true }));
+    flushSync();
+    expect(painted()).toEqual([2]);
+    expect(dot().getAttribute('aria-current')).toBeNull();
+
+    dot().click();
+    flushSync();
+    // The main tab and its dot look like one tab
+    expect(painted()).toEqual([0, 1]);
+    expect(dot().getAttribute('aria-current')).toBe('true');
   });
 
   it('reopens scattered sub-agents after their main tab, and shows one as an ordinary tab once the main tab is closed', async () => {
-    const sub = { kind: 'chat', target: 'local', agent: 'claude', cwd: '/repo', draftId: 'd-sub', userTitle: 'Fix it', subagent: { ...subInfo, running: false } };
-    await openPage([{ ...mainTab, userTitle: 'Main' }, { kind: 'chat', target: 'local', agent: 'claude', draftId: 'd-other', userTitle: 'Other' }, sub]);
-
-    expect(tabNames()).toEqual(['Main', 'Fix it', 'Other']);
-    expect(nested('Fix it')).toBe(true);
+    await openPage([{ ...mainTab, userTitle: 'Main' }, other, sub]);
+    expect(tabNames()).toEqual(['Main', '*Fix it', 'Other']);
 
     target.querySelector<HTMLElement>('[data-tab-id] [aria-label="Close tab"]')!.click();
     flushSync();
     expect(tabNames()).toEqual(['Fix it', 'Other']);
-    expect(target.querySelector('.tab-family')).toBeNull();
   });
 });

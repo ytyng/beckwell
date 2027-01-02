@@ -175,7 +175,10 @@ async fn run(app: &AppHandle) -> Result<(), String> {
         // Windows only: the plugin starts the installer and calls process::exit, which skips
         // RunEvent::Exit. Agents get the same stop as on quit instead of being left running (they
         // are stopped even if the installer then fails to start; the question has said so)
-        .on_before_exit(move || crate::agent_process::stop_all_and_wait(&stopper));
+        .on_before_exit(move || {
+            crate::window_size::save(&stopper);
+            crate::agent_process::stop_all_and_wait(&stopper)
+        });
     // The plugin has the Windows installer relaunch with this process's arguments (`/R /ARGS …`),
     // and they cannot be replaced: a tab request from the command line (with --submit, a message
     // sent to an agent) would run a second time. Without its restart, a bare `/R` relaunches the

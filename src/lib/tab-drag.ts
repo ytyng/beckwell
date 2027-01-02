@@ -23,7 +23,7 @@ export type TabDragOptions = {
 
 type DropTarget = { item: HTMLElement; before: boolean };
 
-/** Make `[data-tab-id]` in the bar the drag targets. Do not start from inside `[data-tab-no-drag]` (the × button, the name input box) */
+/** Make `[data-tab-id]` in the bar the drag targets. `[data-tab-inline]` marks those that stand side by side also in a vertical bar. Do not start from inside `[data-tab-no-drag]` (the × button, the name input box) */
 export function tabDrag(bar: HTMLElement, initial: TabDragOptions): ActionReturn<TabDragOptions> {
   let options = initial;
   let drag: { item: HTMLElement; pointerId: number; x: number; y: number; started: boolean; cancelled: boolean } | undefined;
@@ -60,11 +60,20 @@ export function tabDrag(bar: HTMLElement, initial: TabDragOptions): ActionReturn
     const rect = bar.getBoundingClientRect();
     if (x < rect.left || x >= rect.right || y < rect.top || y >= rect.bottom) return undefined;
     const items = Array.from(bar.querySelectorAll<HTMLElement>('[data-tab-id]'));
-    for (const item of items) {
-      const bounds = item.getBoundingClientRect();
-      if (options.vertical) {
-        if (bounds.bottom >= y) return { item, before: y < bounds.top + bounds.height / 2 };
-      } else if (bounds.right >= x) return { item, before: x < bounds.left + bounds.width / 2 };
+    if (options.vertical) {
+      // A tab and the sub-agents after it share a row
+      const top = items.find((item) => item.getBoundingClientRect().bottom >= y)?.getBoundingClientRect().top;
+      const row = items.filter((item) => item.getBoundingClientRect().top === top);
+      const item = row.find((candidate) => candidate.getBoundingClientRect().right >= x) ?? row.at(-1);
+      if (item) {
+        const bounds = item.getBoundingClientRect();
+        return { item, before: 'tabInline' in item.dataset ? x < bounds.left + bounds.width / 2 : y < bounds.top + bounds.height / 2 };
+      }
+    } else {
+      for (const item of items) {
+        const bounds = item.getBoundingClientRect();
+        if (bounds.right >= x) return { item, before: x < bounds.left + bounds.width / 2 };
+      }
     }
     const last = items.at(-1);
     return last && { item: last, before: false };

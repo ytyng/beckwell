@@ -297,4 +297,44 @@ describe('tabDrag with the tab bar on the left', () => {
     action.destroy?.();
     bar.remove();
   });
+
+  it('tells the tabs that share a row apart by the width', () => {
+    // Arrange: a main tab (1) with two dots (2, 3) in its row, one dot (4) wrapped to the next row, and another tab (5)
+    const area = (left: number, top: number, width: number) => ({ left, right: left + width, top, bottom: top + 32, width, height: 32, x: left, y: top, toJSON: () => ({}) }) as DOMRect;
+    const bar = document.createElement('div');
+    bar.getBoundingClientRect = () => ({ ...area(0, 0, 200), bottom: 96, height: 96 });
+    bar.setPointerCapture = () => {};
+    bar.hasPointerCapture = () => false;
+    const rects = [area(0, 0, 160), area(160, 0, 20), area(180, 0, 20), area(0, 32, 20), area(0, 64, 200)];
+    const items = rects.map((rect, index) => {
+      const item = document.createElement('div');
+      item.dataset.tabId = String(index + 1);
+      if (rect.width === 20) item.dataset.tabInline = '';
+      item.getBoundingClientRect = () => rect;
+      bar.append(item);
+      return item;
+    });
+    document.body.append(bar);
+    const onMove = vi.fn();
+    const action = tabDrag(bar, { onMove, vertical: true });
+    const pointer = (type: string, target: EventTarget, x: number, y: number, buttons = 1) =>
+      target.dispatchEvent(new PointerEvent(type, { bubbles: true, button: 0, buttons, isPrimary: true, pointerId: 1, clientX: x, clientY: y }));
+    const dropAt = (x: number, y: number) => {
+      pointer('pointerdown', items[4], 100, 80);
+      pointer('pointermove', window, x, y);
+      pointer('pointerup', window, x, y, 0);
+      return onMove.mock.lastCall?.slice(1);
+    };
+
+    // Act, Assert
+    expect(dropAt(150, 4)).toEqual([1, true]);
+    expect(dropAt(150, 28)).toEqual([1, false]);
+    expect(dropAt(163, 28)).toEqual([2, true]);
+    expect(dropAt(197, 4)).toEqual([3, false]);
+    expect(dropAt(3, 60)).toEqual([4, true]);
+    // In the empty space after the last dot of a row
+    expect(dropAt(120, 36)).toEqual([4, false]);
+    action.destroy?.();
+    bar.remove();
+  });
 });
